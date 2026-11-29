@@ -81,6 +81,11 @@ def main() -> int:
     # that one sits at 0x54410000 which this firmware overwrites, we add our own
     # ramoops region higher up instead.
     kept = []
+
+    # node names our tree already declares: the vendor tree has the same three
+    # (sspm_share, scp_share, consys) and duplicates make dtc refuse the file
+    import re as _re
+    our_names = set(_re.findall(r"^\s*([A-Za-z0-9_@.\-]+)\s*\{", ours_body, _re.M))
     depth = 0
     cur = []
     for line in lk_body.splitlines(keepends=True):
@@ -94,6 +99,10 @@ def main() -> int:
             depth += line.count("{") - line.count("}")
             if depth == 0:
                 blob = "".join(cur)
+                name = cur[0].strip().split("{")[0].strip()
+                if name in our_names:
+                    cur = []
+                    continue
                 if "mediatek,pstore" not in blob:
                     # Drop phandle/linux,phandle: the vendor tree numbers them and
                     # a collision with the ones our tree already uses makes dtc
