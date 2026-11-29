@@ -624,79 +624,6 @@ PlatformStopMtkWatchdog (
 }
 
 
-//
-// BootShim stores the device tree LK built (base dtb plus LK's own dtbo
-// overlays) at this address, with a tag so a stale value is never trusted.
-//
-#define A3_LK_DTB_STASH   0x4FD00000u
-#define A3_LK_DTB_TAG     0x000000004B445430u
-
-/**
-  Write the device tree LK handed over to \\a3-lk.dtb on the ESP.
-
-  Booting through boot.img gives the kernel exactly the tree LK produced.
-  GRUB instead passes whatever file it is told to, so the two paths disagree;
-  dumping LK's tree makes it possible to boot with the same one and takes the
-  device tree out of the picture.
-**/
-STATIC
-VOID
-PlatformDumpLkDtb (
-  IN EFI_FILE_PROTOCOL  *Root
-  )
-{
-  UINT64             *Stash;
-  UINT64             Dtb;
-  UINT32             *Hdr;
-  UINT32             Total;
-  UINT8              *Buf;
-  EFI_FILE_PROTOCOL  *File;
-  UINTN              Size;
-  CHAR16             Msg[128];
-
-  Stash = (UINT64 *)(UINTN)A3_LK_DTB_STASH;
-  if (Stash[1] != A3_LK_DTB_TAG) {
-    return;
-  }
-  Dtb = Stash[0];
-  if ((Dtb < 0x40000000u) || (Dtb > 0x140000000u)) {
-    return;
-  }
-
-  Hdr   = (UINT32 *)(UINTN)Dtb;
-  Total = SwapBytes32 (Hdr[1]);
-  if ((SwapBytes32 (Hdr[0]) != 0xD00DFEEDu) || (Total < 1024u) || (Total > 0x100000u)) {
-    if (Stash[1] == A3_LK_DTB_TAG) {
-      UnicodeSPrint (Msg, sizeof (Msg), L"LK dt: tag ok but tree invalid (magic %08x size %u)\r\n",
-                     SwapBytes32 (Hdr[0]), Total);
-      gST->ConOut->OutputString (gST->ConOut, Msg);
-    }
-    return;
-  }
-
-  Buf = AllocatePool (Total);
-  if (Buf == NULL) {
-    return;
-  }
-  CopyMem (Buf, (VOID *)(UINTN)Dtb, Total);
-
-  File = NULL;
-  if (!EFI_ERROR (Root->Open (Root, &File, L"a3-lk.dtb",
-                              EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_READ, 0))) {
-    Size = Total;
-    File->Write (File, &Size, Buf);
-    File->Close (File);
-    Root->Flush (Root);
-    UnicodeSPrint (Msg, sizeof (Msg), L"LK dt: wrote a3-lk.dtb (%u bytes)\r\n", Total);
-    gST->ConOut->OutputString (gST->ConOut, Msg);
-  } else {
-    UnicodeSPrint (Msg, sizeof (Msg), L"LK dt: cannot write a3-lk.dtb\r\n");
-    gST->ConOut->OutputString (gST->ConOut, Msg);
-  }
-
-  FreePool (Buf);
-}
-
 /**
   Try to launch \\EFI\\BOOT\\BOOTAA64.EFI from any SimpleFileSystem volume.
 
@@ -803,12 +730,6 @@ PlatformTryEspLoader (
       continue;
     }
     File->Close (File);
-
-    //
-    // This volume is the one we boot from: refresh LK's device tree there, so
-    // GRUB can pick it up instead of its own file.
-    //
-    PlatformDumpLkDtb (Root);
 
     Dp = DevicePathFromHandle (Handles[Index]);
     if (Dp == NULL) {
