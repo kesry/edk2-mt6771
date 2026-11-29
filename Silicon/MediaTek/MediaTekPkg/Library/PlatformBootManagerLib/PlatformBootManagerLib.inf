@@ -45,6 +45,7 @@
   DxeServicesLib
   HobLib
   MemoryAllocationLib
+  IoLib
   PcdLib
   PrintLib
   UefiBootManagerLib

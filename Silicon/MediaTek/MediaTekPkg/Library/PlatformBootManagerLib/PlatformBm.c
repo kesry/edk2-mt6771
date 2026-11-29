@@ -18,6 +18,7 @@
 #include <Library/CapsuleLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/HobLib.h>
+#include <Library/IoLib.h>
 #include <Library/PcdLib.h>
 #include <Library/UefiBootManagerLib.h>
 #include <Library/UefiLib.h>
@@ -33,6 +34,10 @@
 #include <Library/MemoryAllocationLib.h>
 
 #include "PlatformBm.h"
+// MediaTek TOPRGU watchdog (toprgu@10007000 in the board device tree).
+#define MTK_TOPRGU_WDT_MODE   0x10007000u
+#define MTK_WDT_MODE_KEY      0x22000000u
+#define MTK_WDT_MODE_EN       0x00000001u
 
 #define DP_NODE_LEN(Type)                                                      \
   {                                                                            \
@@ -584,6 +589,38 @@ VOID HandleCapsules(VOID)
 
 #define VERSION_STRING_PREFIX L"Tianocore/EDK2 firmware version "
 
+
+/**
+  Stop the MediaTek TOPRGU watchdog before handing control to a payload.
+
+  The board device tree describes toprgu@10007000 with compatible
+  "mediatek,toprgu" and no mtk-wdt child, so the Linux mtk_wdt driver never
+  binds and never kicks or stops it. LK stops the watchdog before jumping to
+  its payload, which is why the same kernel boots from boot.img; when this
+  firmware boots it instead, the running watchdog resets the phone a few
+  seconds into early boot, producing exactly the observed 'boots, no output,
+  reboots quickly' behaviour.
+
+  WDT_MODE bit0 enables the watchdog and the upper byte must carry the unlock
+  key (0x22) or the write is ignored.
+**/
+STATIC
+VOID
+PlatformStopMtkWatchdog (
+  VOID
+  )
+{
+  UINT32  Mode;
+
+  Mode = MmioRead32 (MTK_TOPRGU_WDT_MODE);
+  MmioWrite32 (MTK_TOPRGU_WDT_MODE, (Mode & ~MTK_WDT_MODE_EN) | MTK_WDT_MODE_KEY);
+
+  //
+  // Also disarm EDK2`s own boot-services watchdog, if one was ever armed.
+  //
+  gBS->SetWatchdogTimer (0, 0, 0, NULL);
+}
+
 /**
   Try to launch \\EFI\\BOOT\\BOOTAA64.EFI from any SimpleFileSystem volume.
 
@@ -613,6 +650,11 @@ PlatformTryEspLoader (
   FILEPATH_DEVICE_PATH            *Fp;
   EFI_HANDLE                       ImageHandle;
   UINTN                            FpSize;
+
+  //
+  // Stop the hardware watchdog first: nothing else will, see the note above.
+  //
+  PlatformStopMtkWatchdog ();
 
   Handles = NULL;
   Count   = 0;
