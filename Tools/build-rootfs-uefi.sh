@@ -159,23 +159,33 @@ AUTOLOGIN
 # 4. repack: ext4 + sparse
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# 3c. fix ownership
+# 3c. ownership sanity check
 #
-# The image must contain root-owned files with their setuid bits intact. When
-# the tree was unpacked as a normal user, every file ended up owned by that uid
-# and tar dropped the setuid bits, which breaks su/passwd/mount/ping and makes
-# systemd units (and dbus) refuse to start. Normalise before packing.
+# The image must keep the ownership recorded in trimfs.tgz: most paths root:root,
+# but plenty belong to service users (postgres, unbound, exim, systemd-network,
+# ...). Unpacking as root preserves that, and nothing here may flatten it - an
+# earlier blanket 'chown -R 0:0' broke exactly those services:
+#   postgresql: Data directory /var/lib/postgresql/15/main must not be owned by root
+#   unbound:    cp: cannot create /var/lib/unbound/root.key.tmp: Permission denied
+#   exim4:      Cannot open main log file: Permission denied
+#
+# So only VERIFY, and repair just the cases that matter if they are wrong.
 # ---------------------------------------------------------------------------
 if [ "$(id -u)" = "0" ]; then
-  chown -R 0:0 "$ROOT"
-  chmod 4755 "$ROOT/usr/bin/su" 2>/dev/null || true
-  chmod 4755 "$ROOT/usr/bin/passwd" 2>/dev/null || true
-  chmod 4755 "$ROOT/usr/bin/mount" 2>/dev/null || true
-  chmod 4755 "$ROOT/usr/bin/umount" 2>/dev/null || true
-  chmod 4755 "$ROOT/usr/bin/ping" 2>/dev/null || true
-  chmod 0644 "$ROOT/etc/shadow" 2>/dev/null || true
-  chmod 0640 "$ROOT/etc/shadow" 2>/dev/null || true
-  echo "== ownership normalised to root:root =="
+  # setuid bits the login path depends on; harmless if already set
+  for f in usr/bin/su usr/bin/passwd usr/bin/chsh usr/bin/chfn usr/bin/newgrp \
+           usr/bin/gpasswd usr/bin/mount usr/bin/umount usr/bin/fusermount3; do
+    [ -f "$ROOT/$f" ] && chmod u+s "$ROOT/$f"
+  done
+  # /etc/shadow is root:shadow 0640 on Debian/fnOS
+  if [ -f "$ROOT/etc/shadow" ]; then
+    chown 0:shadow "$ROOT/etc/shadow" 2>/dev/null || chown 0:0 "$ROOT/etc/shadow"
+    chmod 0640 "$ROOT/etc/shadow"
+  fi
+  # report anything still owned by a non-root, non-system uid so a regression
+  # shows up in the build log instead of in a broken boot
+  BAD=$(find "$ROOT" -xdev ! -user root -printf "%u\n" 2>/dev/null | sort -u | head -10)
+  [ -n "$BAD" ] && echo "NOTE: non-root owners present (expected for service users): $BAD"
 else
   echo "WARNING: not running as root; the image will have wrong ownership" >&2
 fi
