@@ -207,7 +207,7 @@ jobs:
   kernel:
     # Off by default: the kernel only changes when its patches or config do.
     # Start the workflow manually and tick the build_kernel box to build it.
-    if: true   # TEMPORARY: forced build, revert to ${{ inputs.build_kernel }} after this run
+    if: ${{ inputs.build_kernel }} || ${{ inputs.build_rootfs }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -248,7 +248,7 @@ jobs:
     # from that bundle. Wait for it and consume the artifact instead of
     # compiling the kernel twice.
     needs: kernel
-    if: needs.kernel.result == 'success'
+    if: ${{ inputs.build_rootfs }} && needs.kernel.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -282,6 +282,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rootfs-uefi-${{ github.run_number }}
-          path: |
-            out-rootfs/a3-rootfs-uefi.simg
-            out-rootfs/a3-rootfs-uefi.img
+          path: out-rootfs/a3-rootfs-uefi.simg

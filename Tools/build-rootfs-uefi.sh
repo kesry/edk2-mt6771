@@ -98,9 +98,12 @@ if command -v img2simg >/dev/null 2>&1; then
   img2simg "$IMG" "$SIMG"
   ls -lh "$SIMG"
   md5sum "$SIMG"
+  # fastboot only accepts the sparse image; keeping the 8G raw around just
+  # bloats the artifact, so drop it once the conversion succeeded.
+  rm -f "$IMG"
 else
   echo "WARNING: img2simg missing, only the raw image was produced" >&2
+  ls -lh "$IMG"
 fi
 
-ls -lh "$IMG"
 echo "done"
