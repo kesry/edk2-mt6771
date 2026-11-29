@@ -16,11 +16,12 @@ INITRD=""
 GRUBEFI=""
 HOSTDTB=""
 OTGDTB=""
+SLOWDTB=""
 DTB=""
 SIZE_MB=400
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-s sizeMB]" >&2; exit 1; }
-while getopts "o:k:i:g:H:O:d:s:" opt; do
+while getopts "o:k:i:g:H:O:S:d:s:" opt; do
   case "$opt" in
     o) OUT="$OPTARG" ;;
     k) KERNEL="$OPTARG" ;;
@@ -28,6 +29,7 @@ while getopts "o:k:i:g:H:O:d:s:" opt; do
     g) GRUBEFI="$OPTARG" ;;
     H) HOSTDTB="$OPTARG" ;;
     O) OTGDTB="$OPTARG" ;;
+    S) SLOWDTB="$OPTARG" ;;
     d) DTB="$OPTARG" ;;
     s) SIZE_MB="$OPTARG" ;;
     *) usage ;;
@@ -220,6 +222,10 @@ mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
+if [ -n "$SLOWDTB" ] && [ -f "$SLOWDTB" ]; then
+  mcopy -i "$OUT" "$SLOWDTB"         ::/a3-slow.dtb
+  echo "   added slow-eMMC dtb: $SLOWDTB"
+fi
 if [ -n "$OTGDTB" ] && [ -f "$OTGDTB" ]; then
   mcopy -i "$OUT" "$OTGDTB"          ::/a3-otg.dtb
   echo "   added OTG dtb: $OTGDTB"
