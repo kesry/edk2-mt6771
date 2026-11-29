@@ -158,6 +158,26 @@ else
 fi
 ls -l "$STAGE/boot/a3.dtb"
 
+# ---------------------------------------------------------------------------
+# Merge the vendor reserved-memory map straight into the shipped device tree.
+#
+# The kernel and its DT live in the root filesystem /boot, so this is the copy
+# that actually boots. Without the 24 vendor reservations (ATF, TEE, CCCI, SCP,
+# VPU firmware, framebuffer, dramc keep-out, ...) Linux hands that RAM out and
+# the hardware trashes it - random SIGSEGV/SIGILL, oops, EIO.
+# ---------------------------------------------------------------------------
+LKDTB="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb"
+if command -v dtc >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
+  if python3 "$SELF_ROOT/Tools/mk-merge-dtb.py" "$STAGE/boot/a3.dtb" "$LKDTB" "$STAGE/boot/.a3-merged.dtb"; then
+    mv "$STAGE/boot/.a3-merged.dtb" "$STAGE/boot/a3.dtb"
+    echo "   a3.dtb now carries the vendor reserved-memory map"
+  else
+    echo "   WARNING: reserved-memory merge failed, keeping the plain tree"
+  fi
+else
+  echo "   WARNING: dtc or lk-vendor.dtb missing, no reserved-memory merge"
+fi
+
 if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
   mkdir -p "$STAGE/fnnas"
   cp "$FNOS_KO" "$STAGE/fnnas/trim_acl_shim.ko"
