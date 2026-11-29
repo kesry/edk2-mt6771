@@ -43,18 +43,72 @@ trap 'rm -rf "$WORK"' EXIT
 [ -f "$DTB" ] || { echo "dtb not found: $DTB" >&2; exit 1; }
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
-set timeout=5
+set timeout=8
 set default=0
 
-# Text terminal works with the firmware GOP; the Debian kernel also has
-# CONFIG_FB_EFI=y so it draws its own console on the same framebuffer.
+# Text terminal works with the firmware GOP; Debian kernels also have
+# CONFIG_FB_EFI=y and draw on the same framebuffer.
 terminal_output console
 
+# Board facts used below (OPPO A3 / MT6771):
+#   p43 = cache  -> this ESP (FAT32), holds BOOTAA64.EFI, a3.dtb and /Image
+#   p44 = userdata -> the root filesystem (ext4), kernels live in /boot
+#   rootfs filesystem UUID = 3edee4d4-eba3-4bfc-9e93-29bad7809196
+#   rootfs PARTUUID        = 6fce83a6-5273-4748-1145-c205ebb4b8ad
+
 # ---------------------------------------------------------------------------
-# 1) Installer / initrd boot: no root= on the command line, the initrd decides.
-#    Used for debian-installer netboot images and for any distro live media.
+# A1) Preferred: let the root filesystem describe its own boot.
+#     The distro owns /boot/grub/grub.cfg, so a kernel upgrade there is picked
+#     up automatically and its own cmdline (root=, initrd, options) is used.
 # ---------------------------------------------------------------------------
-menuentry "1) Installer: /Image + /initrd.gz (needs ISO or network)" {
+menuentry "A1) Boot rootfs menu (/boot/grub/grub.cfg on p44)" {
+    insmod part_gpt
+    insmod ext2
+    insmod search
+    devicetree (hd0,gpt43)/a3.dtb
+    if search --no-floppy --fs-uuid --set=root 3edee4d4-eba3-4bfc-9e93-29bad7809196; then
+        if [ -f /boot/grub/grub.cfg ]; then
+            configfile /boot/grub/grub.cfg
+        else
+            echo "No /boot/grub/grub.cfg on the rootfs; try A2."
+            sleep 5
+        fi
+    else
+        echo "rootfs (UUID 3edee4d4...) not found; try A2."
+        sleep 5
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# A2) Load the newest kernel/initrd straight from the rootfs /boot.
+#     Fallback for when the rootfs has no grub.cfg. Our device tree is taken
+#     from the ESP explicitly, because GRUB root is pointed at the rootfs here.
+# ---------------------------------------------------------------------------
+menuentry "A2) Boot newest kernel from p44 /boot" {
+    insmod part_gpt
+    insmod ext2
+    devicetree (hd0,gpt43)/a3.dtb
+    set root=(hd0,gpt44)
+    set kern=
+    set init=
+    for k in /boot/vmlinuz-*; do set kern=$k; done
+    for i in /boot/initrd.img-*; do set init=$i; done
+    if [ -z "$kern" ]; then
+        echo "No /boot/vmlinuz-* found on p44."
+        sleep 5
+    else
+        echo "kernel: $kern"
+        echo "initrd: $init"
+        linux $kern root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
+        if [ -n "$init" ]; then initrd $init; fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# B) Installer shipped on the ESP: kernel and initrd live next to GRUB, so no
+#    filesystem other than FAT is needed. Needs install media (ISO or network).
+# ---------------------------------------------------------------------------
+menuentry "B) Installer: /Image + /initrd.gz on ESP (needs ISO or network)" {
     devicetree /a3.dtb
     if [ -f /initrd.gz ]; then
         linux /Image console=tty0 loglevel=7 --- quiet
@@ -65,51 +119,9 @@ menuentry "1) Installer: /Image + /initrd.gz (needs ISO or network)" {
 }
 
 # ---------------------------------------------------------------------------
-# 2) Installed system.
-#
-#    The installed kernel MUST come with its own initrd: on Debian/arm64 the
-#    MediaTek clock and eMMC drivers are modules (CONFIG_COMMON_CLK_MT6779=m,
-#    CONFIG_MMC_MTK=m), so a kernel booted without them cannot see the eMMC at
-#    all. Copy the two files out of the installed root filesystem:
-#
-#      cp /boot/vmlinuz-<ver>   /mnt/esp/vmlinuz-inst
-#      cp /boot/initrd.img-<ver> /mnt/esp/initrd-inst.img
-#
-#    root= uses the PARTUUID of the root partition (NOT the filesystem UUID).
-#    On this phone p44 "userdata" is the fnOS/Debian rootfs:
-#      PARTUUID = 6fce83a6-5273-4748-1145-c205ebb4b8ad
+# C) Full install from the Debian DVD ISO placed on p45.
 # ---------------------------------------------------------------------------
-menuentry "2) Installed system on p44" {
-    devicetree /a3.dtb
-    # The installer kernel and the installed kernel are the same Debian build,
-    # so fall back to /Image when no separate copy is on the ESP. The initrd is
-    # what differs: it must be the one from the installed root filesystem,
-    # because on Debian MMC_MTK / COMMON_CLK_MT6779 are modules that live there.
-    set kimg=/Image
-    if [ -f /vmlinuz-inst ]; then set kimg=/vmlinuz-inst; fi
-    if [ -f /initrd-inst.img ]; then
-        linux $kimg root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
-        initrd /initrd-inst.img
-    else
-        # No initrd: still try, a kernel with builtin clock/mmc drivers boots
-        # the root filesystem without one. Messages are pushed down a few
-        # lines so the phone notch does not cover them.
-        echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
-        echo "No /initrd-inst.img on the ESP."
-        echo "Trying to boot p44 without an initrd (works if the kernel has"
-        echo "MMC_MTK and COMMON_CLK_MT6779 built in)."
-        echo ""
-        sleep 4
-        linux $kimg root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 3) Full install from the Debian DVD ISO stored on a partition.
-#    Adjust the partition (hd0,gpt45) and the file name to your layout, and put
-#    debian-*-arm64-DVD-1.iso there.
-# ---------------------------------------------------------------------------
-menuentry "3) Install from DVD ISO placed on p45" {
+menuentry "C) Install from DVD ISO placed on p45" {
     set isofile=/debian-arm64-DVD-1.iso
     loopback loop (hd0,gpt45)$isofile
     devicetree /a3.dtb
@@ -117,7 +129,7 @@ menuentry "3) Install from DVD ISO placed on p45" {
     initrd (loop)/install.a64/initrd.gz
 }
 
-menuentry "4) UEFI Shell" {
+menuentry "D) UEFI Shell" {
     exit
 }
 GRUBCFG
