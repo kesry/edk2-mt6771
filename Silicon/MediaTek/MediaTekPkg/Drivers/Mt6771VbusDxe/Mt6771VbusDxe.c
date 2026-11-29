@@ -645,6 +645,66 @@ A3UsbIsOtgHost (
   return ((MmioRead32 (A3_GPIO_BASE + A3_USB_ID_REG) & (1u << A3_USB_ID_BIT)) == 0);
 }
 
+
+STATIC BOOLEAN  mBoostOn      = FALSE;
+STATIC BOOLEAN  mBoostKnown   = FALSE;
+
+STATIC
+EFI_STATUS
+Mt6370DisableOtg (
+  VOID
+  )
+{
+  UINT8  Reg01;
+  UINT8  WriteBuf[2];
+  EFI_STATUS  Status;
+
+  Status = I2cWriteReadBytesEx (mMt6370Addr, 0x01u, &Reg01, 1, I2C_TIMEOUT_US);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  WriteBuf[0] = 0x01u;
+  WriteBuf[1] = Reg01 & (UINT8)~BIT5;   // clear OTG_ENABLE
+  return I2cWriteBytes (mMt6370Addr, WriteBuf, 2);
+}
+
+//
+// The ID pin is not a boot-time fact: an OTG adapter can be plugged in or
+// removed at any moment, including while sitting in the UEFI Shell or the GRUB
+// menu. Poll it and follow it, so 5 V is only ever sourced while an OTG device
+// is actually attached and a PC never finds itself being charged by the phone.
+//
+STATIC
+VOID
+EFIAPI
+A3VbusPollId (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  BOOLEAN  Host;
+
+  Host = A3UsbIsOtgHost ();
+  if (mBoostKnown && Host == mBoostOn) {
+    return;
+  }
+
+  if (Host) {
+    if (EFI_ERROR (Mt6370EnableOtg (NULL, NULL))) {
+      return;
+    }
+  } else {
+    if (EFI_ERROR (Mt6370DisableOtg ())) {
+      return;
+    }
+  }
+
+  mBoostOn    = Host;
+  mBoostKnown = TRUE;
+  DEBUG ((DEBUG_INFO, "Mt6771Vbus: ID pin -> %a, VBUS %a\n",
+          Host ? "OTG adapter" : "no OTG", Host ? "on" : "off"));
+}
+
 STATIC
 VOID
 I2cScan (
@@ -814,6 +874,13 @@ Mt6771VbusDxeInitialize (
   mRedraws = 0;
 
   VbusBringup ();
+
+  {
+    EFI_EVENT  IdTimer = NULL;
+    if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, A3VbusPollId, NULL, &IdTimer))) {
+      gBS->SetTimer (IdTimer, TimerPeriodic, 2000000u);   // 200 ms in 100ns units
+    }
+  }
 
   {
     EFI_EVENT  ExitEvent = NULL;
