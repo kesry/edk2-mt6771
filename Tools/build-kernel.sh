@@ -170,6 +170,10 @@ LKDTB="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb"
 if command -v dtc >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
   if python3 "$SELF_ROOT/Tools/mk-merge-dtb.py" "$STAGE/boot/a3.dtb" "$LKDTB" "$STAGE/boot/.a3-merged.dtb"; then
     mv "$STAGE/boot/.a3-merged.dtb" "$STAGE/boot/a3.dtb"
+    # pstore needs a reserved region of its own; the console is a USB gadget
+    # that dies with the kernel, so this is the only way to keep an oops.
+    python3 "$SELF_ROOT/Tools/mk-ramoops-dtb.py" "$STAGE/boot/a3.dtb" "$STAGE/boot/.a3-rmem.dtb" \
+      && mv "$STAGE/boot/.a3-rmem.dtb" "$STAGE/boot/a3.dtb" || true
     echo "   a3.dtb now carries the vendor reserved-memory map"
   else
     echo "   WARNING: reserved-memory merge failed, keeping the plain tree"

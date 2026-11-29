@@ -82,16 +82,10 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
     insmod search
     set espdev=$root
     if search --no-floppy --file --set=root /boot/Image; then
-        # Default to the plain tree: dr_mode = "peripheral" always gives a USB
-        # gadget, which is what the network/serial console depend on. The OTG
-        # variant needs the extcon provider to come up before mtu3 will pull up
-        # D+, and when it does not the port goes completely dead, so it is opt-in
-        # (rename a3-otg.dtb to a3-otg.dtb.off to go back).
-        # a3-ramoops.dtb is our tree plus a /reserved-memory ramoops node, so the
-        # kernel can keep a crash dump across a reboot. Prefer it when present.
-        if [ -f $espdev/a3-rmem.dtb ]; then
-            devicetree $espdev/a3-rmem.dtb
-        elif [ -f /boot/a3.dtb ]; then
+        # The kernel and its device tree both live in the root filesystem /boot,
+        # so that is what we boot with. The ESP copies are only a fallback for
+        # when /boot is missing something.
+        if [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         elif [ -f $espdev/a3.dtb ]; then
             devicetree $espdev/a3.dtb
