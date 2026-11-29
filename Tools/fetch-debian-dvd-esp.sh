@@ -145,10 +145,16 @@ if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     SLOWDTB="$WORK/a3-slow.dtb"
   fi
 fi
+RAMOOPSDTB=""
+if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  if python3 "$SELF_ROOT/Tools/mk-ramoops-dtb.py" "$DTB_SRC" "$WORK/a3-ramoops.dtb"; then
+    RAMOOPSDTB="$WORK/a3-ramoops.dtb"
+  fi
+fi
 echo "== building ESP =="
 if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
   if [ -n "$HOSTDTB" ]; then
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -M "$RAMOOPSDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
   else
     sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
   fi

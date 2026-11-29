@@ -17,11 +17,12 @@ GRUBEFI=""
 HOSTDTB=""
 OTGDTB=""
 SLOWDTB=""
+RAMOOPSDTB=""
 DTB=""
 SIZE_MB=400
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-s sizeMB]" >&2; exit 1; }
-while getopts "o:k:i:g:H:O:S:d:s:" opt; do
+while getopts "o:k:i:g:H:O:S:M:d:s:" opt; do
   case "$opt" in
     o) OUT="$OPTARG" ;;
     k) KERNEL="$OPTARG" ;;
@@ -30,6 +31,7 @@ while getopts "o:k:i:g:H:O:S:d:s:" opt; do
     H) HOSTDTB="$OPTARG" ;;
     O) OTGDTB="$OPTARG" ;;
     S) SLOWDTB="$OPTARG" ;;
+    M) RAMOOPSDTB="$OPTARG" ;;
     d) DTB="$OPTARG" ;;
     s) SIZE_MB="$OPTARG" ;;
     *) usage ;;
@@ -85,7 +87,11 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         # variant needs the extcon provider to come up before mtu3 will pull up
         # D+, and when it does not the port goes completely dead, so it is opt-in
         # (rename a3-otg.dtb to a3-otg.dtb.off to go back).
-        if [ -f /boot/a3.dtb ]; then
+        # a3-ramoops.dtb is our tree plus a /reserved-memory ramoops node, so the
+        # kernel can keep a crash dump across a reboot. Prefer it when present.
+        if [ -f $espdev/a3-ramoops.dtb ]; then
+            devicetree $espdev/a3-ramoops.dtb
+        elif [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         elif [ -f $espdev/a3.dtb ]; then
             devicetree $espdev/a3.dtb
@@ -94,7 +100,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         else
             devicetree $espdev/a3-otg.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
         echo "No /boot/Image found on any partition."
@@ -118,7 +124,7 @@ menuentry "A2) A3 kernel, keep framebuffer console (nomodeset)" {
         else
             devicetree $espdev/a3.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset
     else
         echo "No /boot/Image found."
         sleep 8
@@ -222,6 +228,10 @@ mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
+if [ -n "$RAMOOPSDTB" ] && [ -f "$RAMOOPSDTB" ]; then
+  mcopy -i "$OUT" "$RAMOOPSDTB"      ::/a3-ramoops.dtb
+  echo "   added ramoops dtb: $RAMOOPSDTB"
+fi
 if [ -n "$SLOWDTB" ] && [ -f "$SLOWDTB" ]; then
   mcopy -i "$OUT" "$SLOWDTB"         ::/a3-slow.dtb
   echo "   added slow-eMMC dtb: $SLOWDTB"
