@@ -89,6 +89,17 @@ if [ -f "$DEFCFG" ]; then
     echo "CONFIG_EROFS_FS=y"
     echo "CONFIG_EROFS_FS_XATTR=y"
     echo "CONFIG_SECURITY_APPARMOR=y"
+    # Debug/fallback console: efifb draws on the GOP framebuffer the firmware
+    # exposes, independently of mtk-drm. Without it a failing DRM bring-up
+    # leaves a black screen and no log at all (mtk-drm is the only display
+    # path in this config).
+    echo "CONFIG_FB_EFI=y"
+    echo "CONFIG_FRAMEBUFFER_CONSOLE=y"
+    echo "CONFIG_DRM_FBDEV_EMULATION=y"
+    # pstore/ramoops: keep the last dmesg in RAM across a reset so a crash can
+    # still be read after the phone reboots.
+    echo "CONFIG_PSTORE=y"
+    echo "CONFIG_PSTORE_RAM=y"
   } >> "$DEFCFG"
   echo "== defconfig adjusted: no CMDLINE_FORCE, no out-of-tree ZFS =="
   grep -E '^CONFIG_CMDLINE|CONFIG_ZFS' "$DEFCFG" || true
