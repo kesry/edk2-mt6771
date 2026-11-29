@@ -159,6 +159,24 @@ while IFS=: read -r _u _uid _gid _home; do
 done
 
 # ---------------------------------------------------------------------------
+# 2e. patch mediasrv.service in place
+#
+# The fnOS script writes an override whose ExecStart= does not clear the vendor
+# one, so systemd refuses the unit ("more than one ExecStart=") and mediasrv -
+# the music/film streaming service - never starts. Patch the unit itself and
+# drop the broken drop-in.
+# ---------------------------------------------------------------------------
+MSVC=$(find "$ROOT/usr/lib/systemd/system" "$ROOT/lib/systemd/system" \
+            -maxdepth 1 -name 'mediasrv.service' 2>/dev/null | head -1 || true)
+if [ -n "$MSVC" ]; then
+  sh "$SELF_ROOT/Tools/patch-mediasrv.sh" "$MSVC"
+  rm -rf "$ROOT/etc/systemd/system/mediasrv.service.d"
+  echo "== mediasrv.service patched in place (no drop-in)"
+else
+  echo "   note: no mediasrv.service in this image"
+fi
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
