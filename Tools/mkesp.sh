@@ -50,39 +50,43 @@ set default=0
 # CONFIG_FB_EFI=y and draw on the same framebuffer.
 terminal_output console
 
-# Board facts used below (OPPO A3 / MT6771):
-#   p43 = cache  -> this ESP (FAT32), holds BOOTAA64.EFI, a3.dtb and /Image
-#   p44 = userdata -> the root filesystem (ext4), kernels live in /boot
-#   rootfs filesystem UUID = 3edee4d4-eba3-4bfc-9e93-29bad7809196
-#   rootfs PARTUUID        = 6fce83a6-5273-4748-1145-c205ebb4b8ad
+# NOTE: do not hardcode hd numbers. This firmware also exposes a RAM disk
+# (VirtualDisk at 0x55000000), so the eMMC enumerates as hd1, not hd0, and the
+# mapping is not stable. Every entry locates what it needs with 'search'.
+#
+# Board facts:
+#   rootfs  filesystem UUID 3edee4d4-eba3-4bfc-9e93-29bad7809196
+#   rootfs  PARTUUID        6fce83a6-5273-4748-1145-c205ebb4b8ad
 
 # ---------------------------------------------------------------------------
-# A) Our A3 mainline kernel, taken from the root filesystem /boot.
-#    boot/Image and boot/a3.dtb are installed there by a3-kernel-boot.tar.gz;
-#    the kernel has MMC_MTK / COMMON_CLK_MT6779 / EXT4 built in, so it mounts
-#    the root filesystem without any initrd.
+# A) Our A3 mainline kernel, loaded from the root filesystem /boot.
+#    The kernel has MMC_MTK / COMMON_CLK_MT6779 / EXT4 built in, so it mounts
+#    the root filesystem without an initrd.
 # ---------------------------------------------------------------------------
-menuentry "A) A3 kernel: /boot/Image + /boot/a3.dtb on p44" {
+menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
     insmod part_gpt
     insmod ext2
-    set root=(hd0,gpt44)
-    if [ -f /boot/Image ]; then
+    insmod search
+    # $root is the ESP right now: remember it for the device tree fallback.
+    set espdev=$root
+    if search --no-floppy --file --set=root /boot/Image; then
         if [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         else
-            devicetree (hd0,gpt43)/a3.dtb
+            devicetree $espdev/a3.dtb
         fi
         linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
-        echo "No /boot/Image on p44. Install a3-kernel-boot.tar.gz first."
-        sleep 6
+        echo "No /boot/Image found on any partition."
+        echo "Install a3-kernel-boot.tar.gz into the rootfs first."
+        sleep 8
     fi
 }
 
 # ---------------------------------------------------------------------------
-# B) Installer shipped on the ESP: kernel and initrd live next to GRUB, so no
-#    filesystem other than FAT is needed. Needs install media (ISO or network).
+# B) Installer shipped on the ESP: kernel and initrd sit next to GRUB, so only
+#    FAT is needed. Requires install media (ISO or network).
 # ---------------------------------------------------------------------------
 menuentry "B) Installer: /Image + /initrd.gz on ESP (needs ISO or network)" {
     devicetree /a3.dtb
@@ -95,14 +99,24 @@ menuentry "B) Installer: /Image + /initrd.gz on ESP (needs ISO or network)" {
 }
 
 # ---------------------------------------------------------------------------
-# C) Full install from the Debian DVD ISO placed on p45.
+# C) Full install from a Debian DVD ISO stored anywhere on the eMMC.
 # ---------------------------------------------------------------------------
-menuentry "C) Install from DVD ISO placed on p45" {
-    set isofile=/debian-arm64-DVD-1.iso
-    loopback loop (hd0,gpt45)$isofile
-    devicetree /a3.dtb
-    linux (loop)/install.a64/vmlinuz console=tty0 loglevel=7 --- quiet
-    initrd (loop)/install.a64/initrd.gz
+menuentry "C) Install from a Debian DVD ISO on the eMMC" {
+    insmod part_gpt
+    insmod fat
+    insmod ext2
+    insmod search
+    set espdev=$root
+    if search --no-floppy --file --set=root /debian-arm64-DVD-1.iso; then
+        loopback loop /debian-arm64-DVD-1.iso
+        devicetree $espdev/a3.dtb
+        linux (loop)/install.a64/vmlinuz console=tty0 loglevel=7 --- quiet
+        initrd (loop)/install.a64/initrd.gz
+    else
+        echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
+        echo "debian-arm64-DVD-1.iso not found on any partition."
+        sleep 8
+    fi
 }
 
 menuentry "D) UEFI Shell" {
