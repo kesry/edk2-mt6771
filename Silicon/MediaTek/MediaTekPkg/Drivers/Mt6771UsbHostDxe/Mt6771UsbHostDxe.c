@@ -627,18 +627,19 @@ Mt6771UsbHostDxeInitialize (
   ScreenLog (L"USB: Mt6771UsbHostDxe start\r\n");
 
   //
-  // Always bring the host controller up. VBUS is what must follow the ID pin,
-  // not the controller: Mt6771VbusDxe polls the ID pin and only enables the
-  // 5 V boost while an OTG adapter is attached, so with a PC cable the phone
-  // never sources power while the controller sits idle. Doing it this way also
-  // means an OTG adapter plugged in later still works, because the controller
-  // is already registered and only needs VBUS.
+  // Only touch the PHY when an OTG adapter is actually attached.
   //
-  if (A3UsbIsOtgHost ()) {
-    ScreenLog (L"USB: ID pin low -> OTG device attached, host mode\r\n");
-  } else {
-    ScreenLog (L"USB: ID pin high -> no OTG device, host ready, VBUS off\r\n");
+  // Bringing the controller up unconditionally puts the PHY into host mode, and
+  // a host-mode PHY never presents the D+ pull-up a PC needs to see a device.
+  // Linux cannot recover from that on this SoC, so a plain PC cable then finds
+  // nothing at all (no RNDIS gadget, no ACM console). Staying out of the way is
+  // what keeps device mode working.
+  //
+  if (!A3UsbIsOtgHost ()) {
+    ScreenLog (L"USB: ID pin high -> no OTG device, leaving the port to Linux\r\n");
+    return EFI_SUCCESS;
   }
+  ScreenLog (L"USB: ID pin low -> OTG device attached, host mode + VBUS\r\n");
 
   //
   // Sanity check before touching the wrapper: a live xHCI controller reports a
