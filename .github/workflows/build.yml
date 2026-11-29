@@ -20,6 +20,10 @@ on:
         description: "Build the A3 mainline kernel (slow, ~30 min)"
         type: boolean
         default: false
+      build_rootfs:
+        description: "Build a flashable fnOS rootfs with our kernel (slow)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -234,3 +238,38 @@ jobs:
         with:
           name: kernel-boot-${{ github.run_number }}
           path: out-kernel/a3-kernel-boot.tar.gz
+
+  rootfs:
+    # Builds a flashable fnOS rootfs (simg) that carries our kernel, DTB and
+    # modules, by running kesry/mainline-linux-mt6771 fnnas/build-rootfs-fnnas.sh
+    # and then replacing /boot with the kernel bundle. Independent of the
+    # firmware build, so it runs in parallel.
+    if: true   # TEMPORARY: forced for this run; restore to inputs.build_rootfs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev xz-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu kmod cpio rsync \
+            git curl ca-certificates device-tree-compiler python3 \
+            python3-cryptography p7zip-full e2fsprogs parted \
+            android-sdk-libsparse-utils dosfstools
+
+      - name: Build rootfs (fnOS + our kernel) and pack simg
+        run: |
+          OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
+          ls -lh "$GITHUB_WORKSPACE/out-rootfs"
+
+      - name: Upload rootfs image
+        uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-uefi-${{ github.run_number }}
+          path: |
+            out-rootfs/a3-rootfs-uefi.simg
+            out-rootfs/a3-rootfs-uefi.img

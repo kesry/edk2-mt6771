@@ -1,0 +1,106 @@
+#!/bin/sh
+# Build a flashable fnOS rootfs that boots through this UEFI firmware.
+#
+# Pipeline (mirrors fnnas/build-rootfs-fnnas.sh from the mainline repo, then
+# extends it):
+#
+#   1. run the mainline script, which unpacks trimfs.tgz from the project's
+#      GitHub release, injects the USB gadget (RNDIS + ACM), the LD hooks and
+#      the fnOS runtime fixes, and emits out/fnnas-rootfs.img
+#   2. build (or reuse) our kernel bundle: Image + a3.dtb + a3-otg.dtb +
+#      lib/modules/<ver>
+#   3. REPLACE /boot in the unpacked tree with our kernel, install the modules,
+#      and drop the fnOS kernel so the UEFI/GRUB path is the only one left
+#   4. repack ext4 + Android sparse (simg), which is what fastboot wants
+#
+# Env:
+#   MAINLINE_DIR  existing mainline-linux-mt6771 checkout (else cloned)
+#   WORK          scratch dir            (default $PWD/work-rootfs)
+#   OUT           output dir             (default $PWD/out-rootfs)
+#   IMG_SIZE_G    image size in GiB       (default 8)
+#   KERNEL_BUNDLE prebuilt a3-kernel-boot.tar.gz (else built here)
+set -eu
+
+SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=${WORK:-$PWD/work-rootfs}
+OUT=${OUT:-$PWD/out-rootfs}
+IMG_SIZE_G=${IMG_SIZE_G:-8}
+MAINLINE_DIR=${MAINLINE_DIR:-$WORK/mainline}
+mkdir -p "$WORK" "$OUT"
+
+# ---------------------------------------------------------------------------
+# 1. kernel bundle
+# ---------------------------------------------------------------------------
+KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
+if [ ! -f "$KERNEL_BUNDLE" ]; then
+  echo "== building the kernel bundle =="
+  OUT="$PWD/out-kernel" sh "$SELF_ROOT/Tools/build-kernel.sh"
+fi
+[ -f "$KERNEL_BUNDLE" ] || { echo "kernel bundle not found: $KERNEL_BUNDLE" >&2; exit 1; }
+
+KB=$WORK/kernel-boot
+rm -rf "$KB"; mkdir -p "$KB"
+tar -C "$KB" -xzf "$KERNEL_BUNDLE"
+KVER=$(ls "$KB/lib/modules" | head -1)
+echo "== kernel bundle: release $KVER =="
+
+# ---------------------------------------------------------------------------
+# 2. mainline fnOS rootfs script
+# ---------------------------------------------------------------------------
+if [ ! -d "$MAINLINE_DIR" ]; then
+  echo "== cloning mainline repo =="
+  git clone --depth 1 https://github.com/kesry/mainline-linux-mt6771.git "$MAINLINE_DIR"
+fi
+
+echo "== running mainline fnnas/build-rootfs-fnnas.sh =="
+WORK="$WORK/fnnas" OUT="$OUT" sh "$MAINLINE_DIR/fnnas/build-rootfs-fnnas.sh" "" "" "$IMG_SIZE_G"
+
+ROOT="$WORK/fnnas/rootfs"
+[ -d "$ROOT" ] || { echo "rootfs tree missing: $ROOT" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# 3. replace /boot and inject modules
+# ---------------------------------------------------------------------------
+echo "== replacing fnOS /boot with our kernel =="
+rm -rf "$ROOT/boot"
+mkdir -p "$ROOT/boot"
+cp "$KB/boot/Image" "$ROOT/boot/Image"
+cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
+[ -f "$KB/boot/a3-otg.dtb" ]  && cp "$KB/boot/a3-otg.dtb"  "$ROOT/boot/a3-otg.dtb"
+[ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
+cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
+cp "$KB/boot/System.map-$KVER" "$ROOT/boot/" 2>/dev/null || true
+
+echo "== injecting modules $KVER =="
+mkdir -p "$ROOT/lib/modules"
+rm -rf "$ROOT/lib/modules/$KVER"
+cp -a "$KB/lib/modules/$KVER" "$ROOT/lib/modules/"
+
+# fnOS ships its own kernel and initrds; with the UEFI/GRUB path they are dead
+# weight and confusing, so keep only ours.
+find "$ROOT/boot" -maxdepth 1 -type f \( -name 'vmlinuz-*' -o -name 'initrd.img-*' \) -print -delete || true
+
+ls -l "$ROOT/boot"
+
+# ---------------------------------------------------------------------------
+# 4. repack: ext4 + sparse
+# ---------------------------------------------------------------------------
+IMG="$OUT/a3-rootfs-uefi.img"
+SIMG="$OUT/a3-rootfs-uefi.simg"
+rm -f "$IMG" "$SIMG"
+echo "== packing ${IMG_SIZE_G}G ext4 =="
+truncate -s "${IMG_SIZE_G}G" "$IMG"
+mke2fs -q -t ext4 -F -d "$ROOT" -L fnos-root "$IMG"
+e2fsck -fy "$IMG" >/dev/null 2>&1 || true
+
+if command -v img2simg >/dev/null 2>&1; then
+  echo "== converting to sparse (simg) =="
+  img2simg "$IMG" "$SIMG"
+  ls -lh "$SIMG"
+  md5sum "$SIMG"
+else
+  echo "WARNING: img2simg missing, only the raw image was produced" >&2
+fi
+
+ls -lh "$IMG"
+echo "done"
