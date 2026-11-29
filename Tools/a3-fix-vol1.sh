@@ -42,6 +42,29 @@ else
   }
 fi
 
+# ---------------------------------------------------------------------------
+# Home directories
+#
+# fnOS keeps user homes on the data volume (/vol1/<uid>). When the volume was
+# not mounted at the time a user was created, the account exists but its home
+# directory does not - logins then land in / and every tool complains.
+# Recreate the missing ones with the right owner; nothing existing is touched.
+# ---------------------------------------------------------------------------
+echo "== checking home directories"
+mkdir -p /home
+awk -F: '$3 >= 1000 && $3 < 65534 { print $1 ":" $3 ":" $4 ":" $6 }' /etc/passwd | \
+while IFS=: read -r _u _uid _gid _home; do
+  [ -n "$_home" ] || continue
+  [ "$_home" = "/" ] && continue
+  if [ -d "$_home" ]; then
+    continue
+  fi
+  mkdir -p "$_home"
+  chown "$_uid:$_gid" "$_home"
+  chmod 0700 "$_home"
+  echo "   created missing home directory $_home for $_u (uid $_uid)"
+done
+
 echo "== installing a3-vol1-mount.service"
 cat > /etc/systemd/system/a3-vol1-mount.service <<UNIT
 [Unit]
