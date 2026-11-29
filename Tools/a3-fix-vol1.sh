@@ -59,6 +59,25 @@ while IFS=: read -r _u _uid _gid _home; do
   if [ -d "$_home" ]; then
     continue
   fi
+
+  # A previous install may have left the same user's directory under an older
+  # name (a reflash rewrites /etc/passwd, the directories on the rootfs stay).
+  # Adopt it instead of silently starting from an empty home.
+  _old=$(find /home -maxdepth 1 -mindepth 1 -type d -uid "$_uid" 2>/dev/null | head -1)
+  if [ -n "$_old" ] && [ ! -e "/etc/passwd." ]; then
+    _oldname=$(basename "$_old")
+    if getent passwd "$_oldname" >/dev/null 2>&1; then
+      ln -sfn "$_old" "$_home"
+      echo "   $_home -> $_old (same uid $_uid, both names in use)"
+    else
+      mv "$_old" "$_home"
+      chown -R "$_uid:$_gid" "$_home"
+      chmod 0700 "$_home"
+      echo "   renamed stale $_old -> $_home for $_u (uid $_uid)"
+    fi
+    continue
+  fi
+
   mkdir -p "$_home"
   chown "$_uid:$_gid" "$_home"
   chmod 0700 "$_home"

@@ -107,6 +107,26 @@ if [ -f "$SHIMUNIT" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 2d. make sure every login user actually has a home directory
+#
+# trimfs.tgz carries /etc/passwd entries such as kesry (uid 1000, home
+# /home/kesry) but not the directory: fnOS creates it from its own first-boot
+# flow, which a hand-assembled image never runs. The account then logs in with ~
+# pointing at a path that does not exist.
+# ---------------------------------------------------------------------------
+echo "== ensuring home directories"
+mkdir -p "$ROOT/home"
+awk -F: '$3 >= 1000 && $3 < 65534 { print $1 ":" $3 ":" $4 ":" $6 }' "$ROOT/etc/passwd" 2>/dev/null | \
+while IFS=: read -r _u _uid _gid _home; do
+  [ -n "$_home" ] || continue
+  [ "$_home" = "/" ] && continue
+  mkdir -p "$ROOT$_home"
+  chown "$_uid:$_gid" "$ROOT$_home"
+  chmod 0700 "$ROOT$_home"
+  echo "   $_home for $_u (uid $_uid)"
+done
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
