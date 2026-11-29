@@ -129,12 +129,22 @@ if command -v dtc >/dev/null 2>&1; then
 else
   echo "   dtc missing, no host-mode dtb generated"
 fi
+OTGDTB=""
+if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  if python3 "$SELF_ROOT/Tools/mk-otg-dtb.py" "$DTB_SRC" "$WORK/a3-otg.dtb"; then
+    OTGDTB="$WORK/a3-otg.dtb"
+  else
+    echo "   OTG dtb generation failed, using the plain tree"
+  fi
+else
+  echo "   dtc/python3 missing, no OTG dtb generated"
+fi
 echo "== building ESP =="
 if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
   if [ -n "$HOSTDTB" ]; then
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
   else
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -O "$OTGDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
   fi
 else
   sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"

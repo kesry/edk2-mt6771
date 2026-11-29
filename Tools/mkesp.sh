@@ -15,17 +15,19 @@ KERNEL=""
 INITRD=""
 GRUBEFI=""
 HOSTDTB=""
+OTGDTB=""
 DTB=""
 SIZE_MB=400
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-s sizeMB]" >&2; exit 1; }
-while getopts "o:k:i:g:H:d:s:" opt; do
+while getopts "o:k:i:g:H:O:d:s:" opt; do
   case "$opt" in
     o) OUT="$OPTARG" ;;
     k) KERNEL="$OPTARG" ;;
     i) INITRD="$OPTARG" ;;
     g) GRUBEFI="$OPTARG" ;;
     H) HOSTDTB="$OPTARG" ;;
+    O) OTGDTB="$OPTARG" ;;
     d) DTB="$OPTARG" ;;
     s) SIZE_MB="$OPTARG" ;;
     *) usage ;;
@@ -76,7 +78,13 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
     insmod search
     set espdev=$root
     if search --no-floppy --file --set=root /boot/Image; then
-        if [ -f /boot/a3.dtb ]; then
+        # Prefer the OTG-capable tree (runtime role switching), then the
+        # installed copy, then the plain one on the ESP.
+        if [ -f /boot/a3-otg.dtb ]; then
+            devicetree /boot/a3-otg.dtb
+        elif [ -f $espdev/a3-otg.dtb ]; then
+            devicetree $espdev/a3-otg.dtb
+        elif [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         else
             devicetree $espdev/a3.dtb
@@ -209,6 +217,10 @@ mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
+if [ -n "$OTGDTB" ] && [ -f "$OTGDTB" ]; then
+  mcopy -i "$OUT" "$OTGDTB"          ::/a3-otg.dtb
+  echo "   added OTG dtb: $OTGDTB"
+fi
 if [ -n "$HOSTDTB" ] && [ -f "$HOSTDTB" ]; then
   mcopy -i "$OUT" "$HOSTDTB"         ::/a3-host.dtb
   echo "   added host-mode dtb: $HOSTDTB"
