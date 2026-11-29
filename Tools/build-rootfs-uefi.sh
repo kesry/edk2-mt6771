@@ -83,6 +83,33 @@ find "$ROOT/boot" -maxdepth 1 -type f \( -name 'vmlinuz-*' -o -name 'initrd.img-
 ls -l "$ROOT/boot"
 
 # ---------------------------------------------------------------------------
+# 3b. passwordless root on the USB serial console (ttyGS0)
+# ---------------------------------------------------------------------------
+# The ACM gadget provides ttyGS0, which is the only console available when the
+# network side is not up yet. agetty is told to log root in directly, so the
+# phone can always be reached over USB serial without a password.
+DROPIN="$ROOT/etc/systemd/system/serial-getty@ttyGS0.service.d"
+mkdir -p "$DROPIN"
+cat > "$DROPIN/zz-autologin.conf" <<'AUTOLOGIN'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM
+AUTOLOGIN
+
+mkdir -p "$ROOT/etc/systemd/system/getty.target.wants"
+ln -sf /lib/systemd/system/serial-getty@.service \
+  "$ROOT/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service" 2>/dev/null || true
+
+# Same for the framebuffer console, so a keyboard on the OTG port is enough.
+DROPIN_TTY1="$ROOT/etc/systemd/system/getty@tty1.service.d"
+mkdir -p "$DROPIN_TTY1"
+cat > "$DROPIN_TTY1/zz-autologin.conf" <<'AUTOLOGIN'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
+AUTOLOGIN
+
+# ---------------------------------------------------------------------------
 # 4. repack: ext4 + sparse
 # ---------------------------------------------------------------------------
 IMG="$OUT/a3-rootfs-uefi.img"
