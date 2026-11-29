@@ -94,7 +94,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         else
             devicetree $espdev/a3-otg.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
         echo "No /boot/Image found on any partition."
@@ -118,7 +118,7 @@ menuentry "A2) A3 kernel, keep framebuffer console (nomodeset)" {
         else
             devicetree $espdev/a3.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=-1 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
     else
         echo "No /boot/Image found."
         sleep 8
