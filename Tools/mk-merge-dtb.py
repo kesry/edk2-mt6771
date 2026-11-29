@@ -77,6 +77,13 @@ def main() -> int:
             if depth == 0:
                 blob = "".join(cur)
                 if "mediatek,pstore" not in blob:
+                    # Drop phandle/linux,phandle: the vendor tree numbers them and
+                    # a collision with the ones our tree already uses makes dtc
+                    # reject the merged file outright.
+                    blob = "\n".join(
+                        line for line in blob.splitlines()
+                        if "phandle = " not in line
+                    ) + "\n"
                     kept.append(blob)
                 cur = []
 
@@ -89,7 +96,15 @@ def main() -> int:
         f.write(ours)
         tmp = f.name
     try:
-        subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", out_p, tmp], check=True)
+        r = subprocess.run(
+            ["dtc", "-I", "dts", "-O", "dtb", "-o", out_p, tmp],
+            capture_output=True,
+        )
+        if r.returncode != 0:
+            err = r.stderr.decode(errors="replace").strip().splitlines()
+            for line in err[:12]:
+                print("dtc: " + line, file=sys.stderr)
+            return 1
     finally:
         os.unlink(tmp)
 
