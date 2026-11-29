@@ -36,6 +36,7 @@
 
 [Guids]
   gEfiEventReadyToBootGuid
+  gEfiEventExitBootServicesGuid
 
 [Depex]
   TRUE
