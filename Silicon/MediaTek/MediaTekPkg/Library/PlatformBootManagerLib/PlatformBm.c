@@ -29,6 +29,8 @@
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <Library/MemoryAllocationLib.h>
 
 #include "PlatformBm.h"
 
@@ -583,6 +585,118 @@ VOID HandleCapsules(VOID)
 #define VERSION_STRING_PREFIX L"Tianocore/EDK2 firmware version "
 
 /**
+  Try to launch \\EFI\\BOOT\\BOOTAA64.EFI from any SimpleFileSystem volume.
+
+  BDS discovers removable-media loaders by itself, but that depends on the
+  volume being mounted in time and on the resulting Boot#### ordering. On this
+  board the ESP lives on the "cache" partition, so give it an explicit chance
+  before the firmware falls back to the built-in Shell.
+
+  @retval TRUE   an image was started (normally it never returns)
+  @retval FALSE  no volume carried the loader, or every attempt failed
+**/
+STATIC
+BOOLEAN
+PlatformTryEspLoader (
+  VOID
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                      *Handles;
+  UINTN                            Count;
+  UINTN                            Index;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
+  EFI_FILE_PROTOCOL               *Root;
+  EFI_FILE_PROTOCOL               *File;
+  EFI_DEVICE_PATH_PROTOCOL        *Dp;
+  EFI_DEVICE_PATH_PROTOCOL        *FullDp;
+  FILEPATH_DEVICE_PATH            *Fp;
+  EFI_HANDLE                       ImageHandle;
+  UINTN                            FpSize;
+
+  Handles = NULL;
+  Count   = 0;
+  Status  = gBS->LocateHandleBuffer (
+                   ByProtocol,
+                   &gEfiSimpleFileSystemProtocolGuid,
+                   NULL,
+                   &Count,
+                   &Handles
+                   );
+  if (EFI_ERROR (Status) || (Handles == NULL)) {
+    return FALSE;
+  }
+
+  for (Index = 0; Index < Count; Index++) {
+    Root = NULL;
+    if (EFI_ERROR (gBS->HandleProtocol (
+                     Handles[Index],
+                     &gEfiSimpleFileSystemProtocolGuid,
+                     (VOID **)&Fs
+                     ))) {
+      continue;
+    }
+    if (EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
+      continue;
+    }
+
+    File = NULL;
+    if (EFI_ERROR (Root->Open (
+                     Root,
+                     &File,
+                     L"\\EFI\\BOOT\\BOOTAA64.EFI",
+                     EFI_FILE_MODE_READ,
+                     0
+                     ))) {
+      continue;
+    }
+    File->Close (File);
+
+    Dp = DevicePathFromHandle (Handles[Index]);
+    if (Dp == NULL) {
+      continue;
+    }
+
+    FpSize = sizeof (FILEPATH_DEVICE_PATH) + StrSize (L"\\EFI\\BOOT\\BOOTAA64.EFI");
+    Fp     = AllocatePool (FpSize);
+    if (Fp == NULL) {
+      continue;
+    }
+    Fp->Header.Type    = MEDIA_DEVICE_PATH;
+    Fp->Header.SubType = MEDIA_FILEPATH_DP;
+    SetDevicePathNodeLength (&Fp->Header, FpSize);
+    StrCpyS (
+      Fp->PathName,
+      (FpSize - sizeof (FILEPATH_DEVICE_PATH)) / sizeof (CHAR16),
+      L"\\EFI\\BOOT\\BOOTAA64.EFI"
+      );
+
+    FullDp = AppendDevicePath (Dp, (EFI_DEVICE_PATH_PROTOCOL *)Fp);
+    FreePool (Fp);
+    if (FullDp == NULL) {
+      continue;
+    }
+
+    ImageHandle = NULL;
+    Status      = gBS->LoadImage (FALSE, gImageHandle, FullDp, NULL, 0, &ImageHandle);
+    FreePool (FullDp);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    Print (L"Launching \\EFI\\BOOT\\BOOTAA64.EFI\r\n");
+    Status = gBS->StartImage (ImageHandle, NULL, NULL);
+    if (EFI_ERROR (Status)) {
+      gBS->UnloadImage (ImageHandle);
+      continue;
+    }
+  }
+
+  FreePool (Handles);
+  return FALSE;
+}
+
+/**
   Do the platform specific action after the console is ready
   Possible things that can be done in PlatformBootManagerAfterConsole:
   > Console post action:
@@ -648,6 +762,12 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   // Enumerate all possible boot options.
   //
   EfiBootManagerRefreshAllBootOption();
+
+  //
+  // Give the ESP an explicit chance before falling back to the built-in Shell.
+  // If a loader is found and started this never returns.
+  //
+  PlatformTryEspLoader ();
 
   //
   // Register UEFI Shell
