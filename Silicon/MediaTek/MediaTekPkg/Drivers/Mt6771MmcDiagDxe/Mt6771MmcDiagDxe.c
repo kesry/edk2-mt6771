@@ -177,7 +177,7 @@ DumpGpt (
 
       UnicodeSPrint (
         Line, sizeof (Line),
-        L"  #%u %a %08x-%04x-%04x first=%Lu last=%Lu (%Lu MB)\r\n",
+        L"  #%u %a %08x-%04x-%04x first=%Lu last=%Lu (%Lu MB) attr=%Lu\r\n",
         i,
         Name,
         *(UINT32 *)E,
@@ -185,7 +185,8 @@ DumpGpt (
         *(UINT16 *)(E + 6),
         First,
         Last,
-        (Last - First + 1) * BlockSize / (1024 * 1024)
+        (Last - First + 1) * BlockSize / (1024 * 1024),
+        *(UINT64 *)(E + 48)
         );
       PrintText (Line);
     }

@@ -34,10 +34,56 @@ BLOCK = """        //
 
 
 
+GPT = ROOT / "Common/edk2/MdeModulePkg/Universal/Disk/PartitionDxe/Gpt.c"
+GPT_MARK = "MTK_PART_ATTR"
+
+
+def patch_gpt() -> int:
+    """Keep GPT partitions visible even when attribute bit1 is set.
+
+    UEFI spec: GPT attribute bit1 means "No Block IO Protocol" - firmware
+    should hide the partition. Some vendor tooling (including the Android
+    partition table on this phone) sets it on partitions we still need: the
+    cache partition is where the ESP lives on OPPO A3, so hiding it means the
+    firmware never sees \\EFI\\BOOT\\BOOTAA64.EFI and falls back to the Shell.
+
+    Drop the OsSpecific term from the skip condition in
+    PartitionInstallGptChildHandles(). Unused, out-of-range and overlapping
+    entries are still rejected.
+    """
+    if not GPT.is_file():
+        print("SKIP: Gpt.c not present (submodule not checked out?)", file=sys.stderr)
+        return 0
+
+    text = GPT.read_bytes().decode("utf-8")
+    if GPT_MARK in text:
+        print("GPT attribute patch already applied")
+        return 0
+
+    nl = "\r\n" if "\r\n" in text else "\n"
+    old = ("        PEntryStatus[Index].Overlap ||" + nl +
+           "        PEntryStatus[Index].OsSpecific" + nl)
+    new = ("        PEntryStatus[Index].Overlap ||" + nl +
+           "        // " + GPT_MARK + ": do not hide a partition just because" + nl +
+           "        // GPT attribute bit1 (No Block IO Protocol) is set. Vendor tooling" + nl +
+           "        // sets it on partitions we still need, e.g. the cache partition" + nl +
+           "        // used as an ESP on OPPO A3; hiding it makes the firmware miss" + nl +
+           "        // BOOTAA64.EFI and fall back to the Shell." + nl +
+           "        0" + nl)
+
+    if old not in text:
+        print("ERROR: Gpt.c anchor not found; GPT patch NOT applied", file=sys.stderr)
+        return 1
+
+    GPT.write_bytes(text.replace(old, new, 1).encode("utf-8"))
+    print("Applied GPT patch: partitions with attribute bit1 stay visible")
+    return 0
+
+
 def main() -> int:
     if not SCHED.is_file():
         print("SKIP: XhciSched.c not present (submodule not checked out?)", file=sys.stderr)
-        return 0
+        return patch_gpt()
 
     raw = SCHED.read_bytes()
     text = raw.decode("utf-8")
@@ -64,7 +110,7 @@ def main() -> int:
         updated = text
         print("MTK periodic-schedule patch already applied")
 
-    return 0
+    return patch_gpt()
 
 
 if __name__ == "__main__":
