@@ -667,11 +667,22 @@ PlatformTryEspLoader (
 
     UnicodeSPrint (
       Buf, sizeof (Buf),
-      L"\r\nUSB ID: reg 0x10005210 = 0x%08x  bit9=%u  -> %s\r\n\r\n",
-      IdReg, (UINT32)((IdReg >> 9) & 1u),
-      IdIsHost ? L"HOST (OTG adapter attached)" : L"DEVICE (no OTG adapter)"
+      L"USB ID: reg 0x10005210 = 0x%08x  bit9=%u",
+      IdReg, (UINT32)((IdReg >> 9) & 1u)
       );
+    //
+    // Print well below the top of the panel: the first few console rows sit
+    // under the camera notch and cannot be read. Row 12 is clear of it.
+    //
+    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 12);
     gST->ConOut->OutputString (gST->ConOut, Buf);
+    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 13);
+    gST->ConOut->OutputString (
+                               gST->ConOut,
+                               IdIsHost
+                               ? L"  -> HOST (OTG adapter attached)"
+                               : L"  -> DEVICE (no OTG adapter)"
+                               );
     gBS->Stall (3000000);
   }
 
