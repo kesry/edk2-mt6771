@@ -315,7 +315,11 @@ jobs:
             OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
           ls -lh "$GITHUB_WORKSPACE/out-rootfs"
 
+      # Only upload when the image was actually rebuilt: a cache hit means an
+      # earlier run already published exactly these bytes, and a 1.9 GB
+      # artifact on every run is pure waste.
       - name: Upload rootfs image
+        if: steps.rcache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: rootfs-uefi-${{ github.run_number }}
