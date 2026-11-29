@@ -203,7 +203,7 @@ jobs:
   kernel:
     # Off by default: the kernel only changes when its patches or config do.
     # Start the workflow manually and tick the build_kernel box to build it.
-    if: ${{ inputs.build_kernel }}
+    if: true   # TEMPORARY: forced build, revert to ${{ inputs.build_kernel }} after this run
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
