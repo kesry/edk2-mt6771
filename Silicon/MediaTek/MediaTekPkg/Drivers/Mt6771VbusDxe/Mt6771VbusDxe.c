@@ -621,6 +621,30 @@ Mt6771VbusOnExitBootServices (
   I2cWriteBytes (mMt6370Addr, WriteBuf, 2);
 }
 
+
+//
+// USB ID pin. The board device tree keeps it on GPIO 41 and the mainline port
+// reads it through the vendor pinctrl data-in register:
+//   GPIO block 0x10005000, DI register 0x210, bit 9
+//   ID low  (0) -> an OTG adapter is plugged in -> host
+//   ID high (1) -> normal cable or nothing      -> device
+// This firmware previously forced host mode always, which made the phone
+// source 5 V into a PC and fight it for the port. Default to device and only
+// become host when the ID pin says an OTG device is attached.
+//
+#define A3_GPIO_BASE     0x10005000u
+#define A3_USB_ID_REG    0x210u
+#define A3_USB_ID_BIT    9u
+
+STATIC
+BOOLEAN
+A3UsbIsOtgHost (
+  VOID
+  )
+{
+  return ((MmioRead32 (A3_GPIO_BASE + A3_USB_ID_REG) & (1u << A3_USB_ID_BIT)) == 0);
+}
+
 STATIC
 VOID
 I2cScan (
@@ -713,8 +737,16 @@ VbusBringup (
     I2cScan ();
   }
 
-  // 4. turn on the boost
-  mDiag.OtgStatus = Mt6370EnableOtg (&mDiag.LgCtrl, &mDiag.ChgCtrl1);
+  // 4. turn on the boost, but only when an OTG device is actually attached.
+  if (A3UsbIsOtgHost ()) {
+    mDiag.OtgStatus = Mt6370EnableOtg (&mDiag.LgCtrl, &mDiag.ChgCtrl1);
+  } else {
+    //
+    // No OTG adapter: leave VBUS alone so the phone can be a USB device.
+    // OtgStatus is left as the "not attempted" value.
+    //
+    mDiag.OtgStatus = EFI_NOT_STARTED;
+  }
 
   //
   // The PHY is NOT touched here any more. Mt6771UsbHostDxe programs it after

@@ -376,6 +376,30 @@ Mtu3ClearBits (
   host driver: the VBUS driver runs first and enables the charger boost.
 **/
 
+
+//
+// USB ID pin. The board device tree keeps it on GPIO 41 and the mainline port
+// reads it through the vendor pinctrl data-in register:
+//   GPIO block 0x10005000, DI register 0x210, bit 9
+//   ID low  (0) -> an OTG adapter is plugged in -> host
+//   ID high (1) -> normal cable or nothing      -> device
+// This firmware previously forced host mode always, which made the phone
+// source 5 V into a PC and fight it for the port. Default to device and only
+// become host when the ID pin says an OTG device is attached.
+//
+#define A3_GPIO_BASE     0x10005000u
+#define A3_USB_ID_REG    0x210u
+#define A3_USB_ID_BIT    9u
+
+STATIC
+BOOLEAN
+A3UsbIsOtgHost (
+  VOID
+  )
+{
+  return ((MmioRead32 (A3_GPIO_BASE + A3_USB_ID_REG) & (1u << A3_USB_ID_BIT)) == 0);
+}
+
 /**
   Power every xHCI port.
 
@@ -601,6 +625,17 @@ Mt6771UsbHostDxeInitialize (
   UINT32      CapLength;
 
   ScreenLog (L"USB: Mt6771UsbHostDxe start\r\n");
+
+  //
+  // Default to device mode. Host mode is only entered when the USB ID pin says
+  // an OTG adapter is attached, otherwise the phone would source 5 V towards a
+  // PC and the PC could not enumerate it as a USB device.
+  //
+  if (!A3UsbIsOtgHost ()) {
+    ScreenLog (L"USB: ID pin high -> no OTG device, staying in device mode\r\n");
+    return EFI_SUCCESS;
+  }
+  ScreenLog (L"USB: ID pin low -> OTG device attached, entering host mode\r\n");
 
   //
   // Sanity check before touching the wrapper: a live xHCI controller reports a
