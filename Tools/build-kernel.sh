@@ -115,6 +115,32 @@ cd "$SRC"
 make ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} a3_defconfig
 make ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} -j"$JOBS" Image modules
 
+
+# ---------------------------------------------------------------------------
+# 4b. fnOS trim_acl_shim module
+#
+# fnOS userland depends on its private system.trim_acl xattr and on
+# /dev/trim-trashbin, both provided by an out-of-tree module. It has to be
+# built against the exact kernel it will load on, so build it here and ship it
+# with the bundle; otherwise trim_main and friends come up degraded.
+# ---------------------------------------------------------------------------
+FNOS_KO=""
+if [ -d "$PKG/fnnas/kmod" ]; then
+  echo "== building the fnOS trim_acl_shim module =="
+  if make -C "$SRC" ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
+          M="$PKG/fnnas/kmod" modules >/dev/null 2>&1; then
+    FNOS_KO=$(find "$PKG/fnnas/kmod" -name 'trim_acl_shim.ko' 2>/dev/null | head -1)
+    if [ -n "$FNOS_KO" ]; then
+      echo "   built $FNOS_KO"
+    else
+      echo "   WARNING: trim_acl_shim.ko not produced"
+    fi
+  else
+    echo "   WARNING: trim_acl_shim build failed; fnOS ACL shim will be missing"
+  fi
+else
+  echo "   note: $PKG/fnnas/kmod missing, skipping the fnOS shim"
+fi
 RELEASE=$(make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} kernelrelease)
 echo "== built kernel $RELEASE =="
 
@@ -135,6 +161,12 @@ else
   cp "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
 fi
 ls -l "$STAGE/boot/a3.dtb"
+
+if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
+  mkdir -p "$STAGE/fnnas"
+  cp "$FNOS_KO" "$STAGE/fnnas/trim_acl_shim.ko"
+  echo "   packaged fnnas/trim_acl_shim.ko"
+fi
 
 # Device tree variants shipped with the kernel, because the kernel and its DT
 # live together in the root filesystem /boot:

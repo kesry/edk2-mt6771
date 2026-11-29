@@ -53,7 +53,14 @@ if [ ! -d "$MAINLINE_DIR" ]; then
 fi
 
 echo "== running mainline fnnas/build-rootfs-fnnas.sh =="
-WORK="$WORK/fnnas" OUT="$OUT" sh "$MAINLINE_DIR/fnnas/build-rootfs-fnnas.sh" "" "" "$IMG_SIZE_G"
+TRIM_ACL_KO=""
+if [ -f "$KB/fnnas/trim_acl_shim.ko" ]; then
+  TRIM_ACL_KO="$KB/fnnas/trim_acl_shim.ko"
+  echo "== injecting fnOS ACL shim: $TRIM_ACL_KO =="
+fi
+
+TRIM_ACL_KO="$TRIM_ACL_KO" WORK="$WORK/fnnas" OUT="$OUT" \
+  sh "$MAINLINE_DIR/fnnas/build-rootfs-fnnas.sh" "" "" "$IMG_SIZE_G"
 
 ROOT="$WORK/fnnas/rootfs"
 [ -d "$ROOT" ] || { echo "rootfs tree missing: $ROOT" >&2; exit 1; }
