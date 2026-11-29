@@ -78,16 +78,19 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
     insmod search
     set espdev=$root
     if search --no-floppy --file --set=root /boot/Image; then
-        # Prefer the OTG-capable tree (runtime role switching), then the
-        # installed copy, then the plain one on the ESP.
-        if [ -f /boot/a3-otg.dtb ]; then
-            devicetree /boot/a3-otg.dtb
-        elif [ -f $espdev/a3-otg.dtb ]; then
-            devicetree $espdev/a3-otg.dtb
-        elif [ -f /boot/a3.dtb ]; then
+        # Default to the plain tree: dr_mode = "peripheral" always gives a USB
+        # gadget, which is what the network/serial console depend on. The OTG
+        # variant needs the extcon provider to come up before mtu3 will pull up
+        # D+, and when it does not the port goes completely dead, so it is opt-in
+        # (rename a3-otg.dtb to a3-otg.dtb.off to go back).
+        if [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
-        else
+        elif [ -f $espdev/a3.dtb ]; then
             devicetree $espdev/a3.dtb
+        elif [ -f /boot/a3-otg.dtb ]; then
+            devicetree /boot/a3-otg.dtb
+        else
+            devicetree $espdev/a3-otg.dtb
         fi
         linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x80000 ramoops.record_size=0x20000
     else
