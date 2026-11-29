@@ -684,7 +684,7 @@ PlatformTryEspLoader (
       continue;
     }
 
-    Print (L"Launching \\EFI\\BOOT\\BOOTAA64.EFI\r\n");
+    DEBUG ((DEBUG_INFO, "Launching \\EFI\\BOOT\\BOOTAA64.EFI\n"));
     Status = gBS->StartImage (ImageHandle, NULL, NULL);
     if (EFI_ERROR (Status)) {
       gBS->UnloadImage (ImageHandle);
