@@ -176,7 +176,12 @@ if command -v dtc >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
       && mv "$STAGE/boot/.a3-rmem.dtb" "$STAGE/boot/a3.dtb" || true
     echo "   a3.dtb now carries the vendor reserved-memory map"
   else
-    echo "   WARNING: reserved-memory merge failed, keeping the plain tree"
+    # Shipping the plain tree here is how the phone kept oopsing for a whole
+    # round: the merge failed, the build carried on, and /boot/a3.dtb silently
+    # lost the 24 vendor reservations. Fail loudly instead.
+    echo "ERROR: reserved-memory merge failed; refusing to package a tree that" >&2
+    echo "       will let Linux hand reserved RAM to userspace." >&2
+    exit 1
   fi
 else
   echo "   WARNING: dtc or lk-vendor.dtb missing, no reserved-memory merge"
