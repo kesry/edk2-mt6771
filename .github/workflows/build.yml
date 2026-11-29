@@ -194,3 +194,35 @@ jobs:
           path: |
             esp-dvd.img
             esp-dvd.simg
+
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev xz-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            kmod cpio rsync git curl ca-certificates
+
+      - name: Cache upstream kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: work/linux-6.12.115.tar.xz
+          key: linux-6.12.115-src
+
+      - name: Build A3 kernel and package /boot bundle
+        run: |
+          OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh
+          ls -lh "$GITHUB_WORKSPACE/out-kernel"
+
+      - name: Upload kernel boot bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-${{ github.run_number }}
+          path: out-kernel/a3-kernel-boot.tar.gz

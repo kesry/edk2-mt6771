@@ -57,50 +57,26 @@ terminal_output console
 #   rootfs PARTUUID        = 6fce83a6-5273-4748-1145-c205ebb4b8ad
 
 # ---------------------------------------------------------------------------
-# A1) Preferred: let the root filesystem describe its own boot.
-#     The distro owns /boot/grub/grub.cfg, so a kernel upgrade there is picked
-#     up automatically and its own cmdline (root=, initrd, options) is used.
+# A) Our A3 mainline kernel, taken from the root filesystem /boot.
+#    boot/Image and boot/a3.dtb are installed there by a3-kernel-boot.tar.gz;
+#    the kernel has MMC_MTK / COMMON_CLK_MT6779 / EXT4 built in, so it mounts
+#    the root filesystem without any initrd.
 # ---------------------------------------------------------------------------
-menuentry "A1) Boot rootfs menu (/boot/grub/grub.cfg on p44)" {
+menuentry "A) A3 kernel: /boot/Image + /boot/a3.dtb on p44" {
     insmod part_gpt
     insmod ext2
-    insmod search
-    devicetree (hd0,gpt43)/a3.dtb
-    if search --no-floppy --fs-uuid --set=root 3edee4d4-eba3-4bfc-9e93-29bad7809196; then
-        if [ -f /boot/grub/grub.cfg ]; then
-            configfile /boot/grub/grub.cfg
-        else
-            echo "No /boot/grub/grub.cfg on the rootfs; try A2."
-            sleep 5
-        fi
-    else
-        echo "rootfs (UUID 3edee4d4...) not found; try A2."
-        sleep 5
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# A2) Load the newest kernel/initrd straight from the rootfs /boot.
-#     Fallback for when the rootfs has no grub.cfg. Our device tree is taken
-#     from the ESP explicitly, because GRUB root is pointed at the rootfs here.
-# ---------------------------------------------------------------------------
-menuentry "A2) Boot newest kernel from p44 /boot" {
-    insmod part_gpt
-    insmod ext2
-    devicetree (hd0,gpt43)/a3.dtb
     set root=(hd0,gpt44)
-    set kern=
-    set init=
-    for k in /boot/vmlinuz-*; do set kern=$k; done
-    for i in /boot/initrd.img-*; do set init=$i; done
-    if [ -z "$kern" ]; then
-        echo "No /boot/vmlinuz-* found on p44."
-        sleep 5
+    if [ -f /boot/Image ]; then
+        if [ -f /boot/a3.dtb ]; then
+            devicetree /boot/a3.dtb
+        else
+            devicetree (hd0,gpt43)/a3.dtb
+        fi
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
     else
-        echo "kernel: $kern"
-        echo "initrd: $init"
-        linux $kern root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
-        if [ -n "$init" ]; then initrd $init; fi
+        echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
+        echo "No /boot/Image on p44. Install a3-kernel-boot.tar.gz first."
+        sleep 6
     fi
 }
 
