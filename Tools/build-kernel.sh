@@ -78,29 +78,25 @@ if [ -f "$DEFCFG" ]; then
   sed -i 's|^CONFIG_CMDLINE_FORCE=y|# CONFIG_CMDLINE_FORCE is not set|' "$DEFCFG"
   sed -i 's|^CONFIG_CMDLINE=".*"|CONFIG_CMDLINE=""|'                       "$DEFCFG"
   sed -i 's|^CONFIG_ZFS=y|# CONFIG_ZFS is not set|'                       "$DEFCFG"
-  # Parity with the fnOS kernel for NAS workloads: XFS storage spaces, soft
-  # RAID1, EROFS images and the AppArmor LSM are all enabled there and are
-  # useful here too. They only add modules, so boot is unaffected.
+  #
+  # Deliberately NO extra options here.
+  #
+  # The reference kernel for this board is the vendored 6.12.115 build, which
+  # runs stably. Ours crashed with oops in random places, and the only kernel
+  # difference left is the set of options that used to be appended here (XFS,
+  # EROFS, AppArmor, FB_EFI, PSTORE, ...). Until the crash is understood, stay
+  # exactly on the reference configuration instead of guessing which one broke.
+  #
+  #
+  # The one addition we keep: pstore/ramoops, because it is the only way to
+  # capture an oops on this board (the console is a USB gadget that dies with
+  # the kernel). It is self-contained and does not touch the block layer.
+  #
   {
-    echo "CONFIG_XFS_FS=y"
-    echo "CONFIG_XFS_QUOTA=y"
-    echo "CONFIG_XFS_POSIX_ACL=y"
-    echo "CONFIG_MD_RAID1=y"
-    echo "CONFIG_EROFS_FS=y"
-    echo "CONFIG_EROFS_FS_XATTR=y"
-    echo "CONFIG_SECURITY_APPARMOR=y"
-    # Debug/fallback console: efifb draws on the GOP framebuffer the firmware
-    # exposes, independently of mtk-drm. Without it a failing DRM bring-up
-    # leaves a black screen and no log at all (mtk-drm is the only display
-    # path in this config).
-    echo "CONFIG_FB_EFI=y"
-    echo "CONFIG_FRAMEBUFFER_CONSOLE=y"
-    echo "CONFIG_DRM_FBDEV_EMULATION=y"
-    # pstore/ramoops: keep the last dmesg in RAM across a reset so a crash can
-    # still be read after the phone reboots.
     echo "CONFIG_PSTORE=y"
     echo "CONFIG_PSTORE_RAM=y"
   } >> "$DEFCFG"
+
   echo "== defconfig adjusted: no CMDLINE_FORCE, no out-of-tree ZFS =="
   grep -E '^CONFIG_CMDLINE|CONFIG_ZFS' "$DEFCFG" || true
 else
