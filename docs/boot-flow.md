@@ -102,3 +102,40 @@ CONFIG_CMDLINE=""
 | 3 | `mmc0: new HS400 MMC card`（eMMC 起来）|
 | 4 | `VFS: Mounted root (ext4)` 并进入 systemd |
 | 5 | 能登录 / 进飞牛界面 |
+
+## 7. 两个必须由固件处理的硬件状态（实测踩坑）
+
+### 7.1 MediaTek 看门狗
+
+板级 DTB 里只有：
+
+```
+toprgu@10007000 {
+    compatible = "mediatek,toprgu";
+};
+```
+
+**没有 `mtk-wdt` 子节点**，所以 Linux 的 `mtk_wdt` 驱动绑定不上，永远不会去
+喂狗或停狗。LK 在跳转前会显式停掉看门狗，这也是"同一个内核，LK 能启动、
+UEFI 启动就秒重启"的原因：内核其实在正常启动，只是几秒后被看门狗复位。
+
+固件现在在启动 ESP 加载器之前执行（`PlatformStopMtkWatchdog()`）：
+
+```c
+Mode = MmioRead32 (0x10007000);                      // TOPRGU WDT_MODE
+MmioWrite32 (0x10007000, (Mode & ~1) | 0x22000000);  // 清 EN，带上解锁 KEY
+gBS->SetWatchdogTimer (0, 0, 0, NULL);               // 顺带关掉 EDK2 自己的
+```
+
+修复后日志立刻从"停在 Exiting boot services"变成完整启动进系统。
+
+### 7.2 USB 角色与 OTG 升压
+
+- 固件阶段：要当 **host**（UEFI Shell / GRUB / USB 键盘），并调用 BQ24196
+  打开 OTG 升压（对外输出 5V）
+- Linux 阶段：DTS 里 `dr_mode = "peripheral"`，是 **device**（RNDIS/ECM 网卡、
+  ACM 串口）
+
+矛盾点：如果固件把 5V 升压一直开着，PC 端无法把手机当作 USB 设备枚举，
+`/dev/gadget` 不会出现。所以固件注册了 ExitBootServices 回调，在交棒瞬间
+清除 BQ24196 `REG01` 的 bit5（OTG_ENABLE），把端口交给 Linux 当 device。
