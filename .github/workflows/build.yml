@@ -228,10 +228,23 @@ jobs:
           path: work/linux-6.12.115.tar.xz
           key: linux-6.12.115-src
 
+      # The bundle only changes when the patches or the build script do, so key
+      # the cache on exactly those inputs and skip the 35 minute compile on a
+      # hit. The source tarball cache above still helps on a partial hit.
+      - name: Restore kernel bundle cache
+        id: kcache
+        uses: actions/cache@v4
+        with:
+          path: out-kernel/a3-kernel-boot.tar.gz
+          key: kernel-bundle-${{ hashFiles('patch/*.patch', 'Tools/build-kernel.sh', 'Tools/mk-otg-dtb.py') }}
+
       - name: Build A3 kernel and package /boot bundle
+        if: steps.kcache.outputs.cache-hit != 'true'
         run: |
           OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh
-          ls -lh "$GITHUB_WORKSPACE/out-kernel"
+
+      - name: Show kernel bundle
+        run: ls -lh "$GITHUB_WORKSPACE/out-kernel"
 
       - name: Upload kernel boot bundle
         uses: actions/upload-artifact@v4
@@ -271,7 +284,28 @@ jobs:
           name: kernel-boot-${{ github.run_number }}
           path: kernel-bundle
 
+      # trimfs.tgz is ~1.9 GB and never changes; keep it between runs.
+      - name: Cache fnOS trimfs.tgz
+        uses: actions/cache@v4
+        with:
+          path: work-rootfs/fnnas/trimfs.tgz
+          key: trimfs-v1
+
+      - name: Hash the kernel bundle
+        id: kh
+        run: echo "sum=$(sha256sum kernel-bundle/a3-kernel-boot.tar.gz | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # The image is a pure function of the kernel bundle, trimfs and our
+      # packing scripts, so reuse it when none of those changed.
+      - name: Restore rootfs image cache
+        id: rcache
+        uses: actions/cache@v4
+        with:
+          path: out-rootfs/a3-rootfs-uefi.simg
+          key: rootfs-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-uefi.sh', 'Tools/mk-otg-dtb.py') }}
+
       - name: Build rootfs (fnOS + our kernel) and pack simg
+        if: steps.rcache.outputs.cache-hit != 'true'
         run: |
           ls -lh kernel-bundle
           # Must run as root: the tree has to keep root ownership and setuid

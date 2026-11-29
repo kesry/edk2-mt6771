@@ -139,3 +139,95 @@ gBS->SetWatchdogTimer (0, 0, 0, NULL);               // 顺带关掉 EDK2 自己
 矛盾点：如果固件把 5V 升压一直开着，PC 端无法把手机当作 USB 设备枚举，
 `/dev/gadget` 不会出现。所以固件注册了 ExitBootServices 回调，在交棒瞬间
 清除 BQ24196 `REG01` 的 bit5（OTG_ENABLE），把端口交给 Linux 当 device。
+
+---
+
+## 8. rootfs 打包要点（踩过的坑）
+
+打包 fnOS rootfs 时，`trimfs.tgz` 解包、`mke2fs -d` 建镜像这两步**必须以 root
+运行**，否则镜像里所有文件属主都变成构建机用户，且 setuid 位丢失：
+
+```
+/etc           → 1001:Users        （应 root:root）
+/etc/shadow    → 1001:Users        （应 root:shadow 0640）
+/usr/bin/su    → 1001:Users -rwxr-xr-x  （应 -rwsr-xr-x，丢了 s）
+/usr/bin/passwd→ 1001:Users -rwxr-xr-x  （同上）
+```
+
+后果：`su` / `passwd` / `mount` / `ping` 失效，`sshd` 因主机密钥属主不对拒绝
+启动，systemd 单元（尤其 dbus 相关）拒绝启动 —— 表现为"能串口进系统，但 UI 和
+SSH 都不在"。
+
+修正：打包脚本用 `sudo` 运行，并在 `mke2fs` 之前执行
+
+```sh
+chown -R 0:0 "$ROOT"
+chmod 4755 su passwd chsh chfn newgrp gpasswd mount umount
+chmod 0640 /etc/shadow
+```
+
+**主线 `fnnas/build-rootfs-fnnas.sh` 的 CI 步骤同样没有 `sudo`**（而其 Debian
+rootfs 步骤有），所以主线发布的飞牛镜像也带这个问题。
+
+### 8.1 没有网络时不要阻塞启动
+
+`10-usb0.network` 默认 `RequiredForOnline=yes`。`usb0` 只有插了电脑才有
+carrier，所以单机开机时 `network-online.target` 永远不就绪，
+`trim_open_gateway`、`trim_connect` 以及排在其后的 `sshd`、飞牛 UI 全部
+卡在 `start running`：
+
+```
+JOB   UNIT                      TYPE  STATE
+33386 apt-daily-upgrade.service start running
+33772 trim_open_gateway.service start running
+33924 trim_connect.service      start running
+```
+
+修正：追加
+
+```ini
+[Link]
+RequiredForOnline=no
+
+[Network]
+ConfigureWithoutCarrier=yes
+```
+
+并去掉 `apt-daily-upgrade.timer`（首启会长时间占住一个 start job）。
+
+### 8.2 串口免密登录
+
+`ttyGS0`（USB ACM）是网络不可用时的唯一入口，必须免密：
+
+```ini
+# /etc/systemd/system/serial-getty@ttyGS0.service.d/zz-autologin.conf
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM
+```
+
+> 不要改 `/usr/lib/systemd/system/serial-getty@.service` 模板本身 —— 它会影响
+> 所有串口实例（包括本板未引出的 `ttyS0`），改坏后串口直接不出登录提示。
+
+### 8.3 fnOS 私有模块
+
+`trim_acl_shim.ko` 提供 `system.trim_acl` xattr 与 `/dev/trim-trashbin`，必须
+对着**将要运行的内核**编译。打包时通过 `TRIM_ACL_KO` 传入，安装到
+`/opt/fnnas/trim_acl_shim.ko` 并启用 `a3-trimacl-shim.service`。
+
+---
+
+## 9. 当前状态
+
+| 阶段 | 状态 |
+|---|---|
+| LK → BootShim → EDK2 | ✅ |
+| BDS → ESP → GRUB 菜单 | ✅ |
+| GRUB 加载内核 + DTB（`devicetree` + `linux`）| ✅ |
+| 内核挂载 p44 ext4 根文件系统（无 initrd）| ✅ |
+| fnOS 用户态启动、串口登录 | ✅ |
+| USB gadget 网络（RNDIS/ECM）+ SSH | ✅（`RequiredForOnline` 修好后）|
+| 看门狗 | ✅ 固件已关（见 7.1）|
+| 打包属主 / setuid | ✅ 已修（见 8）|
+| UEFI/GRUB 阶段 OTG 自动切换 | 🚧 见 `docs/usb-role.md` 第 4 节 |
+| Linux 侧 OTG 自动切换（extcon）| 🚧 未打通，见 `docs/usb-role.md` 第 5 节 |
