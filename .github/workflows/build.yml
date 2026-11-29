@@ -207,7 +207,7 @@ jobs:
   kernel:
     # Off by default: the kernel only changes when its patches or config do.
     # Start the workflow manually and tick the build_kernel box to build it.
-    if: github.event_name == 'workflow_dispatch' && (${{ inputs.build_kernel }} || ${{ inputs.build_rootfs }})
+    if: true   # TEMPORARY force: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -248,7 +248,7 @@ jobs:
     # from that bundle. Wait for it and consume the artifact instead of
     # compiling the kernel twice.
     needs: kernel
-    if: github.event_name == 'workflow_dispatch' && ${{ inputs.build_rootfs }} && needs.kernel.result == 'success'
+    if: needs.kernel.result == 'success'   # TEMPORARY force: rootfs
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
