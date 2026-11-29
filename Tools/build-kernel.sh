@@ -142,6 +142,10 @@ INSTALL
 chmod +x "$STAGE/install.sh"
 
 TAR="$OUT/a3-kernel-boot.tar.gz"
-tar -C "$STAGE" -czf "$TAR" .
+# Normalise ownership and timestamps: the device clock can lag the CI runner,
+# and tar then prints "time stamp ... is N s in the future" for every file.
+# A fixed mtime also makes the tarball reproducible.
+tar -C "$STAGE" --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
+    -czf "$TAR" .
 echo "== packaged: $TAR =="
 ls -lh "$TAR"
