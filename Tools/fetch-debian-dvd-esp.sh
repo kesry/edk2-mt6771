@@ -32,6 +32,7 @@ while getopts "o:c:s:" opt; do
   esac
 done
 
+SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd"
 mkdir -p "$CACHE"
 
@@ -115,9 +116,26 @@ GRUBEFI=""
 [ -f "$INITRD" ]  || { echo "initrd extraction failed" >&2; exit 1; }
 ls -lh "$VMLINUZ" "$INITRD"
 
+DTB_SRC="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb"
+HOSTDTB=""
+if command -v dtc >/dev/null 2>&1; then
+  if dtc -I dtb -O dts -o "$WORK/a3.dts" "$DTB_SRC" 2>/dev/null; then
+    sed -i 's/dr_mode = "peripheral"/dr_mode = "host"/' "$WORK/a3.dts"
+    if dtc -I dts -O dtb -o "$WORK/a3-host.dtb" "$WORK/a3.dts" 2>/dev/null; then
+      HOSTDTB="$WORK/a3-host.dtb"
+      echo "   generated host-mode dtb (dr_mode=\"host\")"
+    fi
+  fi
+else
+  echo "   dtc missing, no host-mode dtb generated"
+fi
 echo "== building ESP =="
 if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
-  sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+  if [ -n "$HOSTDTB" ]; then
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+  else
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+  fi
 else
   sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
 fi

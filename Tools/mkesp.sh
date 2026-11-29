@@ -14,16 +14,18 @@ OUT=esp.img
 KERNEL=""
 INITRD=""
 GRUBEFI=""
+HOSTDTB=""
 DTB=""
 SIZE_MB=400
 
-usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-d dtb] [-s sizeMB]" >&2; exit 1; }
-while getopts "o:k:i:g:d:s:" opt; do
+usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-s sizeMB]" >&2; exit 1; }
+while getopts "o:k:i:g:H:d:s:" opt; do
   case "$opt" in
     o) OUT="$OPTARG" ;;
     k) KERNEL="$OPTARG" ;;
     i) INITRD="$OPTARG" ;;
     g) GRUBEFI="$OPTARG" ;;
+    H) HOSTDTB="$OPTARG" ;;
     d) DTB="$OPTARG" ;;
     s) SIZE_MB="$OPTARG" ;;
     *) usage ;;
@@ -145,6 +147,28 @@ menuentry "C) Install from a Debian DVD ISO on the eMMC" {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# E) Rescue entry: same kernel, but the device tree says dr_mode = "host", so
+#    Linux drives the port as a USB host. Plug an OTG adapter plus a keyboard
+#    to log in on the phone itself when the gadget is misbehaving.
+# ---------------------------------------------------------------------------
+menuentry "E) Boot with USB host mode (OTG adapter + keyboard)" {
+    insmod part_gpt
+    insmod ext2
+    insmod search
+    set espdev=$root
+    if search --no-floppy --file --set=root /boot/Image; then
+        if [ -f /boot/a3-host.dtb ]; then
+            devicetree /boot/a3-host.dtb
+        else
+            devicetree $espdev/a3-host.dtb
+        fi
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 loglevel=7 console=tty0 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo "No /boot/Image found."
+        sleep 8
+    fi
+}
 menuentry "D) UEFI Shell" {
     exit
 }
@@ -185,6 +209,10 @@ mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
+if [ -n "$HOSTDTB" ] && [ -f "$HOSTDTB" ]; then
+  mcopy -i "$OUT" "$HOSTDTB"         ::/a3-host.dtb
+  echo "   added host-mode dtb: $HOSTDTB"
+fi
 
 if [ -n "$KERNEL" ]; then
   [ -f "$KERNEL" ] || { echo "kernel not found: $KERNEL" >&2; exit 1; }
