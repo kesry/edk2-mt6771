@@ -98,12 +98,44 @@ rm -f "$ROOT/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" 2>/
 # system was already struggling. Gate it on the mount point actually being
 # there and let it fail once instead of looping.
 # ---------------------------------------------------------------------------
+# The data volume service is shipped in the image so ordering works out of the
+# box, even before the post-install repair script has run.
+cat > "$ROOT/etc/systemd/system/a3-vol1-mount.service" <<'VOLUNIT'
+[Unit]
+Description=A3: activate the fnOS volume group and mount /vol1
+After=local-fs-pre.target
+Before=trim_main.service local-fs.target a3-trimacl-shim.service
+Wants=local-fs-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# No-op on a fresh install where the data volume does not exist yet.
+ExecStart=/bin/sh -c 'VG=$(vgs --noheadings -o vg_name 2>/dev/null | tr -d " " | grep -E "^trim_" | head -1) || true; if [ -n "$VG" ]; then vgchange -ay "$VG"; mkdir -p /vol1; mountpoint -q /vol1 || mount -t ext4 "/dev/$VG/0" /vol1 || true; fi'
+ExecStop=/bin/sh -c 'mountpoint -q /vol1 && umount /vol1 || true'
+
+[Install]
+WantedBy=multi-user.target
+VOLUNIT
+ln -sf /etc/systemd/system/a3-vol1-mount.service \
+  "$ROOT/etc/systemd/system/multi-user.target.wants/a3-vol1-mount.service"
+
+# trim_acl_shim patches the superblock of /vol1, so it must run AFTER that mount.
+# Keeping ConditionPathIsMountPoint is fine once the ordering is right: systemd
+# evaluates conditions after the After= dependencies have been satisfied.
 SHIMUNIT="$ROOT/etc/systemd/system/a3-trimacl-shim.service"
 if [ -f "$SHIMUNIT" ]; then
   sed -i 's/^Restart=.*/Restart=no/' "$SHIMUNIT"
   grep -q 'ConditionPathIsMountPoint' "$SHIMUNIT" || \
     sed -i '/^\[Unit\]/a ConditionPathIsMountPoint=/vol1' "$SHIMUNIT"
-  echo "== a3-trimacl-shim: no restart loop, requires /vol1 =="
+  DROPIN="$ROOT/etc/systemd/system/a3-trimacl-shim.service.d"
+  mkdir -p "$DROPIN"
+  cat > "$DROPIN/a3-order.conf" <<'SHIMORDER'
+[Unit]
+After=a3-vol1-mount.service
+Wants=a3-vol1-mount.service
+SHIMORDER
+  echo "== a3-trimacl-shim: waits for /vol1, no restart loop =="
 fi
 
 # ---------------------------------------------------------------------------
