@@ -98,7 +98,11 @@ if [ -f "$DEFCFG" ]; then
 
     # Per-task I/O accounting, requested for fnOS monitoring. It lives behind
     # TASKSTATS, so both symbols are needed.
+    # Dependency chain in init/Kconfig:
+    #   TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING
+    # Without TASK_XACCT the last symbol is dropped silently (no line at all).
     echo "CONFIG_TASKSTATS=y"
+    echo "CONFIG_TASK_XACCT=y"
     echo "CONFIG_TASK_IO_ACCOUNTING=y"
   } >> "$DEFCFG"
 
