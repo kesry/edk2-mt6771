@@ -47,6 +47,15 @@
 //
 #define MMC_DIAG_SCREEN_TRACE  TRUE
 
+//
+// Master switch for everything this driver prints. Default off: once an ESP
+// loader such as GRUB is installed, a 5 s diagnostic dump paints over GRUB's
+// menu (that is exactly what happened on the phone). Set to 1 only while
+// debugging eMMC bring-up.
+//
+#define MMC_DIAG_REPORT  0
+
+#if MMC_DIAG_REPORT
 STATIC
 VOID
 PrintText (IN CONST CHAR16 *Text)
@@ -370,6 +379,7 @@ Diagnose (
 }
 
 
+#endif
 EFI_STATUS
 EFIAPI
 Mt6771MmcDiagDxeInitialize (
@@ -377,6 +387,14 @@ Mt6771MmcDiagDxeInitialize (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
+  //
+  // Keep the parameters referenced even when reporting is compiled out, so the
+  // quiet build stays warning-free.
+  //
+  (VOID)ImageHandle;
+  (VOID)SystemTable;
+
+#if MMC_DIAG_REPORT
   EFI_STATUS  TimerStatus;
   EFI_EVENT   TimerEvent;
 
@@ -396,5 +414,6 @@ Mt6771MmcDiagDxeInitialize (
     gBS->SetTimer (TimerEvent, TimerRelative, DIAG_PERIOD);
   }
 
+#endif
   return EFI_SUCCESS;
 }
