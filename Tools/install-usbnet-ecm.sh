@@ -14,6 +14,9 @@
 set -eu
 
 BASE=${BASE:-https://gh-proxy.com/https://raw.githubusercontent.com/kesry/mainline-linux-mt6771/main/script}
+# a3-gadget-ecm comes from this repository: it clears the old RNDIS addresses and
+# sets the gateway, which the upstream copy does not do.
+SELF_BASE=${SELF_BASE:-https://gh-proxy.com/https://raw.githubusercontent.com/kesry/edk2-mt6771/main/Tools}
 [ "$(id -u)" = "0" ] || { echo "run as root" >&2; exit 1; }
 
 fetch() {
@@ -27,8 +30,8 @@ fetch() {
 }
 
 echo "== fetching worker scripts =="
-fetch "$BASE/a3-gadget-ecm.sh"    /usr/local/sbin/a3-gadget-ecm
-fetch "$BASE/a3-usbnet-window.sh" /usr/local/sbin/a3-usbnet-window
+fetch "$SELF_BASE/a3-gadget-ecm.sh" /usr/local/sbin/a3-gadget-ecm
+fetch "$BASE/a3-usbnet-window.sh"   /usr/local/sbin/a3-usbnet-window
 chmod 0755 /usr/local/sbin/a3-gadget-ecm /usr/local/sbin/a3-usbnet-window
 
 # fnOS calls its base gadget "a3-gadget", the upstream scripts say "a3-usb-gadget"
