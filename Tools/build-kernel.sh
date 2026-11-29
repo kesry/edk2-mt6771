@@ -136,6 +136,29 @@ else
 fi
 ls -l "$STAGE/boot/a3.dtb"
 
+# Device tree variants shipped with the kernel, because the kernel and its DT
+# live together in the root filesystem /boot:
+#   a3.dtb       plain tree (dr_mode = peripheral)
+#   a3-otg.dtb   dr_mode = otg + extcon node: the USB port follows the ID pin at
+#                runtime (OTG adapter -> host, plain cable -> device)
+#   a3-host.dtb  dr_mode = host, rescue tree for a local USB keyboard
+if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  if python3 "$SELF_ROOT/Tools/mk-otg-dtb.py" "$STAGE/boot/a3.dtb" "$STAGE/boot/a3-otg.dtb"; then
+    echo "   built a3-otg.dtb"
+  else
+    echo "   WARNING: a3-otg.dtb generation failed"
+  fi
+  if dtc -I dtb -O dts -o "$STAGE/boot/.a3.dts" "$STAGE/boot/a3.dtb" 2>/dev/null; then
+    sed -i 's/dr_mode = "peripheral"/dr_mode = "host"/' "$STAGE/boot/.a3.dts"
+    if dtc -I dts -O dtb -o "$STAGE/boot/a3-host.dtb" "$STAGE/boot/.a3.dts" 2>/dev/null; then
+      echo "   built a3-host.dtb"
+    fi
+  fi
+  rm -f "$STAGE/boot/.a3.dts"
+else
+  echo "   WARNING: dtc/python3 missing, no DT variants built"
+fi
+
 make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
      INSTALL_MOD_PATH="$STAGE" modules_install
 # Drop build/source symlinks: they point into the CI workspace and are useless
@@ -155,6 +178,8 @@ echo "kernel release: $VER"
 [ -d "$R/lib/modules/$VER" ] && mv "$R/lib/modules/$VER" "$R/lib/modules/$VER.bak.$(date +%s)" || true
 cp -v boot/Image          "$R/boot/Image"
 cp -v boot/a3.dtb         "$R/boot/a3.dtb"
+if [ -f boot/a3-otg.dtb ]; then cp -v boot/a3-otg.dtb "$R/boot/a3-otg.dtb"; fi
+if [ -f boot/a3-host.dtb ]; then cp -v boot/a3-host.dtb "$R/boot/a3-host.dtb"; fi
 cp -v boot/config-$VER    "$R/boot/"
 cp -v boot/System.map-$VER "$R/boot/"
 mkdir -p "$R/lib/modules"
