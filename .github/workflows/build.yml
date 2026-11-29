@@ -117,26 +117,6 @@ jobs:
           cp -v Build/boot-uefi-acm.img out/ 2>/dev/null || true
           cp -v "$(find Build -name '*_UEFI.fd' | head -1)" out/A3_UEFI-acm.fd 2>/dev/null || true
 
-      - name: Cache Debian DVD ISO
-        uses: actions/cache@v4
-        with:
-          path: iso-cache
-          key: debian-arm64-dvd1-current
-
-      - name: Build ESP image from Debian DVD ISO
-        run: |
-          sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
-          ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
-          # Convert to Android sparse so fastboot does not print
-          # "Invalid sparse file format at header magic" and so the upload is
-          # much smaller (the FAT image is mostly zeros).
-          if command -v img2simg >/dev/null 2>&1; then
-            img2simg "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-dvd.simg"
-            ls -lh "$GITHUB_WORKSPACE/esp-dvd.simg"
-          else
-            echo "img2simg missing, uploading the raw image only"
-          fi
-
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -159,13 +139,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload ESP image
-        uses: actions/upload-artifact@v4
-        with:
-          name: esp-dvd-${{ github.run_number }}
-          path: |
-            esp-dvd.img
-            esp-dvd.simg
       - name: Upload flashable boot images
         if: always()
         uses: actions/upload-artifact@v4
@@ -180,3 +153,44 @@ jobs:
         run: |
           echo "A build failed; see build-otg.log / build-acm.log artifacts."
           exit 1
+
+  esp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install ESP tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mtools dosfstools p7zip-full android-sdk-libsparse-utils
+
+      - name: Cache Debian DVD ISO
+        uses: actions/cache@v4
+        with:
+          path: iso-cache
+          key: debian-arm64-dvd1-current
+
+      - name: Build ESP image from Debian DVD ISO
+        run: |
+          sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
+          ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
+          # Convert to Android sparse so fastboot does not print
+          # "Invalid sparse file format at header magic" and so the upload is
+          # much smaller (the FAT image is mostly zeros).
+          if command -v img2simg >/dev/null 2>&1; then
+            img2simg "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-dvd.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp-dvd.simg"
+          else
+            echo "img2simg missing, uploading the raw image only"
+          fi
+
+      - name: Upload ESP image
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp-dvd-${{ github.run_number }}
+          path: |
+            esp-dvd.img
+            esp-dvd.simg

@@ -54,7 +54,7 @@ terminal_output console
 # 1) Installer / initrd boot: no root= on the command line, the initrd decides.
 #    Used for debian-installer netboot images and for any distro live media.
 # ---------------------------------------------------------------------------
-menuentry "Boot /Image + /initrd.gz (our DTB)" {
+menuentry "1) Installer: /Image + /initrd.gz (needs ISO or network)" {
     devicetree /a3.dtb
     if [ -f /initrd.gz ]; then
         linux /Image console=tty0 loglevel=7 --- quiet
@@ -79,7 +79,7 @@ menuentry "Boot /Image + /initrd.gz (our DTB)" {
 #    On this phone p44 "userdata" is the fnOS/Debian rootfs:
 #      PARTUUID = 6fce83a6-5273-4748-1145-c205ebb4b8ad
 # ---------------------------------------------------------------------------
-menuentry "Installed system (p44 fnos-root)" {
+menuentry "2) Installed system on p44 (needs /vmlinuz-inst + /initrd-inst.img)" {
     devicetree /a3.dtb
     if [ -f /vmlinuz-inst ]; then
         linux /vmlinuz-inst root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
@@ -95,7 +95,7 @@ menuentry "Installed system (p44 fnos-root)" {
 #    Adjust the partition (hd0,gpt45) and the file name to your layout, and put
 #    debian-*-arm64-DVD-1.iso there.
 # ---------------------------------------------------------------------------
-menuentry "Debian DVD ISO (loopback from gpt45)" {
+menuentry "3) Install from DVD ISO placed on p45" {
     set isofile=/debian-arm64-DVD-1.iso
     loopback loop (hd0,gpt45)$isofile
     devicetree /a3.dtb
@@ -103,7 +103,7 @@ menuentry "Debian DVD ISO (loopback from gpt45)" {
     initrd (loop)/install.a64/initrd.gz
 }
 
-menuentry "UEFI Shell" {
+menuentry "4) UEFI Shell" {
     exit
 }
 GRUBCFG
