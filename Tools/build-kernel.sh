@@ -78,6 +78,18 @@ if [ -f "$DEFCFG" ]; then
   sed -i 's|^CONFIG_CMDLINE_FORCE=y|# CONFIG_CMDLINE_FORCE is not set|' "$DEFCFG"
   sed -i 's|^CONFIG_CMDLINE=".*"|CONFIG_CMDLINE=""|'                       "$DEFCFG"
   sed -i 's|^CONFIG_ZFS=y|# CONFIG_ZFS is not set|'                       "$DEFCFG"
+  # Parity with the fnOS kernel for NAS workloads: XFS storage spaces, soft
+  # RAID1, EROFS images and the AppArmor LSM are all enabled there and are
+  # useful here too. They only add modules, so boot is unaffected.
+  {
+    echo "CONFIG_XFS_FS=y"
+    echo "CONFIG_XFS_QUOTA=y"
+    echo "CONFIG_XFS_POSIX_ACL=y"
+    echo "CONFIG_MD_RAID1=y"
+    echo "CONFIG_EROFS_FS=y"
+    echo "CONFIG_EROFS_FS_XATTR=y"
+    echo "CONFIG_SECURITY_APPARMOR=y"
+  } >> "$DEFCFG"
   echo "== defconfig adjusted: no CMDLINE_FORCE, no out-of-tree ZFS =="
   grep -E '^CONFIG_CMDLINE|CONFIG_ZFS' "$DEFCFG" || true
 else
