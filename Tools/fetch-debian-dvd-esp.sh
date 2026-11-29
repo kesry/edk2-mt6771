@@ -146,9 +146,15 @@ if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   fi
 fi
 RAMOOPSDTB=""
-if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  if python3 "$SELF_ROOT/Tools/mk-ramoops-dtb.py" "$DTB_SRC" "$WORK/a3-ramoops.dtb"; then
-    RAMOOPSDTB="$WORK/a3-ramoops.dtb"
+LKDTB="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb"
+if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
+  # Take the vendor reserved-memory map (ATF, TEE, CCCI, SCP, VPU, framebuffer,
+  # ...) into our tree: without it Linux hands that RAM to userspace and the
+  # hardware trashes it, which looks like random SIGSEGV/oops/EIO.
+  if python3 "$SELF_ROOT/Tools/mk-merge-dtb.py" "$DTB_SRC" "$LKDTB" "$WORK/a3-merged.dtb"; then
+    if python3 "$SELF_ROOT/Tools/mk-ramoops-dtb.py" "$WORK/a3-merged.dtb" "$WORK/a3-rmem.dtb"; then
+      RAMOOPSDTB="$WORK/a3-rmem.dtb"
+    fi
   fi
 fi
 echo "== building ESP =="

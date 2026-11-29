@@ -89,8 +89,8 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         # (rename a3-otg.dtb to a3-otg.dtb.off to go back).
         # a3-ramoops.dtb is our tree plus a /reserved-memory ramoops node, so the
         # kernel can keep a crash dump across a reboot. Prefer it when present.
-        if [ -f $espdev/a3-ramoops.dtb ]; then
-            devicetree $espdev/a3-ramoops.dtb
+        if [ -f $espdev/a3-rmem.dtb ]; then
+            devicetree $espdev/a3-rmem.dtb
         elif [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         elif [ -f $espdev/a3.dtb ]; then
@@ -229,8 +229,8 @@ mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
 if [ -n "$RAMOOPSDTB" ] && [ -f "$RAMOOPSDTB" ]; then
-  mcopy -i "$OUT" "$RAMOOPSDTB"      ::/a3-ramoops.dtb
-  echo "   added ramoops dtb: $RAMOOPSDTB"
+  mcopy -i "$OUT" "$RAMOOPSDTB"      ::/a3-rmem.dtb
+  echo "   added merged dtb: $RAMOOPSDTB"
 fi
 if [ -n "$SLOWDTB" ] && [ -f "$SLOWDTB" ]; then
   mcopy -i "$OUT" "$SLOWDTB"         ::/a3-slow.dtb
