@@ -87,6 +87,24 @@ fi
 rm -f "$ROOT/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
+# 2c. stop the trim_acl_shim restart loop
+#
+# The shim patches the superblock of the volume it is told to serve. On a
+# fresh install that path (/vol1) does not exist yet, the module fails with
+# 'kern_path(/vol1) failed: -2' and insmod returns an error, so the unit
+# restarts every 5 seconds - the journal showed the counter past 15 while the
+# system was already struggling. Gate it on the mount point actually being
+# there and let it fail once instead of looping.
+# ---------------------------------------------------------------------------
+SHIMUNIT="$ROOT/etc/systemd/system/a3-trimacl-shim.service"
+if [ -f "$SHIMUNIT" ]; then
+  sed -i 's/^Restart=.*/Restart=no/' "$SHIMUNIT"
+  grep -q 'ConditionPathIsMountPoint' "$SHIMUNIT" || \
+    sed -i '/^\[Unit\]/a ConditionPathIsMountPoint=/vol1' "$SHIMUNIT"
+  echo "== a3-trimacl-shim: no restart loop, requires /vol1 =="
+fi
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
