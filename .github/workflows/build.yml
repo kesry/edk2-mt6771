@@ -236,12 +236,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-${{ hashFiles('patch/*.patch', 'Tools/build-kernel.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-merge-dtb.py', 'Tools/mk-ramoops-dtb.py', 'Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb') }}
+          key: kernel-bundle-${{ hashFiles('patch/*.patch', 'Tools/build-kernel.sh') }}
 
       - name: Build A3 kernel and package /boot bundle
         if: steps.kcache.outputs.cache-hit != 'true'
         run: |
           OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh
+
+      # Device tree work is cheap and always applied on top of whatever the cache
+      # produced, so fixing a DTB never costs another 35 minute kernel build.
+      - name: Apply device tree post-processing to the bundle
+        run: sh Tools/patch-bundle-dtb.sh "$GITHUB_WORKSPACE/out-kernel/a3-kernel-boot.tar.gz"
 
       - name: Show kernel bundle
         run: ls -lh "$GITHUB_WORKSPACE/out-kernel"

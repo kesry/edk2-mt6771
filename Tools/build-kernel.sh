@@ -158,63 +158,15 @@ else
 fi
 ls -l "$STAGE/boot/a3.dtb"
 
-# ---------------------------------------------------------------------------
-# Merge the vendor reserved-memory map straight into the shipped device tree.
-#
-# The kernel and its DT live in the root filesystem /boot, so this is the copy
-# that actually boots. Without the 24 vendor reservations (ATF, TEE, CCCI, SCP,
-# VPU firmware, framebuffer, dramc keep-out, ...) Linux hands that RAM out and
-# the hardware trashes it - random SIGSEGV/SIGILL, oops, EIO.
-# ---------------------------------------------------------------------------
-LKDTB="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb"
-if command -v dtc >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
-  if python3 "$SELF_ROOT/Tools/mk-merge-dtb.py" "$STAGE/boot/a3.dtb" "$LKDTB" "$STAGE/boot/.a3-merged.dtb"; then
-    mv "$STAGE/boot/.a3-merged.dtb" "$STAGE/boot/a3.dtb"
-    # pstore needs a reserved region of its own; the console is a USB gadget
-    # that dies with the kernel, so this is the only way to keep an oops.
-    python3 "$SELF_ROOT/Tools/mk-ramoops-dtb.py" "$STAGE/boot/a3.dtb" "$STAGE/boot/.a3-rmem.dtb" \
-      && mv "$STAGE/boot/.a3-rmem.dtb" "$STAGE/boot/a3.dtb" || true
-    echo "   a3.dtb now carries the vendor reserved-memory map"
-  else
-    # Shipping the plain tree here is how the phone kept oopsing for a whole
-    # round: the merge failed, the build carried on, and /boot/a3.dtb silently
-    # lost the 24 vendor reservations. Fail loudly instead.
-    echo "ERROR: reserved-memory merge failed; refusing to package a tree that" >&2
-    echo "       will let Linux hand reserved RAM to userspace." >&2
-    exit 1
-  fi
-else
-  echo "   WARNING: dtc or lk-vendor.dtb missing, no reserved-memory merge"
-fi
-
 if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
   mkdir -p "$STAGE/fnnas"
   cp "$FNOS_KO" "$STAGE/fnnas/trim_acl_shim.ko"
   echo "   packaged fnnas/trim_acl_shim.ko"
 fi
-
-# Device tree variants shipped with the kernel, because the kernel and its DT
-# live together in the root filesystem /boot:
-#   a3.dtb       plain tree (dr_mode = peripheral)
-#   a3-otg.dtb   dr_mode = otg + extcon node: the USB port follows the ID pin at
-#                runtime (OTG adapter -> host, plain cable -> device)
-#   a3-host.dtb  dr_mode = host, rescue tree for a local USB keyboard
-if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  if python3 "$SELF_ROOT/Tools/mk-otg-dtb.py" "$STAGE/boot/a3.dtb" "$STAGE/boot/a3-otg.dtb"; then
-    echo "   built a3-otg.dtb"
-  else
-    echo "   WARNING: a3-otg.dtb generation failed"
-  fi
-  if dtc -I dtb -O dts -o "$STAGE/boot/.a3.dts" "$STAGE/boot/a3.dtb" 2>/dev/null; then
-    sed -i 's/dr_mode = "peripheral"/dr_mode = "host"/' "$STAGE/boot/.a3.dts"
-    if dtc -I dts -O dtb -o "$STAGE/boot/a3-host.dtb" "$STAGE/boot/.a3.dts" 2>/dev/null; then
-      echo "   built a3-host.dtb"
-    fi
-  fi
-  rm -f "$STAGE/boot/.a3.dts"
-else
-  echo "   WARNING: dtc/python3 missing, no DT variants built"
-fi
+# Device tree work (reserved-memory merge, ramoops, otg/host variants) lives in
+# Tools/patch-bundle-dtb.sh. Keeping it out of this script means the 35 minute
+# kernel build stays cacheable and only the cheap post-processing runs when the
+# device tree changes.
 
 make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
      INSTALL_MOD_PATH="$STAGE" modules_install
