@@ -95,6 +95,11 @@ if [ -f "$DEFCFG" ]; then
   {
     echo "CONFIG_PSTORE=y"
     echo "CONFIG_PSTORE_RAM=y"
+
+    # Per-task I/O accounting, requested for fnOS monitoring. It lives behind
+    # TASKSTATS, so both symbols are needed.
+    echo "CONFIG_TASKSTATS=y"
+    echo "CONFIG_TASK_IO_ACCOUNTING=y"
   } >> "$DEFCFG"
 
   echo "== defconfig adjusted: no CMDLINE_FORCE, no out-of-tree ZFS =="
