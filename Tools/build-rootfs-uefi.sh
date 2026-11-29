@@ -59,7 +59,9 @@ if [ -f "$KB/fnnas/trim_acl_shim.ko" ]; then
   echo "== injecting fnOS ACL shim: $TRIM_ACL_KO =="
 fi
 
-TRIM_ACL_KO="$TRIM_ACL_KO" WORK="$WORK/fnnas" OUT="$OUT" \
+# A3_USBNET_AUTO_ECM=1 installs a3-gadget-ecm / a3-usbnet-window and enables
+# a3-usbnet.service, so the gadget switches to CDC-ECM 180 s after boot.
+TRIM_ACL_KO="$TRIM_ACL_KO" A3_USBNET_AUTO_ECM=1 WORK="$WORK/fnnas" OUT="$OUT" \
   sh "$MAINLINE_DIR/fnnas/build-rootfs-fnnas.sh" "" "" "$IMG_SIZE_G"
 
 ROOT="$WORK/fnnas/rootfs"
