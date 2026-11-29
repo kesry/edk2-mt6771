@@ -35,6 +35,23 @@ chmod 0755 /usr/local/sbin/a3-gadget-ecm /usr/local/sbin/a3-usbnet-window
 sed -i 's/a3-usb-gadget/a3-gadget/g' \
   /usr/local/sbin/a3-gadget-ecm /usr/local/sbin/a3-usbnet-window
 
+echo "== installing network profile (matched by MAC, not ifname) =="
+mkdir -p /etc/systemd/network
+cat > /etc/systemd/network/20-a3-usb-net.network <<'NET'
+# Matched by MAC so both the RNDIS (usb0) and ECM (usb1) gadgets get the
+# same fixed address, whatever the kernel names them.
+[Match]
+MACAddress=02:00:a3:00:00:02 02:00:a3:00:01:02
+
+[Network]
+Address=10.42.1.2/24
+Gateway=10.42.1.1
+
+[Link]
+RequiredForOnline=no
+ConfigureWithoutCarrier=yes
+NET
+
 echo "== installing systemd unit =="
 cat > /etc/systemd/system/a3-usbnet.service <<'UNIT'
 [Unit]

@@ -177,6 +177,27 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 2f. fixed address for both USB gadget network interfaces
+#
+# 10-usb0.network matches by name, so the ECM gadget (which appears as usb1)
+# never got an address. Match the device MACs instead.
+# ---------------------------------------------------------------------------
+mkdir -p "$ROOT/etc/systemd/network"
+cat > "$ROOT/etc/systemd/network/20-a3-usb-net.network" <<'NET'
+[Match]
+MACAddress=02:00:a3:00:00:02 02:00:a3:00:01:02
+
+[Network]
+Address=10.42.1.2/24
+Gateway=10.42.1.1
+
+[Link]
+RequiredForOnline=no
+ConfigureWithoutCarrier=yes
+NET
+echo "== 20-a3-usb-net.network: fixed IP for RNDIS and ECM"
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
