@@ -47,6 +47,24 @@ def block(text: str, header_re: str) -> str:
     raise SystemExit("unbalanced braces")
 
 
+def find_first_child(text: str, body_start: int, body_end: int) -> int:
+    """Offset of the first subnode inside a block body.
+
+    DTS requires properties to precede subnodes, so new children must be inserted
+    before the first node, not straight after the opening brace.
+    """
+    i = body_start
+    while i < body_end:
+        eol = text.find("\n", i)
+        if eol < 0 or eol > body_end:
+            break
+        line = text[i:eol].strip()
+        if line.endswith("{") and not line.startswith("/*"):
+            return i
+        i = eol + 1
+    return body_end
+
+
 def main() -> int:
     if len(sys.argv) != 4:
         print(__doc__)
@@ -87,10 +105,15 @@ def main() -> int:
                     kept.append(blob)
                 cur = []
 
-    merged = ("\n".join(kept)).rstrip() + "\n" + ours_body
-    idx = ours.index("{", re.search(r"reserved-memory\s*\{", ours).start())
-    end = idx + 1 + len(block(ours, r"reserved-memory\s*\{"))
-    ours = ours[:idx + 1] + "\n" + merged + ours[end:]
+    # Only the vendor children are inserted; our own body (properties and nodes)
+    # stays exactly where it is, otherwise the properties would end up repeated
+    # after subnodes and dtc would reject the file.
+    merged = ("\n".join(kept)).rstrip() + "\n"
+    m = re.search(r"reserved-memory\s*\{", ours)
+    body_start = ours.index("{", m.start()) + 1
+    body_end = body_start + len(block(ours, r"reserved-memory\s*\{"))
+    idx = find_first_child(ours, body_start, body_end)
+    ours = ours[:idx] + merged + ours[idx:]
 
     with tempfile.NamedTemporaryFile("w", suffix=".dts", delete=False) as f:
         f.write(ours)

@@ -57,15 +57,33 @@ def main() -> int:
         print("ERROR: no reserved-memory node; layout changed", file=sys.stderr)
         return 1
 
-    # insert as the first child of reserved-memory (right after the opening line)
+    # Insert before the first subnode: DTS requires properties to precede
+    # subnodes, so putting the node straight after the opening brace makes dtc
+    # reject the file when #address-cells/ranges follow.
     j = dts.index("\n", i) + 1
+    depth = 0
+    k = dts.index("{", i)
+    pos = k + 1
+    while pos < len(dts):
+        eol = dts.find("\n", pos)
+        if eol < 0:
+            break
+        line = dts[pos:eol].strip()
+        if line.endswith("{"):
+            j = pos
+            break
+        pos = eol + 1
     dts = dts[:j] + node + dts[j:]
 
     with tempfile.NamedTemporaryFile("w", suffix=".dts", delete=False) as f:
         f.write(dts)
         tmp = f.name
     try:
-        subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", dst, tmp], check=True)
+        r = subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", dst, tmp], capture_output=True)
+        if r.returncode != 0:
+            for line in r.stderr.decode(errors="replace").strip().splitlines()[:10]:
+                print("dtc: " + line, file=sys.stderr)
+            return 1
     finally:
         os.unlink(tmp)
 
