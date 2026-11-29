@@ -79,14 +79,21 @@ menuentry "1) Installer: /Image + /initrd.gz (needs ISO or network)" {
 #    On this phone p44 "userdata" is the fnOS/Debian rootfs:
 #      PARTUUID = 6fce83a6-5273-4748-1145-c205ebb4b8ad
 # ---------------------------------------------------------------------------
-menuentry "2) Installed system on p44 (needs /vmlinuz-inst + /initrd-inst.img)" {
+menuentry "2) Installed system on p44" {
     devicetree /a3.dtb
-    if [ -f /vmlinuz-inst ]; then
-        linux /vmlinuz-inst root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
+    # The installer kernel and the installed kernel are the same Debian build,
+    # so fall back to /Image when no separate copy is on the ESP. The initrd is
+    # what differs: it must be the one from the installed root filesystem,
+    # because MMC_MTK and COMMON_CLK_MT6779 are modules that live in there.
+    set kimg=/Image
+    if [ -f /vmlinuz-inst ]; then set kimg=/vmlinuz-inst; fi
+    if [ -f /initrd-inst.img ]; then
+        linux $kimg root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
         initrd /initrd-inst.img
     else
-        echo "vmlinuz-inst / initrd-inst.img missing on the ESP"
-        sleep 5
+        echo "Missing /initrd-inst.img: copy /boot/initrd.img-<ver> from the"
+        echo "installed root filesystem to the ESP under that name."
+        sleep 8
     fi
 }
 
