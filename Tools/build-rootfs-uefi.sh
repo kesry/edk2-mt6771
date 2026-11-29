@@ -119,6 +119,28 @@ AUTOLOGIN
 # ---------------------------------------------------------------------------
 # 4. repack: ext4 + sparse
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 3c. fix ownership
+#
+# The image must contain root-owned files with their setuid bits intact. When
+# the tree was unpacked as a normal user, every file ended up owned by that uid
+# and tar dropped the setuid bits, which breaks su/passwd/mount/ping and makes
+# systemd units (and dbus) refuse to start. Normalise before packing.
+# ---------------------------------------------------------------------------
+if [ "$(id -u)" = "0" ]; then
+  chown -R 0:0 "$ROOT"
+  chmod 4755 "$ROOT/usr/bin/su" 2>/dev/null || true
+  chmod 4755 "$ROOT/usr/bin/passwd" 2>/dev/null || true
+  chmod 4755 "$ROOT/usr/bin/mount" 2>/dev/null || true
+  chmod 4755 "$ROOT/usr/bin/umount" 2>/dev/null || true
+  chmod 4755 "$ROOT/usr/bin/ping" 2>/dev/null || true
+  chmod 0644 "$ROOT/etc/shadow" 2>/dev/null || true
+  chmod 0640 "$ROOT/etc/shadow" 2>/dev/null || true
+  echo "== ownership normalised to root:root =="
+else
+  echo "WARNING: not running as root; the image will have wrong ownership" >&2
+fi
+
 IMG="$OUT/a3-rootfs-uefi.img"
 SIMG="$OUT/a3-rootfs-uefi.simg"
 rm -f "$IMG" "$SIMG"

@@ -274,7 +274,10 @@ jobs:
       - name: Build rootfs (fnOS + our kernel) and pack simg
         run: |
           ls -lh kernel-bundle
-          KERNEL_BUNDLE="$GITHUB_WORKSPACE/kernel-bundle/a3-kernel-boot.tar.gz" \
+          # Must run as root: the tree has to keep root ownership and setuid
+          # bits, otherwise systemd units and dbus refuse to start in the image.
+          sudo -E env "PATH=$PATH" \
+            KERNEL_BUNDLE="$GITHUB_WORKSPACE/kernel-bundle/a3-kernel-boot.tar.gz" \
             OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
           ls -lh "$GITHUB_WORKSPACE/out-rootfs"
 
