@@ -51,7 +51,7 @@ jobs:
           # arm64 GRUB package is needed (grub-efi-arm64-bin is not installable
           # on an x86_64 runner). mtools/dosfstools build the FAT image, p7zip
           # reads the ISO.
-          sudo apt-get install -y --no-install-recommends mtools dosfstools p7zip-full
+          sudo apt-get install -y --no-install-recommends mtools dosfstools p7zip-full android-sdk-libsparse-utils
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
@@ -127,6 +127,15 @@ jobs:
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
+          # Convert to Android sparse so fastboot does not print
+          # "Invalid sparse file format at header magic" and so the upload is
+          # much smaller (the FAT image is mostly zeros).
+          if command -v img2simg >/dev/null 2>&1; then
+            img2simg "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-dvd.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp-dvd.simg"
+          else
+            echo "img2simg missing, uploading the raw image only"
+          fi
 
       - name: Upload build logs
         if: always()
@@ -154,7 +163,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: esp-dvd-${{ github.run_number }}
-          path: esp-dvd.img
+          path: |
+            esp-dvd.img
+            esp-dvd.simg
       - name: Upload flashable boot images
         if: always()
         uses: actions/upload-artifact@v4
