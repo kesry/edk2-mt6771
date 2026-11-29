@@ -11,13 +11,17 @@
 #
 # They are packed into a FAT32 image together with our board DTB.
 #
+# NOTE: the OPPO A3 "cache" partition is 452,984,832 bytes (432 MiB), so the
+# image must not exceed that or fastboot rejects it with
+# "sparse image size span overflow". The default here is 400 MiB.
+#
 # Usage:
 #   Tools/fetch-debian-dvd-esp.sh [-o esp-dvd.img] [-c iso-cache] [-s sizeMB]
 set -eu
 
 OUT=esp-dvd.img
 CACHE=${ISO_CACHE:-./iso-cache}
-SIZE_MB=512
+SIZE_MB=400
 
 while getopts "o:c:s:" opt; do
   case "$opt" in

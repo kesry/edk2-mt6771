@@ -15,7 +15,7 @@ KERNEL=""
 INITRD=""
 GRUBEFI=""
 DTB=""
-SIZE_MB=512
+SIZE_MB=400
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-d dtb] [-s sizeMB]" >&2; exit 1; }
 while getopts "o:k:i:g:d:s:" opt; do
