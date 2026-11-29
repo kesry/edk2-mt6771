@@ -242,9 +242,13 @@ jobs:
   rootfs:
     # Builds a flashable fnOS rootfs (simg) that carries our kernel, DTB and
     # modules, by running kesry/mainline-linux-mt6771 fnnas/build-rootfs-fnnas.sh
-    # and then replacing /boot with the kernel bundle. Independent of the
-    # firmware build, so it runs in parallel.
-    if: true   # TEMPORARY: forced for this run; restore to inputs.build_rootfs
+    # and then replacing /boot with the kernel bundle.
+    #
+    # It cannot run in parallel with the kernel job: /boot and lib/modules come
+    # from that bundle. Wait for it and consume the artifact instead of
+    # compiling the kernel twice.
+    needs: kernel
+    if: needs.kernel.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -261,9 +265,17 @@ jobs:
             python3-cryptography p7zip-full e2fsprogs parted \
             android-sdk-libsparse-utils dosfstools
 
+      - name: Download the kernel bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-boot-${{ github.run_number }}
+          path: kernel-bundle
+
       - name: Build rootfs (fnOS + our kernel) and pack simg
         run: |
-          OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
+          ls -lh kernel-bundle
+          KERNEL_BUNDLE="$GITHUB_WORKSPACE/kernel-bundle/a3-kernel-boot.tar.gz" \
+            OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
           ls -lh "$GITHUB_WORKSPACE/out-rootfs"
 
       - name: Upload rootfs image
