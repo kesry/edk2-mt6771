@@ -68,6 +68,21 @@ ROOT="$WORK/fnnas/rootfs"
 [ -d "$ROOT" ] || { echo "rootfs tree missing: $ROOT" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
+# 2a. USB network switch: install, but leave it disabled
+#
+# The mainline installer copies its own a3-gadget-ecm and enables the service.
+# We want our version (it clears the old RNDIS address and installs the gateway)
+# and we want the service present but NOT enabled, so a fresh image stays on
+# RNDIS until somebody opts in with 'systemctl enable a3-usbnet'.
+# ---------------------------------------------------------------------------
+if [ -f "$ROOT/usr/local/sbin/a3-gadget-ecm" ]; then
+  install -m 0755 "$SELF_ROOT/Tools/a3-gadget-ecm.sh" "$ROOT/usr/local/sbin/a3-gadget-ecm"
+  sed -i 's/a3-usb-gadget/a3-gadget/g' "$ROOT/usr/local/sbin/a3-gadget-ecm"
+  rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/a3-usbnet.service"
+  echo "== a3-usbnet installed but NOT enabled (opt-in)"
+fi
+
+# ---------------------------------------------------------------------------
 # 2b. do not block the boot on a network that may not exist
 #
 # usb0 only has carrier when a PC is plugged into the gadget. With the default
