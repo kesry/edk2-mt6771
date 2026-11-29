@@ -66,6 +66,27 @@ ROOT="$WORK/fnnas/rootfs"
 [ -d "$ROOT" ] || { echo "rootfs tree missing: $ROOT" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
+# 2b. do not block the boot on a network that may not exist
+#
+# usb0 only has carrier when a PC is plugged into the gadget. With the default
+# RequiredForOnline=yes, network-online.target never becomes ready without one,
+# which leaves trim_open_gateway, trim_connect and everything ordered after
+# them (sshd, the fnOS UI) waiting forever. The interface is configured anyway
+# and the phone comes up normally; it just is not declared "online".
+# ---------------------------------------------------------------------------
+NETCONF="$ROOT/etc/systemd/network/10-usb0.network"
+if [ -f "$NETCONF" ]; then
+  if ! grep -q '^RequiredForOnline=' "$NETCONF"; then
+    printf '\n[Link]\nRequiredForOnline=no\n\n[Network]\nConfigureWithoutCarrier=yes\n' >> "$NETCONF"
+    echo "== usb0 no longer blocks network-online.target =="
+  fi
+fi
+
+# apt-daily-upgrade holds a start job for a long time at first boot and delays
+# multi-user.target; the phone does not need it.
+rm -f "$ROOT/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
