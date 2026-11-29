@@ -78,7 +78,18 @@ else
 fi
 
 echo "== locating files inside the ISO =="
-GRUB_PATH=$(list | grep -iE '^(efi)/boot/bootaa64\.efi$' | head -1)
+# Print everything under efi/ so the real layout shows up in the build log.
+list | grep -iE '^efi/' | head -40
+
+# Prefer the real GRUB binary. Debian's efi/boot/bootaa64.efi is the signed
+# shim, which then tries to load grubaa64.efi from the same directory; shipping
+# only the shim makes the firmware print
+#   Failed to open \\EFI\\BOOT\\grubaa64.efi - Not Found
+#   start_image() returned Not Found, falling back to default loader
+# Using grubaa64.efi directly as BOOTAA64.EFI avoids the shim entirely.
+GRUB_PATH=$(list | grep -iE '^efi/boot/grubaa64\.efi$' | head -1)
+SHIM_PATH=$(list | grep -iE '^efi/boot/bootaa64\.efi$' | head -1)
+[ -n "$GRUB_PATH" ] || GRUB_PATH="$SHIM_PATH"
 KERN_PATH=$(list | grep -E '^install\.[a-z0-9]+/vmlinuz$' | head -1)
 INIT_PATH=$(list | grep -E '^install\.[a-z0-9]+/initrd\.gz$' | head -1)
 [ -n "$KERN_PATH" ] || { echo "installer vmlinuz not found in ISO" >&2; exit 1; }
