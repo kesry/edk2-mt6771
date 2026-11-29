@@ -63,11 +63,15 @@ terminal_output console
 #    The kernel has MMC_MTK / COMMON_CLK_MT6779 / EXT4 built in, so it mounts
 #    the root filesystem without an initrd.
 # ---------------------------------------------------------------------------
+# The parameter set below mirrors what the board defconfig had built in.
+# clk_ignore_unused / pd_ignore_unused / fw_devlink=off are REQUIRED on this
+# SoC: without them the kernel disables clocks and power domains it thinks are
+# unused, and eMMC/display die part way through boot. panic=0 keeps a panic on
+# screen instead of resetting, so the message can be read.
 menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
     insmod part_gpt
     insmod ext2
     insmod search
-    # $root is the ESP right now: remember it for the device tree fallback.
     set espdev=$root
     if search --no-floppy --file --set=root /boot/Image; then
         if [ -f /boot/a3.dtb ]; then
@@ -75,11 +79,33 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         else
             devicetree $espdev/a3.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw console=tty0 loglevel=7
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
         echo "No /boot/Image found on any partition."
         echo "Install a3-kernel-boot.tar.gz into the rootfs first."
+        sleep 8
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# A2) Same kernel, but keep the simple framebuffer console when the DRM driver
+#     fails to bring the panel up, so the boot log stays readable.
+# ---------------------------------------------------------------------------
+menuentry "A2) A3 kernel, keep framebuffer console (nomodeset)" {
+    insmod part_gpt
+    insmod ext2
+    insmod search
+    set espdev=$root
+    if search --no-floppy --file --set=root /boot/Image; then
+        if [ -f /boot/a3.dtb ]; then
+            devicetree /boot/a3.dtb
+        else
+            devicetree $espdev/a3.dtb
+        fi
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset
+    else
+        echo "No /boot/Image found."
         sleep 8
     fi
 }
