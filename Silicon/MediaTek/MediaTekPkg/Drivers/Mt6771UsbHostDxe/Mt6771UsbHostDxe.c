@@ -46,6 +46,7 @@
 #include <Library/BaseLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
+#include <Guid/EventGroup.h>
 #include <Library/TimerLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
@@ -377,6 +378,71 @@ Mtu3ClearBits (
 **/
 
 
+
+//
+// Host mode rewrites the PHY and the IPPC port control. Nothing downstream
+// undoes that: once the PHY sits in host mode it never presents the D+ pull-up
+// a PC needs, and Linux on this SoC does not put it back, so device mode is
+// lost for good. Snapshot the registers before touching them and restore the
+// snapshot at ExitBootServices whenever no OTG adapter is attached, so a PC
+// cable always finds the port in the state LK left it in.
+//
+STATIC BOOLEAN A3UsbIsOtgHost (VOID);
+
+STATIC UINT32  mSavedValues[9];
+STATIC UINTN   mSavedAddresses[9];
+STATIC UINTN   mSavedCount = 0;
+
+STATIC
+VOID
+A3UsbTakeSnapshot (
+  VOID
+  )
+{
+  if (mSavedCount != 0) {
+    return;
+  }
+
+  mSavedAddresses[0] = MT6771_UPHY_DTM0;
+  mSavedAddresses[1] = MT6771_UPHY_DTM1;
+  mSavedAddresses[2] = MT6771_UPHY_ACR4;
+  mSavedAddresses[3] = MT6771_UPHY_ACR6;
+  mSavedAddresses[4] = U3D_SSUSB_U2_CTRL_0P;
+  mSavedAddresses[5] = U3D_SSUSB_U3_CTRL_0P;
+  mSavedAddresses[6] = U3D_DEVICE_CONTROL;
+  mSavedAddresses[7] = U3D_POWER_MANAGEMENT;
+  mSavedAddresses[8] = U3D_USB20_TIMING_PARAMETER;
+  mSavedCount = 9;
+
+  for (UINTN i = 0; i < mSavedCount; i++) {
+    mSavedValues[i] = MmioRead32 (mSavedAddresses[i]);
+  }
+}
+
+STATIC
+VOID
+A3UsbRestoreDeviceState (
+  VOID
+  )
+{
+  for (UINTN i = 0; i < mSavedCount; i++) {
+    MmioWrite32 (mSavedAddresses[i], mSavedValues[i]);
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+A3UsbOnExitBootServices (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (!A3UsbIsOtgHost ()) {
+    A3UsbRestoreDeviceState ();
+  }
+}
+
 //
 // USB ID pin. The board device tree keeps it on GPIO 41 and the mainline port
 // reads it through the vendor pinctrl data-in register:
@@ -653,7 +719,24 @@ Mt6771UsbHostDxeInitialize (
     ScreenLog (Buf);
   }
 
+  //
+  // Remember the device-mode state before anything is rewritten.
+  //
+  A3UsbTakeSnapshot ();
+
   Mt6771UsbHostInit ();
+
+  {
+    EFI_EVENT  ExitEvent = NULL;
+    gBS->CreateEventEx (
+           EVT_NOTIFY_SIGNAL,
+           TPL_NOTIFY,
+           A3UsbOnExitBootServices,
+           NULL,
+           &gEfiEventExitBootServicesGuid,
+           &ExitEvent
+           );
+  }
 
   CapLength = MmioRead32 (MT6771_XHCI_BASE) & 0xFFu;
   {
