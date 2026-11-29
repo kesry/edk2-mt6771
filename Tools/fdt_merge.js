@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/*
+ * Merge the vendor reserved-memory map into our device tree, at the FDT level.
+ *
+ * The text (dtc) route kept failing for structural reasons - properties must
+ * precede subnodes, node names collide, phandles collide - and none of it could
+ * be checked without dtc on the build host. Working on the binary tree removes
+ * every one of those failure modes and makes the result testable locally.
+ *
+ * Usage: fdt_merge.js <ours.dtb> <lk-vendor.dtb> <out.dtb>
+ */
+"use strict";
+const fs = require("fs");
+
+function parse(file) {
+  const b = fs.readFileSync(file);
+  const be32 = (o) => b.readUInt32BE(o);
+  if (be32(0) !== 0xd00dfeed) throw new Error(`${file}: not an FDT`);
+  const offStruct = be32(8), offStrings = be32(12), offRsv = be32(16);
+  const str = (off) => {
+    let e = offStrings + off, x = e;
+    while (b[x] !== 0) x++;
+    return b.slice(e, x).toString();
+  };
+  // memory reserve map: keep the raw bytes (16 byte entries, zero terminated)
+  const rsv = [];
+  for (let o = offRsv; ; o += 16) {
+    const a = b.readBigUInt64BE(o), s = b.readBigUInt64BE(o + 8);
+    if (a === 0n && s === 0n) break;
+    rsv.push([a, s]);
+  }
+
+  const root = { name: "", props: [], children: [] };
+  const stack = [root];
+  let o = offStruct;
+  for (;;) {
+    const tok = be32(o); o += 4;
+    if (tok === 1) {
+      let e = o; while (b[e] !== 0) e++;
+      const name = b.slice(o, e).toString();
+      o = (e + 1 + 3) & ~3;
+      const node = { name, props: [], children: [] };
+      stack[stack.length - 1].children.push(node);
+      stack.push(node);
+    } else if (tok === 2) {
+      stack.pop();
+    } else if (tok === 3) {
+      const len = be32(o), no = be32(o + 4); o += 8;
+      const val = Buffer.from(b.slice(o, o + len));
+      o = (o + len + 3) & ~3;
+      stack[stack.length - 1].props.push([str(no), val]);
+    } else if (tok === 4) {
+      /* NOP */
+    } else if (tok === 9) {
+      break;
+    } else {
+      throw new Error(`${file}: bad token 0x${tok.toString(16)}`);
+    }
+  }
+  // The FDT root is itself a BEGIN_NODE with an empty name, so unwrap it.
+  const realRoot =
+    root.children.length === 1 && root.children[0].name === "" ? root.children[0] : root;
+  return { root: realRoot, rsv };
+}
+
+function serialize({ root, rsv }) {
+  const strings = [];
+  const stringOff = new Map();
+  const strOff = (s) => {
+    if (stringOff.has(s)) return stringOff.get(s);
+    let off = strings.reduce((n, x) => n + x.length + 1, 0);
+    strings.push(s);
+    stringOff.set(s, off);
+    return off;
+  };
+
+  const chunks = [];
+  const push = (buf) => chunks.push(buf);
+  const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v >>> 0); return b; };
+  const pad = () => { const n = (4 - ((chunks.reduce((a, c) => a + c.length, 0)) % 4)) % 4; if (n) push(Buffer.alloc(n)); };
+
+  const emit = (node) => {
+    push(u32(1));
+    push(Buffer.from(node.name + "\0", "latin1"));
+    pad();
+    for (const [name, val] of node.props) {
+      push(u32(3));
+      push(u32(val.length));
+      push(u32(strOff(name)));
+      push(val);
+      pad();
+    }
+    for (const child of node.children) emit(child);
+    push(u32(2));
+  };
+  emit(root);
+  push(u32(9));
+
+  const structBlock = Buffer.concat(chunks);
+  const stringsBlock = Buffer.from(strings.map((s) => s + "\0").join(""), "latin1");
+  const rsvEntries = Buffer.alloc((rsv.length + 1) * 16);
+  rsv.forEach(([a, s], i) => {
+    rsvEntries.writeBigUInt64BE(a, i * 16);
+    rsvEntries.writeBigUInt64BE(s, i * 16 + 8);
+  });
+
+  const offRsv = 0x28 + 0; // fixed below
+  const headerSize = 0x28;
+  const offStruct = headerSize + rsvEntries.length;
+  const offStrings = offStruct + structBlock.length;
+  const total = offStrings + stringsBlock.length;
+
+  const hdr = Buffer.alloc(headerSize);
+  hdr.writeUInt32BE(0xd00dfeed, 0);
+  hdr.writeUInt32BE(total, 4);
+  hdr.writeUInt32BE(offStruct, 8);
+  hdr.writeUInt32BE(offStrings, 12);
+  hdr.writeUInt32BE(headerSize, 16);
+  hdr.writeUInt32BE(17, 20); // version
+  hdr.writeUInt32BE(16, 24); // last_comp_version
+  hdr.writeUInt32BE(0, 28);  // boot_cpuid_phys
+  hdr.writeUInt32BE(stringsBlock.length, 32);
+  hdr.writeUInt32BE(structBlock.length, 36);
+
+  return Buffer.concat([hdr, rsvEntries, structBlock, stringsBlock]);
+}
+
+function find(node, name) {
+  return node.children.find((c) => c.name.split("@")[0] === name);
+}
+
+function main() {
+  const [oursP, lkP, outP] = process.argv.slice(2);
+  if (!oursP || !lkP || !outP) {
+    console.error("usage: fdt_merge.js <ours.dtb> <lk-vendor.dtb> <out.dtb>");
+    return 2;
+  }
+  const ours = parse(oursP);
+  const lk = parse(lkP);
+
+  const oursRM = find(ours.root, "reserved-memory");
+  if (!oursRM) throw new Error("our tree has no reserved-memory node");
+  const lkRM = find(lk.root, "reserved-memory");
+  if (!lkRM) throw new Error("vendor tree has no reserved-memory node");
+
+  const have = new Set(oursRM.children.map((c) => c.name));
+  let added = 0, skipped = 0;
+  for (const child of lkRM.children) {
+    const base = child.name.split("@")[0];
+    if (have.has(child.name) || have.has(base)) { skipped++; continue; }
+    // drop phandles: they are the vendor tree's numbering and collide with ours
+    child.props = child.props.filter(([n]) => n !== "phandle" && n !== "linux,phandle");
+    oursRM.children.push(child);
+    have.add(child.name);
+    added++;
+  }
+
+  // pstore region of our own, high in RAM: the vendor one at 0x54410000 is
+  // overwritten by the firmware every boot
+  if (!have.has("ramoops")) {
+    const u32buf = (...vals) => {
+      const b = Buffer.alloc(vals.length * 4);
+      vals.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4));
+      return b;
+    };
+    oursRM.children.push({
+      name: "ramoops@13f000000",
+      props: [
+        ["compatible", Buffer.from("ramoops\0", "latin1")],
+        ["reg", u32buf(0x1, 0x3f000000, 0x0, 0x100000)],
+        ["record-size", u32buf(0x20000)],
+        ["console-size", u32buf(0x80000)],
+        ["ftrace-size", u32buf(0)],
+        ["pmsg-size", u32buf(0)],
+      ],
+      children: [],
+    });
+    added++;
+  }
+
+  fs.writeFileSync(outP, serialize(ours));
+  const total = oursRM.children.length;
+  console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
+  return 0;
+}
+
+process.exit(main());

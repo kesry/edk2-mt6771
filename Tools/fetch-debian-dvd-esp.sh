@@ -146,6 +146,15 @@ if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   fi
 fi
 RAMOOPSDTB=""
+# The merged tree ships inside the kernel bundle (/boot/a3.dtb); the ESP carries
+# no DTB copy of its own.
+SLOWDTB=""
+if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  if python3 "$SELF_ROOT/Tools/mk-slow-mmc-dtb.py" "$DTB_SRC" "$WORK/a3-slow.dtb"; then
+    SLOWDTB="$WORK/a3-slow.dtb"
+  fi
+fi
+RAMOOPSDTB=""
 LKDTB="$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb"
 if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f "$LKDTB" ]; then
   # Take the vendor reserved-memory map (ATF, TEE, CCCI, SCP, VPU, framebuffer,
