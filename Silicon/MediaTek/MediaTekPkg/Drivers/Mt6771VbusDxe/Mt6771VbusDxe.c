@@ -39,6 +39,7 @@
 #include <Library/IoLib.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
+#include <Guid/EventGroup.h>
 #include <Library/TimerLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
@@ -589,6 +590,37 @@ Mt6370EnableOtg (OUT UINT8 *LgCtrl, OUT UINT8 *ChgCtrl1)
   return EFI_SUCCESS;
 }
 
+
+//
+// The OTG boost is needed while this firmware drives the port as a host (UEFI
+// Shell, GRUB, USB keyboard). As soon as a payload takes over (GRUB starts the
+// Linux kernel, which calls ExitBootServices), the phone must stop sourcing 5 V
+// or the host PC cannot enumerate it as a USB device and /dev/gadget never
+// shows up. Clear BQ24196 REG01 bit5 (OTG_ENABLE) at that point.
+//
+STATIC
+VOID
+EFIAPI
+Mt6771VbusOnExitBootServices (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  UINT8  Reg01;
+  UINT8  WriteBuf[2];
+
+  if (EFI_ERROR (I2cWriteReadBytesEx (mMt6370Addr, 0x01u, &Reg01, 1, I2C_TIMEOUT_US))) {
+    return;
+  }
+  if ((Reg01 & BIT5) == 0) {
+    return;
+  }
+
+  WriteBuf[0] = 0x01u;
+  WriteBuf[1] = Reg01 & (UINT8)~BIT5;
+  I2cWriteBytes (mMt6370Addr, WriteBuf, 2);
+}
+
 STATIC
 VOID
 I2cScan (
@@ -750,6 +782,18 @@ Mt6771VbusDxeInitialize (
   mRedraws = 0;
 
   VbusBringup ();
+
+  {
+    EFI_EVENT  ExitEvent = NULL;
+    gBS->CreateEventEx (
+           EVT_NOTIFY_SIGNAL,
+           TPL_NOTIFY,
+           Mt6771VbusOnExitBootServices,
+           NULL,
+           &gEfiEventExitBootServicesGuid,
+           &ExitEvent
+           );
+  }
 
   Event = NULL;
   if (A3_USB_DIAG) {
