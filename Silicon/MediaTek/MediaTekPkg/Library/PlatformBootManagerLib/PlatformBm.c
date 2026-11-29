@@ -652,6 +652,29 @@ PlatformTryEspLoader (
   UINTN                            FpSize;
 
   //
+  // USB ID pin diagnostic
+  //
+  // The DEADBEEF screen is cleared before the boot menu appears, so the line the
+  // USB driver prints during DXE is not visible. Print the raw register and the
+  // derived role here and hold for three seconds: that is the only way to tell
+  // whether the ID pin is wired and readable on this board.
+  //
+  {
+    UINT32  IdReg = MmioRead32 (0x10005000u + 0x210u);
+    BOOLEAN IdIsHost = (((IdReg >> 9) & 1u) == 0);
+    CHAR16  Buf[160];
+
+    UnicodeSPrint (
+      Buf, sizeof (Buf),
+      L"\r\nUSB ID: reg 0x10005210 = 0x%08x  bit9=%u  -> %s\r\n\r\n",
+      IdReg, (UINT32)((IdReg >> 9) & 1u),
+      IdIsHost ? L"HOST (OTG adapter attached)" : L"DEVICE (no OTG adapter)"
+      );
+    gST->ConOut->OutputString (gST->ConOut, Buf);
+    gBS->Stall (3000000);
+  }
+
+  //
   // Stop the hardware watchdog first: nothing else will, see the note above.
   //
   PlatformStopMtkWatchdog ();
