@@ -85,7 +85,13 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         # variant needs the extcon provider to come up before mtu3 will pull up
         # D+, and when it does not the port goes completely dead, so it is opt-in
         # (rename a3-otg.dtb to a3-otg.dtb.off to go back).
-        if [ -f /boot/a3.dtb ]; then
+        # /a3-lk.dtb is refreshed by the firmware every boot: it is the device
+        # tree LK built (base dtb + its own dtbo overlays), i.e. exactly what the
+        # kernel gets when it is booted from boot.img. Prefer it, then fall back
+        # to the tree we ship.
+        if [ -f $espdev/a3-lk.dtb ]; then
+            devicetree $espdev/a3-lk.dtb
+        elif [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
         elif [ -f $espdev/a3.dtb ]; then
             devicetree $espdev/a3.dtb

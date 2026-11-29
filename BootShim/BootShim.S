@@ -68,6 +68,18 @@ _CopyLoop:
 	ldr	x5, [x4]
 
 _Entry:
+	/*
+	 * LK hands us the device tree it built (base dtb from boot.img plus its own
+	 * dtbo overlays) in x0. Stash the pointer where the firmware can find it, so
+	 * it can be written out as a file and handed to the kernel by GRUB. Without
+	 * this the GRUB path boots with a different device tree than the boot.img
+	 * path does.
+	 */
+	movz	x6, #0x4FD0, lsl #16		/* 0x4FD00000, below the UEFI base */
+	str	x0, [x6]
+	movz	x7, #0x5430			/* "0TDS" tag */
+	movk	x7, #0x4B44, lsl #16
+	str	x7, [x6, #8]
 	br	x5
 
 _Dead:
