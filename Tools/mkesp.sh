@@ -135,9 +135,13 @@ rm -f "$OUT"
 dd if=/dev/zero of="$OUT" bs=1M count="$SIZE_MB" status=none
 mkfs.vfat -F32 -n A3ESP "$OUT" >/dev/null
 
-mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub
+mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
+# Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
+# will be found regardless of which prefix the binary was built with.
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
+mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
+mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
 
 if [ -n "$KERNEL" ]; then
