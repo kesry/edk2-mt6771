@@ -197,6 +197,14 @@ ConfigureWithoutCarrier=yes
 NET
 echo "== 20-a3-usb-net.network: fixed IP for RNDIS and ECM"
 
+# Keep NetworkManager away from the gadget interfaces so the networkd profile
+# above is what actually applies.
+mkdir -p "$ROOT/etc/NetworkManager/conf.d"
+cat > "$ROOT/etc/NetworkManager/conf.d/99-a3-usb-unmanaged.conf" <<'NM'
+[keyfile]
+unmanaged-devices=mac:02:00:a3:00:00:02;mac:02:00:a3:00:01:02
+NM
+
 # ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------

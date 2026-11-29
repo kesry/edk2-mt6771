@@ -52,6 +52,14 @@ RequiredForOnline=no
 ConfigureWithoutCarrier=yes
 NET
 
+# NetworkManager must not fight systemd-networkd over the gadget interfaces.
+# They are matched by MAC so the RNDIS and ECM gadgets are both covered.
+mkdir -p /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/99-a3-usb-unmanaged.conf <<'NM'
+[keyfile]
+unmanaged-devices=mac:02:00:a3:00:00:02;mac:02:00:a3:00:01:02
+NM
+
 echo "== installing systemd unit =="
 cat > /etc/systemd/system/a3-usbnet.service <<'UNIT'
 [Unit]
