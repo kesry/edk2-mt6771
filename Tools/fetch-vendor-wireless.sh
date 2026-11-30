@@ -179,6 +179,63 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# struct timer_list lost its 'data' and 'function' fields in 6.2, which is how
+# the vendor code carries its per-timer context. Rather than rewriting every
+# callback, wrap the kernel timer in a type that still has those fields and route
+# the legacy names through small wrappers.
+cat > "$PLAT/a3_timer_compat.h" <<'HDR'
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Legacy timer_list API shim: 6.2 removed the data/function fields. */
+#ifndef _A3_TIMER_COMPAT_H
+#define _A3_TIMER_COMPAT_H
+
+#include <linux/timer.h>
+
+struct a3_timer {
+	struct timer_list tl;
+	void (*function)(unsigned long);
+	unsigned long data;
+};
+
+static void a3_timer_trampoline(struct timer_list *tl)
+{
+	struct a3_timer *t = from_timer(t, tl, tl);
+
+	if (t->function)
+		t->function(t->data);
+}
+
+static inline void a3_init_timer(struct a3_timer *t)
+{
+	timer_setup(&t->tl, a3_timer_trampoline, 0);
+}
+static inline void a3_add_timer(struct a3_timer *t) { add_timer(&t->tl); }
+static inline void a3_del_timer(struct a3_timer *t) { del_timer(&t->tl); }
+static inline int a3_del_timer_sync(struct a3_timer *t) { return del_timer_sync(&t->tl); }
+static inline int a3_mod_timer(struct a3_timer *t, unsigned long e) { return mod_timer(&t->tl, e); }
+static inline int a3_timer_pending(const struct a3_timer *t) { return timer_pending(&t->tl); }
+
+#define init_timer(t)        a3_init_timer(t)
+#define add_timer(t)         a3_add_timer(t)
+#define del_timer(t)         a3_del_timer(t)
+#define del_timer_sync(t)    a3_del_timer_sync(t)
+#define mod_timer(t, e)      a3_mod_timer(t, e)
+#define timer_pending(t)     a3_timer_pending(t)
+
+#endif /* _A3_TIMER_COMPAT_H */
+HDR
+echo "   wrote a3_timer_compat.h"
+
+# Switch the vendor's timer declarations to the wrapper and make sure the shim is
+# visible wherever the type is now used.
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) \
+     -exec sed -i 's/\bstruct timer_list\b/struct a3_timer/g' {} +
+grep -rl 'struct a3_timer' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
+  grep -q 'a3_timer_compat.h' "$f" && continue
+  sed -i '1i #include <a3_timer_compat.h>' "$f"
+done
+echo "   switched vendor timers to the compatibility type"
+
 # Three more single-site changes:
 #
 #   cfg80211_ch_switch_notify(dev, chandef)   gained a link id in 6.x
