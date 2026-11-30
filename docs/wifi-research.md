@@ -97,3 +97,89 @@ drivers/misc/mediatek/connectivity/wmt/
 如果哪天在某个 MT6771/MT6763 开源包里看到 `wlan_drv_gen3` 的 **源码**
 （不是 .ko），再来评估移植 —— 那时的工作量大致是：
 WMT 上电/固件下载（数千行）+ gen3 主机驱动（数万行）+ cfg80211 适配（4.4 → 6.12）。
+
+---
+
+## 7. 更正：主线仓库里已有大量 WiFi 工作（gen4m 路线）
+
+上面第 4 节的"无解"结论**只对 gen3 成立**。看完 `kesry/mainline-linux-mt6771`
+的 `docs/wifi.md` 与补丁后，情况完全不同。
+
+### 7.1 他们已经做到哪一步
+
+`patch/0005` 里包含四个胶水层文件：
+
+| 文件 | 行数 | 作用 |
+|---|---|---|
+| `a3-consys.c` | 127 | CONSYS 上电、等 PWR_ACK、解除时钟门控 |
+| `a3-wmac.c` | 246 | WiFi MAC 胶水（netdev、固件加载入口） |
+| `a3-wmt-bridge.c` | 106 | WMT 控制通道桥接 |
+| `a3-wmt-stubs.c` | 145 | 厂商栈缺失符号的桩 |
+
+`docs/wifi.md` 记录的实测日志（上电成功）：
+
+```
+A3 CONSYS: CONN_PWR_CON = 0x00000112
+A3 CONSYS: PWR_ACK ok (ack=0x00dfffde ack_s=0x00d07fde)
+A3 CONSYS: btifc=1 apdmac=1 (STA0=0x00000000 STA1=0x00000000)
+A3 CONSYS: INFRA2_CG_STA now 0x00000000 (cqdma ungated=1)
+```
+
+状态：**上电通了，但没有 wlan0**，固件还没通过 WMT 下载进去。
+
+### 7.2 为什么选 gen4m 而不是 gen3
+
+厂商 4.4 的 `wlan_drv_gen3.ko` 只有二进制；即使有源码也过不了 6.12 的
+cfg80211/mac80211 API。gen4m 是 MTK 新一代开源的 WLAN 驱动框架，**并且它有
+`chips/connac` 后端** —— connac 正是 MT6631/MT6771 这一代的芯片族。
+
+也就是说：**gen4m + connac 后端在原理上可以驱动 MT6631。**
+
+### 7.3 源码在哪里（补丁里写的仓库名有误）
+
+补丁 Kconfig 里写的是 `xiaomi-mt6789-devs/connectivity_wlan_core_gen4m`，
+该名字 **404**。实际可用的仓库：
+
+| 仓库 | 大小 | 内容 |
+|---|---|---|
+| `xiaomi-mt6789-devs/kernel_mediatek-modules_connectivity_wlan_core_gen4m` | 15.6 MB | 纯 gen4m 模块 |
+| `huawei-mediatek-devs/android_kernel_huawei_kobe2`（`lineage-18.1`） | 1.3 GB | **完整厂商 connectivity 栈** |
+
+后者（MT6765，与 MT6771 同代 connac）的目录结构：
+
+```
+drivers/misc/mediatek/connectivity/
+├── wmt_drv/              ← WMT 驱动源码（common / common_detect / common_main）
+├── wmt_chrdev_wifi/      ← WMT 字符设备
+├── wlan_drv_gen4m/
+│   ├── chips/connac/connac.c    ← MT6631 后端 ✅
+│   ├── chips/connac2x2, mt6632, mt7663, mt7668
+│   ├── mgmt/ nic/ os/ common/
+├── bt/ fm/ gps/
+└── common/               ← wmt_build_in_adapter.c 等
+```
+
+**这是主线的补丁缺的那一块**：WMT 固件下载 + connac 后端。
+
+### 7.4 真正的工作量
+
+| 阶段 | 内容 | 风险 |
+|---|---|---|
+| P1 | 把 `wmt_drv` + `wlan_drv_gen4m` + `btif` 拉进构建（32 MB，不进 git，按 commit 拉取） | 低 |
+| P2 | 让它们在 6.12 编译通过（4.4/4.19 → 6.12 API 差异） | **中高**，主要是 `cfg80211`、`sk_buff`、`net_device` 接口 |
+| P3 | WMT 通道跑通：读版本号、发命令 | 中 |
+| P4 | 下载 `WIFI_RAM_CODE_6759` 到 MT6631，回读校验 | 中 |
+| P5 | 建 BTIF DMA 通道，注册 wlan0 | 中 |
+| P6 | cfg80211 接入，跑 wpa_supplicant | 低 |
+
+### 7.5 固件
+
+```
+运行中的 rootfs： /lib/firmware/WIFI_RAM_CODE_6759  ← 已在
+                 /lib/firmware/WMT_SOC.cfg
+vendor 分区：     /firmware/WIFI_RAM_CODE_6759（480 KB）
+                 ROMv4_be_patch_1_0_hdr.bin / 1_1
+                 WMT_SOC*.cfg（17175 / 17331 两种板型）
+```
+
+固件是现成的，**唯一缺的是主机侧驱动编译 + WMT 时序**。
