@@ -46,6 +46,20 @@ done
 say "consys / wmt messages"
 dmesg 2>/dev/null | grep -iE 'consys|wmt|connsys|wlan' | tail -20 | sed 's/^/   /'
 
+say "predicted-failure signatures"
+# These are the specific lines the code paths we had to work around would print.
+if dmesg 2>/dev/null | grep -q 'gWifiRsvMemPhyBase\[0000000000000000\]'; then
+	info "wifi reserved memory is zero (expected: no mediatek,wifi-reserve-memory node)"
+	info "  it is only used for paging/MCU buffers, not for the firmware download"
+fi
+dmesg 2>/dev/null | grep -iE 'request_firmware|Direct firmware load for' | tail -5 | sed 's/^/   /'
+dmesg 2>/dev/null | grep -iE 'apwmt|mt6771-consys' | tail -5 | sed 's/^/   /'
+if dmesg 2>/dev/null | grep -qE 'mtk_wcn_consys_hw_pwr_on|CONN_PWR'; then
+	ok "CONNSYS power-on ran"
+else
+	info "no CONNSYS power-on message yet"
+fi
+
 say "interfaces"
 ip -br link 2>/dev/null | sed 's/^/   /'
 if ip link show wlan0 >/dev/null 2>&1; then
