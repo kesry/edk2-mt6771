@@ -231,3 +231,66 @@ OBJCOPYFLAGS_Image += -R .plt -R .iplt -R .igot -R .igot.plt
 2. 用 `readelf -l vmlinux` 看 program headers 的 LMA
 3. 考虑 `OBJCOPYFLAGS_Image += --change-addresses=-0xffff800080000000`
 4. 或改用 `arch/arm64/boot/Image.gz` 目标绕过
+
+---
+
+## 13. 里程碑：内核编译通过（run 335，2026-11-30）
+
+```
+run#335  kernel job: success
+  kernel-log-335    0.1 MB
+  kernel-boot-335  18.3 MB  →  a3-kernel-boot.tar.gz (18.6 MB)
+```
+
+### 产物内容（已解包验证）
+
+```
+boot/Image                    45 MB
+boot/a3.dtb  a3-otg.dtb  a3-host.dtb
+boot/config-6.12.115  System.map-6.12.115
+firmware/WIFI_RAM_CODE_6759    ← 厂商分区提取，已打包
+firmware/WMT_SOC.cfg
+fnnas/trim_acl_shim.ko
+lib/modules/6.12.115/...       全部模块
+install.sh
+```
+
+### WiFi 已编入内核（config 与符号双重确认）
+
+```
+CONFIG_MTK_COMBO=y
+CONFIG_MTK_COMBO_CHIP="CONSYS_6771"
+CONFIG_MTK_COMBO_CHIP_CONSYS_6771=y
+CONFIG_WLAN_DRV_BUILD_IN=y
+CONFIG_MTK_BTIF=y
+```
+
+System.map 中 804 个 wmt/wlan 符号，关键的有：
+
+```
+T mtk_wcn_consys_hw_pwr_on        CONNSYS 上电
+T wmt_core_init                   WMT 核心
+t wlanProbe                       wlan 驱动 probe
+T connacConstructFirmwarePrio     固件名构造
+T mtk_wcn_stp_coredump_start_get
+```
+
+### 最后一道坎
+
+```make
+# arch/arm64/boot/Makefile
+OBJCOPYFLAGS_Image += -R .plt -R .iplt -R .igot -R .igot.plt
+```
+
+`objcopy` 以最低段地址为镜像基址；空的 allocatable `.plt` 落在地址 0，
+使基址变成 0，其它段偏移成为巨大负数 → `file truncated`。跳过该段即解决。
+
+**注意**：`.plt` 非空（弱符号 PLT 存根）本身不影响功能，只是 objcopy 的基址计算问题。
+
+### 尚未完成
+
+- 产生 `wlan0`
+- 加载 `WIFI_RAM_CODE_6759`
+- 完成基本扫描
+
+这三项都需要上机验证，步骤见 `docs/wifi-bringup.md`。
