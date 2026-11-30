@@ -504,7 +504,8 @@ for f in "${DST}/wlan_drv_gen4m/os/linux/gl_kal.c" "${DST}/wlan_drv_gen4m/os/lin
   [ -f "$f" ] || continue
   grep -q 'strip __weak' "$f" && continue
   # only definitions: "<type> __weak <name>(" on one line
-  sed -i -E 's/^([A-Za-z_][A-Za-z0-9_ ]*[ *])\*__weak[[:space:]]+/\1/' "$f"
+  # the attribute appears as " __weak " between the return type and the name
+  sed -i 's/ __weak / /g' "$f"
   sed -i '1i /* strip __weak: interposable definitions emit PLT stubs */' "$f"
   echo "   stripped __weak in $(basename "$f")"
 done
