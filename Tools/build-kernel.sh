@@ -258,7 +258,8 @@ if [ -f "$LDS" ] && grep -q 'Unexpected GOT/PLT entries detected' "$LDS"; then
   # Discard the sections outright instead of only relaxing the assertions.
   if ! grep -q 'DISCARD the dynamic-linker' "$LDS"; then
     awk '
-      /^SECTIONS/ { print; print "\t\/* DISCARD the dynamic-linker leftovers (vendor WiFi port) *\/"; print "\t\/DISCARD\/ : { *(.plt) *(.plt.*) *(.iplt) *(.igot .igot.plt) *(.rela .rela*) }"; next }
+      /^SECTIONS/ { print; want = 1; next }
+      want && /^\{[[:space:]]*$/ { print; print "\t\/* DISCARD the dynamic-linker leftovers (vendor WiFi port) *\/"; print "\t\/DISCARD\/ : { *(.plt) *(.plt.*) *(.iplt) *(.igot .igot.plt) *(.rela .rela*) }"; want = 0; next }
       { print }
     ' "$LDS" > "$LDS.d" && mv "$LDS.d" "$LDS"
   fi
