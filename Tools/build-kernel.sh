@@ -144,6 +144,18 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
       sed -i 's/^[[:space:]]*---help---[[:space:]]*$/help/' {} +
     echo "   replaced the legacy help marker with 'help'"
   fi
+
+  # Vendor code is not ours to clean up: 6.12 turns several warnings into errors
+  # (missing-prototypes alone fires on every non-static helper in the tree), so
+  # build the imported subtrees with -Wno-error. Their warnings still show up in
+  # the log, they just do not stop the build.
+  for mk in connectivity btif; do
+    MAKEFILE_V="$SRC/drivers/misc/mediatek/$mk/Makefile"
+    [ -f "$MAKEFILE_V" ] || continue
+    grep -q 'Wno-error' "$MAKEFILE_V" || \
+      printf '\n# imported vendor code: keep warnings, do not fail the build\nsubdir-ccflags-y += -Wno-error\n' >> "$MAKEFILE_V"
+  done
+  echo "   vendor subtrees build with -Wno-error"
 fi
 
 
