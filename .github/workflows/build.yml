@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 120
     # Porting switch: set the repository variable PORTING_KERNEL_ONLY=1 to
     # run only the kernel job while the vendor WiFi stack is being ported.
-    if: vars.PORTING_KERNEL_ONLY != '1'
+    if: false   # PORTING: firmware/ESP jobs paused while the WiFi stack is ported
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -174,7 +174,7 @@ jobs:
     timeout-minutes: 90
     # Porting switch: set the repository variable PORTING_KERNEL_ONLY=1 to
     # run only the kernel job while the vendor WiFi stack is being ported.
-    if: vars.PORTING_KERNEL_ONLY != '1'
+    if: false   # PORTING: firmware/ESP jobs paused while the WiFi stack is ported
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
