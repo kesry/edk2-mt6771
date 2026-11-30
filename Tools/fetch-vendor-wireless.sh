@@ -118,11 +118,38 @@ if [ ! -f "$GIC_DIR/mtk-gic-extend.h" ]; then
   echo "   stubbed include/linux/irqchip/mtk-gic-extend.h"
 fi
 if [ ! -f "$PLAT/topo_ctrl.h" ]; then
-  printf '/* stub: MTK topology control is vendor-only */\n' > "$PLAT/topo_ctrl.h"
+  cat > "$PLAT/topo_ctrl.h" <<'HDR'
+/* Minimal stand-in for MTK's topology control: report a single cluster. */
+#ifndef __TOPO_CTRL_STUB_H__
+#define __TOPO_CTRL_STUB_H__
+static inline int topo_ctrl_get_nr_clusters(void) { return 1; }
+#endif
+HDR
   echo "   stubbed topo_ctrl.h"
 fi
 if [ ! -f "$PLAT/mtk_ppm_api.h" ]; then
-  printf '/* stub: MTK PPM (power/performance manager) API is vendor-only */\n' > "$PLAT/mtk_ppm_api.h"
+  cat > "$PLAT/mtk_ppm_api.h" <<'HDR'
+/* Minimal stand-in for MTK's PPM API: the WiFi boost path asks for a CPU
+ * frequency floor, which this port simply accepts. */
+#ifndef __MTK_PPM_API_STUB_H__
+#define __MTK_PPM_API_STUB_H__
+
+struct ppm_limit_data {
+	int min;
+	int max;
+};
+
+#define CPU_KIR_WIFI 0
+
+static inline int update_userlimit_cpu_freq(int id, int cluster_num,
+					    struct ppm_limit_data *limit)
+{
+	(void)id; (void)cluster_num; (void)limit;
+	return 0;
+}
+
+#endif
+HDR
   echo "   stubbed mtk_ppm_api.h"
 fi
 
@@ -152,8 +179,10 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
 done
 # Every file that now mentions timespec64 needs the type definition.
 grep -rl 'struct timespec64' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
-  grep -q 'linux/time64.h' "$f" || \
-    sed -i '0,/#include/s||#include <linux/time64.h>\n#include|' "$f"
+  grep -q 'linux/time64.h' "$f" && continue
+  # Some of these headers have no #include line at all, so prepend: putting the
+  # include above the license comment is harmless and always works.
+  sed -i '1i #include <linux/time64.h>' "$f"
 done
 echo "   rewrote timeval/timespec users for 6.12"
 echo "   applied mechanical API rewrites (class_create, netif_rx_ni)"
