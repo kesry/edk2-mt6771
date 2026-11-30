@@ -252,28 +252,6 @@ if [ -f "$LDS" ] && grep -q 'Unexpected GOT/PLT entries detected' "$LDS"; then
   # The assertions span two lines and target .got.plt, not .got, so match the
   # whole statement instead of one line: drop from the ASSERT line through the
   # line carrying the message.
-  # The script already has a ".plt : { *(.plt) ... }" output section. Having both
-  # that rule and a /DISCARD/ for the same input sections makes ld crash with
-  # Error 139, so remove the output section first and let /DISCARD/ own them.
-  if ! grep -q 'remove the existing .plt output section' "$LDS"; then
-    awk '
-      /^\t\.plt : \{/ { skip = 1; next }
-      skip && /^\t\}$/ { skip = 0; next }
-      !skip { print }
-    ' "$LDS" > "$LDS.p" && mv "$LDS.p" "$LDS"
-    echo "   remove the existing .plt output section"
-  fi
-  # A kernel never uses the dynamic linker, so PLT entries are always junk. When
-  # some object does produce them the .plt section ends up at address 0 and
-  # objcopy -O binary computes a huge negative offset for it, truncating Image.
-  # Discard the sections outright instead of only relaxing the assertions.
-  if ! grep -q 'DISCARD the dynamic-linker' "$LDS"; then
-    awk '
-      /^SECTIONS/ { print; want = 1; next }
-      want && /^\{[[:space:]]*$/ { print; print "\t\/* DISCARD the dynamic-linker leftovers (vendor WiFi port) *\/"; print "\t\/DISCARD\/ : { *(.plt) *(.plt.*) *(.iplt) *(.igot .igot.plt) }"; want = 0; next }
-      { print }
-    ' "$LDS" > "$LDS.d" && mv "$LDS.d" "$LDS"
-  fi
   awk '
     /ASSERT\(SIZEOF\(\.got\.plt\)/ { skip = 1 }
     skip && /Unexpected GOT\/PLT entries detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
