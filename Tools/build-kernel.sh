@@ -228,7 +228,7 @@ fi
 # 4. Build
 # ---------------------------------------------------------------------------
 cd "$SRC"
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" a3_defconfig
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" KBUILD_CFLAGS_MODULE="$WIFI_CFLAGS" a3_defconfig
 # Vendor pre-compile: build just the imported subtrees first. They are the only
 # part of this kernel that is still being ported, so failing there after two
 # minutes beats failing after twenty. Objects produced here are reused by the
@@ -263,7 +263,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile (connectivity + btif) =="
   # -k: keep going after an error so one run reports every remaining breakage
   # instead of only the first one.
-  make -k ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS \
+  make -k ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" KBUILD_CFLAGS_MODULE="$WIFI_CFLAGS" $WIFI_MAKE_VARS \
        -j"$JOBS" drivers/misc/mediatek/connectivity/ drivers/misc/mediatek/btif/ || {
     echo "ERROR: vendor connectivity stack does not compile; stopping before the full build" >&2
     exit 1
@@ -271,7 +271,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile OK =="
 fi
 
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" KBUILD_CFLAGS_MODULE="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image modules
 
 
 # ---------------------------------------------------------------------------
