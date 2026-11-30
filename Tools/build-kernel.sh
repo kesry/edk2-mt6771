@@ -479,6 +479,14 @@ chmod +x "$STAGE/install.sh"
 if [ -d "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware" ]; then
   mkdir -p "$STAGE/firmware"
   cp "$SELF_ROOT"/Platform/OPPO/A3Pkg/Firmware/* "$STAGE/firmware/" 2>/dev/null || true
+  # The gen4m driver asks request_firmware() for WIFI_RAM_CODE_soc1_0 (with and
+  # without .bin) while the vendor partition calls the blob WIFI_RAM_CODE_6759.
+  # Ship all three names in the bundle, not only at rootfs build time, so flashing
+  # the bundle by hand still resolves the request.
+  if [ -f "$STAGE/firmware/WIFI_RAM_CODE_6759" ]; then
+    cp -f "$STAGE/firmware/WIFI_RAM_CODE_6759" "$STAGE/firmware/WIFI_RAM_CODE_soc1_0.bin"
+    cp -f "$STAGE/firmware/WIFI_RAM_CODE_6759" "$STAGE/firmware/WIFI_RAM_CODE_soc1_0"
+  fi
   echo "   packaged $(ls "$STAGE/firmware" | tr '\n' ' ')"
 fi
 
