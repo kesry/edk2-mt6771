@@ -125,3 +125,57 @@ WIFI_VENDOR=1 sh Tools/build-kernel.sh    # 预编译阶段会 make -k 列出全
 3. `ktime_get_boottime()` 无参数、返回 `ktime_t`，不是指针写入
 4. `wakeup_source_register()` 返回对象，不是接收对象
 5. 错误信息里的类型名可能是**结果**不是**原因**（`struct tm` 实际是 `struct rtc_time` 缺 include）
+
+---
+
+## 11. 第 88–91 轮：模块化 → 内建的决定
+
+### 发生了什么
+
+模块化后构建一路推进到 **`LD vmlinux.o`**（整个内核链接成功），只在
+**modpost**（模块符号解析）失败，两类原因：
+
+1. 我们的桩在 `connadp` 里，其它模块看不到
+   （`get_dma_ops`、`dma_supported`、`aee_*`、`aed_combo_exception_api`），
+   `connadp.o` 还缺 `MODULE_LICENSE()`
+2. 模块引用了**内核未导出**的符号
+   （`sched_setscheduler`、`kallsyms_on_each_symbol`、`show_stack`、
+   `mmc_io_rw_direct`、`dcache_clean_inval_poc`）
+
+### 结论：改回内建
+
+内建代码可以直接使用未导出符号，也不经过 modpost。而内建模式此前的两个障碍
+都已解决：
+
+| 障碍 | 解决方式 |
+|---|---|
+| `axi.c` 括号不匹配 | 传 `MTK_COMBO_CHIP=CONNAC`（否则 fallback 到 MT6632）|
+| GOT/PLT 链接断言 | 注释 `vmlinux.lds.S` 里的两条 ASSERT |
+
+配置回到：
+
+```
+CONFIG_MTK_COMBO=y
+CONFIG_WLAN_DRV_BUILD_IN=y
+CONFIG_MTK_BTIF=y
+```
+
+模块化的其余成果保留（`connectivity/Makefile` 的 else 分支、ccflags-y 放松、
+make 变量），无害且以后可能有用。
+
+### 同时补上的运行时缺口
+
+`request_firmware()` 需要的固件之前**没有任何构建步骤放入镜像**：
+
+```
+Platform/OPPO/A3Pkg/Firmware/WIFI_RAM_CODE_6759   480,736 B
+Platform/OPPO/A3Pkg/Firmware/WMT_SOC.cfg              166 B
+```
+
+来源：从 `vendor.img` 的 `/firmware/` 用 `debugfs` 提取（vendor 分区已被擦除）。
+
+现在会打包进内核 bundle 的 `firmware/`，并由 `build-rootfs-uefi.sh` 与
+`install.sh` 安装到 `/lib/firmware/`。
+
+注意：vendor 分区里还有 `WMT_SOC_17061/17174/17175/...cfg` 等**带板型编号**的变体，
+目前只装通用版。如果运行时驱动按硬件 ID 去找带编号的文件，日志会指出具体名字。
