@@ -57,3 +57,11 @@ CONFIG_MTK_BTIF=y
 # CONFIG_A3_CONSYS_PWR is left out below as well for the same reason.
 # CONFIG_A3_CONSYS is not set
 # CONFIG_A3_CONSYS_PWR is not set
+
+# The bring-up defconfig enables DWARF debug info, which makes vmlinux hundreds of
+# megabytes. objcopy then fails to lay out arch/arm64/boot/Image ("file truncated"
+# with negative section offsets). Debug info is not needed to bring WiFi up, and
+# turning it off also cuts the build time.
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_DEBUG_INFO_REDUCED is not set
+# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
