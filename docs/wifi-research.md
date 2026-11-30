@@ -183,3 +183,57 @@ vendor 分区：     /firmware/WIFI_RAM_CODE_6759（480 KB）
 ```
 
 固件是现成的，**唯一缺的是主机侧驱动编译 + WMT 时序**。
+
+---
+
+## 8. 本地集成试验（P1/P2 的第一步）
+
+已经把厂商栈拉到本地并做了静态分析（本地没有 gcc/make/clang，编译只能交给 CI）。
+
+### 8.1 用稀疏克隆取源码，不进 git
+
+```
+git clone --depth 1 --filter=blob:none --sparse --branch lineage-18.1 \
+    https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2
+git sparse-checkout set drivers/misc/mediatek/connectivity drivers/misc/mediatek/btif
+```
+
+结果：**13 MB / 423 个文件**，pin 在
+`05edffbaf5085d6ffe6e6ba0afdf3f12ff3ae036`。
+脚本：`Tools/fetch-vendor-wireless.sh`。
+
+### 8.2 依赖面比想象的小
+
+| 依赖 | 情况 |
+|---|---|
+| `drivers/misc/mediatek/btif` | ✅ 同仓库自带（WMT 下载固件用的串行通道） |
+| `mt-plat/met_drv.h` | 只用于 trace → 空桩即可 |
+| `mt-plat/aee.h` | 只用于异常上报 → 空桩即可 |
+| `conninfra.h` | **只有 FM + CONNAC2 才用**（`#if CFG_FM_CONNAC2`）→ 关掉 FM 就不需要 |
+| `base/power/include` 等 | 只在 Makefile 的 `-I` 里，实际 include 未使用 |
+
+也就是说：**WiFi + BT 的依赖面是可控的**，不需要整个 MTK vendor 树。
+
+### 8.3 已知的 API 断裂点（4.19 → 6.12）
+
+静态扫描结果（文件数）：
+
+| 符号 | 文件数 | 6.12 的变化 |
+|---|---|---|
+| `proc_create` | 6 | 5.6 起参数是 `struct proc_ops *` |
+| `cfg80211_scan_done` | 4 | 5.1 起多一个 `struct cfg80211_scan_info *` |
+| `access_ok` | 2 | 5.0 起签名变为 `(addr, size)` |
+| `ndo_do_ioctl` | 2 | 5.15 起改名 `ndo_siocdevprivate` |
+| `netif_rx_ni` | 1 | 5.18 移除 |
+| `kernel_read` / `kernel_write` | 各 1 | 5.10 起是 `(file, buf, count, pos)` |
+
+这些都是机械性修改，**没有发现架构级不兼容**。
+
+### 8.4 下一步（P2）
+
+1. `Tools/fetch-vendor-wireless.sh <kernel-src>` 导入源码
+2. 补丁 0009：把 `drivers/misc/mediatek/connectivity` 和 `btif` 挂到
+   `drivers/misc/Kconfig` / `Makefile`
+3. 打开 `CONFIG_MTK_COMBO`、`CONFIG_MTK_COMBO_CHIP_MT6631`（connac）、
+   `CONFIG_WLAN_DRV_GEN4M`、`CONFIG_MTK_BTIF_DRV`、`CONFIG_A3_CONSYS`
+4. CI 编译，按报错逐个修 API
