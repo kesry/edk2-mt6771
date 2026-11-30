@@ -32,14 +32,17 @@ KCC=${KCC:-${CROSS_COMPILE}gcc}
 # errors. KCFLAGS is appended last on the compile line, so it overrides the
 # per-warning -Werror=... that the kernel sets. Only applied when the vendor
 # stack is being built, so our own code keeps the strict settings.
+MAKE_WIFI_ARGS=""
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # The vendor tree trips a long tail of warnings that 6.12 promotes to errors
   # (missing prototypes, enum/int mismatches, undeclared struct pointers in
-  # prototypes...). Cleaning them up is not this port's job, and enumerating them
-  # one CI run at a time is wasteful, so relax all of them for this build only.
-  # Real errors still fail: -Wno-error only downgrades warnings.
-  KCFLAGS="${KCFLAGS:-} -Wno-error"
-  export KCFLAGS
+  # prototypes...). Cleaning them up is not this port's job.
+  #
+  # KCFLAGS does not help: the kernel places it *before* KBUILD_CFLAGS, so the
+  # -Werror=... flags that follow re-enable what we just relaxed. KBUILD_CFLAGS_KERNEL
+  # is appended after KBUILD_CFLAGS, which is the slot that actually wins.
+  # -Wno-error only downgrades warnings; real errors still fail.
+  MAKE_WIFI_ARGS="KBUILD_CFLAGS_KERNEL=-Wno-error"
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
@@ -211,8 +214,8 @@ fi
 # 4. Build
 # ---------------------------------------------------------------------------
 cd "$SRC"
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" Image modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $MAKE_WIFI_ARGS a3_defconfig
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $MAKE_WIFI_ARGS -j"$JOBS" Image modules
 
 
 # ---------------------------------------------------------------------------
