@@ -269,6 +269,12 @@ int gpio_get_tristate_input(unsigned int pin)
 	(void)pin;
 	return 0;
 }
+
+/* The original implementation walked the scheduler run queues, which drivers
+ * cannot do; keep the symbol so callers link. */
+void connectivity_export_dump_thread_state(void)
+{
+}
 SRC
   if [ -f "$CONN_MK" ] && ! grep -q 'a3_compat_stubs.o' "$CONN_MK"; then
     printf '\n$(MODULE_NAME)-objs += common/a3_compat_stubs.o\n' >> "$CONN_MK"
@@ -473,6 +479,21 @@ grep -rl 'struct a3_timer' "$DST/connectivity" "$DST/btif" 2>/dev/null | while r
   sed -i '1i #include <a3_timer_compat.h>' "$f"
 done
 echo "   switched vendor timers to the compatibility type"
+
+# With the sched.h include gone, the debug thread-state dump no longer has the
+# scheduler internals it needs (cpu_rq, struct rq). It is a diagnostic helper, so
+# drop its definition and let a3_compat_stubs.c provide an empty one.
+# The gpio helper prototype goes at the top of the .c, before its first use.
+ADP3="${DST}/connectivity/common/connectivity_build_in_adapter.c"
+if [ -f "$ADP3" ] && ! grep -q 'dump_thread_state is dropped' "$ADP3"; then
+  awk '
+    /^void connectivity_export_dump_thread_state\(/ { skip=1; print "/* dump_thread_state is dropped: needs scheduler internals; see a3_compat_stubs.c */" }
+    skip && /^\}/ { skip=0; next }
+    !skip { print }
+  ' "$ADP3" > "$ADP3.new" && mv "$ADP3.new" "$ADP3"
+  sed -i '1i int gpio_get_tristate_input(unsigned int pin);' "$ADP3"
+  echo "   dropped the sched-dependent dump and declared gpio_get_tristate_input"
+fi
 
 # connectivity_build_in_adapter.c includes <kernel/sched/sched.h>, which is a
 # kernel-internal header: it is not meant for drivers and in 6.12 it references
