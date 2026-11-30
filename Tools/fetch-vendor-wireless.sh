@@ -231,6 +231,39 @@ void tracing_record_cmdline(struct task_struct *t)
 	(void)t;
 }
 
+/* MTK exception/logging hooks: nothing to report to on mainline. */
+void aee_kernel_warning_api(const char *file, int line, const char *func,
+			    const char *msg, ...)
+{
+	(void)file; (void)line; (void)func; (void)msg;
+}
+
+void aee_kernel_dal_api(const char *file, int line, const char *func,
+			const char *msg, ...)
+{
+	(void)file; (void)line; (void)func; (void)msg;
+}
+
+void aed_combo_exception_api(const char *file, int line, const char *func,
+			     const char *msg, ...)
+{
+	(void)file; (void)line; (void)func; (void)msg;
+}
+
+/* get_dma_ops()/dma_supported() were removed in 6.1; the AXI HIF only uses them
+ * for a diagnostic print and a capability check. */
+struct dma_map_ops *get_dma_ops(struct device *dev)
+{
+	(void)dev;
+	return NULL;
+}
+
+int dma_supported(struct device *dev, u64 mask)
+{
+	(void)dev; (void)mask;
+	return 1;
+}
+
 int gpio_get_tristate_input(unsigned int pin)
 {
 	(void)pin;
