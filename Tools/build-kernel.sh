@@ -24,6 +24,10 @@ KVER=${KVER:-6.12.115}
 REPO=${REPO:-kesry/mainline-linux-mt6771}
 OUT=${OUT:-$PWD/out-kernel}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+# Compiler driver. CI sets KCC="ccache aarch64-linux-gnu-gcc" so repeated builds
+# reuse object files instead of recompiling the whole kernel.
+CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
+KCC=${KCC:-${CROSS_COMPILE}gcc}
 
 SRC=$PWD/work/linux-$KVER
 PKG=$PWD/work/patches
@@ -123,8 +127,8 @@ fi
 # 4. Build
 # ---------------------------------------------------------------------------
 cd "$SRC"
-make ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} a3_defconfig
-make ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} -j"$JOBS" Image modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" Image modules
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +144,7 @@ KMOD_DIR="$SELF_ROOT/fnnas/kmod"
 [ -d "$KMOD_DIR" ] || KMOD_DIR="$PKG/fnnas/kmod"
 if [ -d "$KMOD_DIR" ]; then
   echo "== building the fnOS trim_acl_shim module =="
-  if make -C "$SRC" ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
+  if make -C "$SRC" ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
           M="$KMOD_DIR" modules >/dev/null 2>&1; then
     FNOS_KO=$(find "$KMOD_DIR" -name 'trim_acl_shim.ko' 2>/dev/null | head -1)
     if [ -n "$FNOS_KO" ]; then
@@ -163,7 +167,7 @@ PEEK_KO=""
 PEEK_DIR="$SELF_ROOT/tools/a3-peek"
 if [ -d "$PEEK_DIR" ]; then
   echo "== building a3_peek =="
-  if make -C "$SRC" ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
+  if make -C "$SRC" ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
           M="$PEEK_DIR" modules >/dev/null 2>&1; then
     PEEK_KO=$(find "$PEEK_DIR" -name 'a3_peek.ko' 2>/dev/null | head -1)
     [ -n "$PEEK_KO" ] && echo "   built $PEEK_KO"
@@ -172,7 +176,7 @@ if [ -d "$PEEK_DIR" ]; then
   fi
 fi
 
-RELEASE=$(make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} kernelrelease)
+RELEASE=$(make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease)
 echo "== built kernel $RELEASE =="
 
 # ---------------------------------------------------------------------------
@@ -212,7 +216,7 @@ fi
 # kernel build stays cacheable and only the cheap post-processing runs when the
 # device tree changes.
 
-make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
+make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
      INSTALL_MOD_PATH="$STAGE" modules_install
 # Drop build/source symlinks: they point into the CI workspace and are useless
 # on the device.

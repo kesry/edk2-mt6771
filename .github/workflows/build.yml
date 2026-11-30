@@ -179,13 +179,36 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             mtools dosfstools p7zip-full android-sdk-libsparse-utils device-tree-compiler
 
+      - name: Discover current Debian arm64 DVD-1
+        id: iso
+        run: |
+          NAME=$(curl -fsSL https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd/ \
+                 | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1)
+          [ -n "$NAME" ] || { echo "cannot discover the current ISO name"; exit 1; }
+          echo "discovered $NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
       - name: Cache Debian DVD ISO
         uses: actions/cache@v4
         with:
           path: iso-cache
-          key: debian-arm64-dvd1-current
+          # keyed by the release, so a new Debian point release fetches once and
+          # every later run reuses it
+          key: debian-arm64-dvd1-${{ steps.iso.outputs.name }}
+
+      # The ESP holds GRUB and its menu; it only changes when the ISO or the
+      # scripts that build it change. On a hit the image is reused as-is.
+      - name: Restore built ESP cache
+        id: espcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            esp-dvd.img
+            esp-dvd.simg
+          key: esp-${{ steps.iso.outputs.name }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}
 
       - name: Build ESP image from Debian DVD ISO
+        if: steps.espcache.outputs.cache-hit != 'true'
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
@@ -241,10 +264,28 @@ jobs:
           path: out-kernel/a3-kernel-boot.tar.gz
           key: kernel-bundle-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh') }}
 
+      # ccache keeps object files between runs, so a config change or a small
+      # patch costs a partial rebuild instead of the full 35 minutes.
+      - name: Restore ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ hashFiles('kernel/**', 'Tools/build-kernel.sh') }}-v1
+          restore-keys: |
+            ccache-
+
       - name: Build A3 kernel and package /boot bundle
         if: steps.kcache.outputs.cache-hit != 'true'
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 3G
+          CCACHE_COMPRESS: 1
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          KCC: ccache aarch64-linux-gnu-gcc
         run: |
           OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh
+          ccache -s || true
 
       # Device tree work is cheap and always applied on top of whatever the cache
       # produced, so fixing a DTB never costs another 35 minute kernel build.
