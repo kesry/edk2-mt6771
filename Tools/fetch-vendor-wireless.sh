@@ -474,6 +474,18 @@ grep -rl 'struct a3_timer' "$DST/connectivity" "$DST/btif" 2>/dev/null | while r
 done
 echo "   switched vendor timers to the compatibility type"
 
+# connectivity_build_in_adapter.c includes <kernel/sched/sched.h>, which is a
+# kernel-internal header: it is not meant for drivers and in 6.12 it references
+# task_cpu_possible(), a helper that no longer exists, so the file fails to
+# compile. Drop the include and make the one function that needs it (a debug
+# thread-state dump) a no-op.
+ADP2="${DST}/connectivity/common/connectivity_build_in_adapter.c"
+if [ -f "$ADP2" ]; then
+  sed -i '/#include <kernel\/sched\/sched.h>/d' "$ADP2"
+  sed -i 's|^void connectivity_export_dump_thread_state(void)|void connectivity_export_dump_thread_state(void);\nvoid connectivity_export_dump_thread_state(void)|' "$ADP2"
+  echo "   dropped the kernel-internal sched.h include"
+fi
+
 # arch_setup_dma_ops() was removed in 6.12; the adapter wrapper only existed to
 # forward to it. Drop the call (the wrapper stays, as a no-op).
 # gpio_get_tristate_input() is defined in a3_compat_stubs.c but the adapter file
