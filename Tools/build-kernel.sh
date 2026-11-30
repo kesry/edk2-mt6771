@@ -42,7 +42,9 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # -Werror=... flags that follow re-enable what we just relaxed. KBUILD_CFLAGS_KERNEL
   # is appended after KBUILD_CFLAGS, which is the slot that actually wins.
   # -Wno-error only downgrades warnings; real errors still fail.
-  MAKE_WIFI_ARGS="KBUILD_CFLAGS_KERNEL=-Wno-error"
+  # clang 16+ makes implicit-function-declaration and incompatible-pointer-types
+  # errors by default, not just under -Werror, so they need their own override.
+  MAKE_WIFI_ARGS="KBUILD_CFLAGS_KERNEL=-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types"
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.

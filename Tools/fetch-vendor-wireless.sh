@@ -121,7 +121,8 @@ fi
 # ---------------------------------------------------------------------------
 find "$DST/connectivity" "$DST/btif" -name '*.c' -exec sed -i \
   -e 's/class_create(THIS_MODULE, /class_create(/g' \
-  -e 's/\bnetif_rx_ni(/netif_rx(/g' {} +
+  -e 's/\bnetif_rx_ni(/netif_rx(/g' \
+  -e 's/\bioremap_nocache(/ioremap(/g' {} +
 echo "   applied mechanical API rewrites (class_create, netif_rx_ni)"
 
 echo
