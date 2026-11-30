@@ -45,8 +45,6 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # clang 16+ makes implicit-function-declaration and incompatible-pointer-types
   # errors by default, not just under -Werror, so they need their own override.
   WIFI_CFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types"
-  # struct timeval left the kernel API; force-include a shim for vendor code.
-  WIFI_CFLAGS="$WIFI_CFLAGS -include $SRC/include/linux/a3_compat_timeval.h"
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
@@ -60,6 +58,11 @@ case "$KCC" in
 esac
 
 SRC=$PWD/work/linux-$KVER
+# struct timeval left the kernel API; force-include a shim for vendor code.
+# Needs $SRC, which is only defined here.
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  WIFI_CFLAGS="$WIFI_CFLAGS -include $SRC/include/linux/a3_compat_timeval.h"
+fi
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
