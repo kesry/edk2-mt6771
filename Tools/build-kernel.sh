@@ -27,6 +27,11 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 
 SRC=$PWD/work/linux-$KVER
 PKG=$PWD/work/patches
+# Kernel inputs that belong to this board live in the repository, under
+# kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
+# every build, which meant an upstream change could silently alter (or drop)
+# them. The clone remains only as a fallback.
+VENDOR=$SELF_ROOT/kernel/$KVER
 mkdir -p "$OUT" "$PWD/work"
 
 # ---------------------------------------------------------------------------
@@ -44,12 +49,18 @@ fi
 # ---------------------------------------------------------------------------
 # 2. Board patches from the mainline repository
 # ---------------------------------------------------------------------------
-if [ ! -d "$PKG" ]; then
-  echo "== fetching $REPO patches =="
-  git clone --depth 1 "https://github.com/$REPO.git" "$PKG"
+if [ -d "$VENDOR/patches" ]; then
+  PATCHDIR=$VENDOR/patches
+  echo "== using vendored patches from kernel/$KVER/patches =="
+else
+  if [ ! -d "$PKG" ]; then
+    echo "== fetching $REPO patches (fallback) =="
+    git clone --depth 1 "https://github.com/$REPO.git" "$PKG"
+  fi
+  PATCHDIR=$PKG/patch
 fi
 
-for p in "$PKG"/patch/*.patch; do
+for p in "$PATCHDIR"/*.patch; do
   [ -f "$p" ] || continue
   if patch -d "$SRC" -p1 -N -s --dry-run < "$p" >/dev/null 2>&1; then
     patch -d "$SRC" -p1 -N -s < "$p"
@@ -92,19 +103,14 @@ if [ -f "$DEFCFG" ]; then
   # capture an oops on this board (the console is a USB gadget that dies with
   # the kernel). It is self-contained and does not touch the block layer.
   #
-  {
-    echo "CONFIG_PSTORE=y"
-    echo "CONFIG_PSTORE_RAM=y"
-
-    # Per-task I/O accounting, requested for fnOS monitoring. It lives behind
-    # TASKSTATS, so both symbols are needed.
-    # Dependency chain in init/Kconfig:
-    #   TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING
-    # Without TASK_XACCT the last symbol is dropped silently (no line at all).
-    echo "CONFIG_TASKSTATS=y"
-    echo "CONFIG_TASK_XACCT=y"
-    echo "CONFIG_TASK_IO_ACCOUNTING=y"
-  } >> "$DEFCFG"
+  # Extra options live in kernel/<version>/config.fragment so the kernel inputs
+  # stay together and cannot be overwritten upstream.
+  if [ -f "$VENDOR/config.fragment" ]; then
+    grep -E '^CONFIG_[A-Z0-9_]+=' "$VENDOR/config.fragment" >> "$DEFCFG"
+    echo "== appended $(grep -cE '^CONFIG_' "$VENDOR/config.fragment") options from kernel/$KVER/config.fragment =="
+  else
+    echo "WARNING: $VENDOR/config.fragment missing, no extra options" >&2
+  fi
 
   echo "== defconfig adjusted: no CMDLINE_FORCE, no out-of-tree ZFS =="
   grep -E '^CONFIG_CMDLINE|CONFIG_ZFS' "$DEFCFG" || true
@@ -130,11 +136,13 @@ make ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} -j"$JOBS" Ima
 # with the bundle; otherwise trim_main and friends come up degraded.
 # ---------------------------------------------------------------------------
 FNOS_KO=""
-if [ -d "$PKG/fnnas/kmod" ]; then
+KMOD_DIR="$SELF_ROOT/fnnas/kmod"
+[ -d "$KMOD_DIR" ] || KMOD_DIR="$PKG/fnnas/kmod"
+if [ -d "$KMOD_DIR" ]; then
   echo "== building the fnOS trim_acl_shim module =="
   if make -C "$SRC" ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
-          M="$PKG/fnnas/kmod" modules >/dev/null 2>&1; then
-    FNOS_KO=$(find "$PKG/fnnas/kmod" -name 'trim_acl_shim.ko' 2>/dev/null | head -1)
+          M="$KMOD_DIR" modules >/dev/null 2>&1; then
+    FNOS_KO=$(find "$KMOD_DIR" -name 'trim_acl_shim.ko' 2>/dev/null | head -1)
     if [ -n "$FNOS_KO" ]; then
       echo "   built $FNOS_KO"
     else
@@ -144,7 +152,7 @@ if [ -d "$PKG/fnnas/kmod" ]; then
     echo "   WARNING: trim_acl_shim build failed; fnOS ACL shim will be missing"
   fi
 else
-  echo "   note: $PKG/fnnas/kmod missing, skipping the fnOS shim"
+  echo "   note: no fnnas/kmod sources, skipping the fnOS shim"
 fi
 RELEASE=$(make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} kernelrelease)
 echo "== built kernel $RELEASE =="
@@ -160,10 +168,13 @@ cp .config                          "$STAGE/boot/config-$RELEASE"
 cp System.map                       "$STAGE/boot/System.map-$RELEASE"
 # vendor/ in the mainline repo is gitignored, so a fresh clone may not carry
 # the DTB. Fall back to the copy kept in this repository.
-if [ -f "$PKG/vendor/a3-v186-tgpio.dtb" ]; then
-  cp "$PKG/vendor/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
-else
+# Our own copy is authoritative: the mainline vendor/ directory is gitignored
+# there, so preferring it would make the shipped tree depend on a clone that may
+# or may not carry the file.
+if [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" ]; then
   cp "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
+else
+  cp "$PKG/vendor/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
 fi
 ls -l "$STAGE/boot/a3.dtb"
 

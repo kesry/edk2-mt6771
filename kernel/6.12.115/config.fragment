@@ -1,0 +1,32 @@
+# Extra kernel options for OPPO A3 (MT6771) on fnOS.
+#
+# Appended to arch/arm64/configs/a3_defconfig before the build. Everything here
+# is additive: nothing is disabled, so the boot path (eMMC, clocks, display)
+# stays on the configuration that is known to run on this board.
+#
+# Kept in the repository (kernel/<version>/config.fragment) rather than inline in
+# Tools/build-kernel.sh so the kernel inputs live together and cannot be
+# overwritten by an upstream change.
+
+# pstore/ramoops: the console is a USB gadget that dies with the kernel, so this
+# is the only way to keep an oops across a reboot.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+
+# Per-task I/O accounting for fnOS monitoring.
+# init/Kconfig chain: TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING; without the
+# middle symbol the last one is dropped silently.
+CONFIG_TASKSTATS=y
+CONFIG_TASK_XACCT=y
+CONFIG_TASK_IO_ACCOUNTING=y
+
+# LZ4: fnOS compresses with lz4 by default (zram, squashfs images). The board
+# defconfig only carries XZ and ZSTD, so zram came up with
+#   "zramswap: Error: setting compression algo to lz4"
+# and never initialised.
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_CRYPTO_LZ4HC=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_SQUASHFS_LZ4=y
