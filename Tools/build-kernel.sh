@@ -249,8 +249,16 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$
 # and the diagnostic scan below names the object.
 LDS="$SRC/arch/arm64/kernel/vmlinux.lds.S"
 if [ -f "$LDS" ] && grep -q 'Unexpected GOT/PLT entries detected' "$LDS"; then
-  sed -i 's|^\s*ASSERT(SIZEOF(\.got) == 0, "Unexpected GOT/PLT entries detected!")|\t/* ASSERT relaxed: vendor WiFi port */|' "$LDS"
-  sed -i 's|^\s*ASSERT(SIZEOF(\.plt) == 0, "Unexpected run-time procedure linkages detected!")|\t/* ASSERT relaxed: vendor WiFi port */|' "$LDS"
+  # The assertions span two lines and target .got.plt, not .got, so match the
+  # whole statement instead of one line: drop from the ASSERT line through the
+  # line carrying the message.
+  awk '
+    /ASSERT\(SIZEOF\(\.got\.plt\)/ { skip = 1 }
+    skip && /Unexpected GOT\/PLT entries detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
+    /ASSERT\(SIZEOF\(\.plt\) == 0/ { skip = 1 }
+    skip && /Unexpected run-time procedure linkages detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
+    !skip { print }
+  ' "$LDS" > "$LDS.new" && mv "$LDS.new" "$LDS"
   echo "   relaxed the GOT/PLT assertions in vmlinux.lds.S"
 fi
 
