@@ -10,6 +10,9 @@ on:
       - 'Silicon/**'
       - 'Common/**'
       - 'Tools/**'
+      - 'kernel/**'
+      - 'fnnas/**'
+      - 'docs/**'
       - 'Patches/**'
       - 'build.sh'
       - '.github/workflows/**'
@@ -236,7 +239,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-${{ hashFiles('patch/*.patch', 'Tools/build-kernel.sh') }}
+          key: kernel-bundle-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh') }}
 
       - name: Build A3 kernel and package /boot bundle
         if: steps.kcache.outputs.cache-hit != 'true'
