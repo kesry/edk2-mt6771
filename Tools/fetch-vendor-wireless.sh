@@ -495,6 +495,19 @@ if [ -f "$ADP3" ] && ! grep -q 'dump_thread_state is dropped' "$ADP3"; then
   echo "   dropped the sched-dependent dump and declared gpio_get_tristate_input"
 fi
 
+# Warning relaxation has to come from the vendor Makefiles themselves: passing
+# KBUILD_CFLAGS_MODULE on the command line replaces the kernel's own value and
+# drops -DKBUILD_MODFILE, which breaks module.h. ccflags-y is the supported hook
+# and is placed after KBUILD_CFLAGS, so it wins over -Werror=...
+for mkdir in connectivity connectivity/wmt_drv connectivity/wmt_chrdev_wifi \
+             connectivity/wlan_drv_gen4m connectivity/bt connectivity/common btif; do
+  MK="${DST}/${mkdir}/Makefile"
+  [ -f "$MK" ] || continue
+  grep -q 'ccflags-y += -Wno-error' "$MK" && continue
+  printf '\n# vendor code: keep warnings, do not fail the build\nccflags-y += -Wno-error -Wno-error=missing-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types\n' >> "$MK"
+done
+echo "   relaxed warnings through the vendor ccflags-y"
+
 # connectivity_build_in_adapter.c includes <kernel/sched/sched.h>, which is a
 # kernel-internal header: it is not meant for drivers and in 6.12 it references
 # task_cpu_possible(), a helper that no longer exists, so the file fails to
