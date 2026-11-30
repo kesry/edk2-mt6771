@@ -127,3 +127,72 @@ ffmpeg -hwaccel v4l2m2m -c:v h264_v4l2m2m -i test.h264 -f null -
 1. 拉厂商 vcodec 源码（`oppo-source/A91` kernel-4.4），产出 P0 寄存器表
 2. 用 UEFI Shell 做 P1 读数
 3. 按 P0/P1 结论决定 P2 走 A 还是 B
+
+---
+
+## 4. P0 初步结果（已查证）
+
+### 4.1 厂商 VDEC 驱动走 IPI，不是纯寄存器
+
+MTK 4.19/4.14 厂商树的 `drivers/media/platform/mtk-vcodec/` 里有
+`vdec_ipi_msg.h`（`struct vdec_ipi_fb`、`DEC_MAX_FB_NUM` 等），说明解码请求是
+**通过 IPI 发给 MCU/协处理器**执行的，AP 侧只做消息与缓冲区管理。
+
+意义：
+- 若 MT6771 的 VDEC 必须依赖 MCU 固件，则**不能**简单照搬主线 mt8173 的纯寄存器驱动
+- 若硬件本身自带完整解码流水（mt8173 那样），IPI 只是厂商的软件架构选择，
+  主线直接编程仍然可行
+
+**这个判断必须靠 P1 的实测读数来定，不能靠推测。**
+
+### 4.2 A91 公开源码里没有 VDEC 驱动
+
+已探测（均 404）：
+
+```
+kernel-4.4/drivers/misc/mediatek/vcodec
+kernel-4.4/drivers/misc/mediatek/vdec
+kernel-4.4/drivers/media/platform/mtk-vcodec
+```
+
+但**有** VPU 驱动：
+
+```
+kernel-4.4/drivers/misc/mediatek/vpu/{1.0,2.0,mt6771}
+   mt6771/vpu_reg.c, vpu_hw.c, vpu_dvfs.h, met_vpusys_events.h ...
+```
+
+所以 VDEC 的参考实现要从别的 MT6771/MT6779 公开树取（如
+`MotorolaMobilityLLC/kernel-mtk`、realme/UMIDIGI 的开源包）。
+
+### 4.3 VPU 是 DSP 核，不是视频解码器
+
+LK 树（`lk-vendor.dtb`）里的定义：
+
+```
+vpu_core0@0x19100000   compatible = "mediatek,vpu_core0"
+    bin-phy-addr = 0x9d5f0000
+    bin-size     = 0x2a10000 (44 MB)
+    clock-names  = clk_top_dsp_sel, clk_top_dsp1_sel, clk_top_dsp2_sel, clk_top_ip...
+vpu_core1@0x19200000   compatible = "mediatek,vpu_core1"
+```
+
+也就是说：
+
+| 模块 | 地址 | 性质 |
+|---|---|---|
+| VDEC | 0x16020000 | 固定功能视频解码硬件 |
+| VPU | 0x19100000 / 0x19200000 | DSP 核 + 44 MB 固件（`vpu_binary` 保留区） |
+
+两者完全独立，VPU 修好**不会**让视频解码变快；VDEC 修好也不会启用相机 AI。
+
+### 4.4 据此调整的阶段
+
+| 阶段 | 内容 | 判据 |
+|---|---|---|
+| P0 | 从其他 MT6771/MT6779 公开树取 `mtk-vcodec` 的 VDEC 寄存器头 + 初始化序列 | 产出寄存器表（含源码出处） |
+| P1 | UEFI Shell 直接读 `0x16020000`/`0x16000000`，同时读 `0x19100000` 的 VPU 核 | 判定"硬件是否可独立驱动" |
+| P2 | 按 P1 结论选路线 A（主线直编）或 B（移植厂商 IPI 驱动 + 固件） | `/dev/video0` 出现 |
+| P3 | 解码验证（ffmpeg v4l2m2m） | 帧正确、无 timeout |
+| P4 | VENC 编码（`venc@17020000`） | 编码出流 |
+| P5 | VPU DSP：固件加载 + 核启动（`vpu_core0/1`） | 核能跑起来（先不追求算法） |
