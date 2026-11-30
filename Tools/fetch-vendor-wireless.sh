@@ -179,6 +179,21 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# A second batch of mechanical 6.x changes, each one a single-line edit:
+#
+#   mm_segment_t                  removed in 5.10, delete the declarations
+#   .mgmt_frame_register = ...    member removed from cfg80211_ops in 6.13
+#   wakeup_source_register(name)  gained a struct device * first argument in 5.x
+#   netif_napi_add(..., weight)   netif_napi_add lost its weight argument in 6.1
+#                                 (netif_napi_add_weight is the new home)
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+  -e '/^[[:space:]]*mm_segment_t[[:space:]]/d' \
+  -e '/^[[:space:]]*\.mgmt_frame_register[[:space:]]*=/d' \
+  -e 's/\bwakeup_source_register(\([^N]\)/wakeup_source_register(NULL, \1/g' \
+  -e 's/kal_napi_poll, 64);/kal_napi_poll);/' \
+  -e 's/p2p_napi_poll, 64);/p2p_napi_poll);/' {} +
+echo "   dropped mm_segment_t/mgmt_frame_register, fixed wakeup_source_register and netif_napi_add"
+
 # iw_handler_def lost the private-handler fields in 6.11 (WEXT was trimmed).
 # gl_wext.c still initialises them; the whole handler table is unused on a
 # cfg80211-only build, so dropping the initialisers is enough.
