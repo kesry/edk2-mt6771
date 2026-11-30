@@ -58,11 +58,6 @@ case "$KCC" in
 esac
 
 SRC=$PWD/work/linux-$KVER
-# struct timeval left the kernel API; force-include a shim for vendor code.
-# Needs $SRC, which is only defined here.
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  WIFI_CFLAGS="$WIFI_CFLAGS -include $SRC/include/linux/a3_compat_timeval.h"
-fi
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on

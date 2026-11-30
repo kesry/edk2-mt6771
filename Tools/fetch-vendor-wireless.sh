@@ -122,38 +122,6 @@ if [ ! -f "$PLAT/mtk_ppm_api.h" ]; then
   echo "   stubbed mtk_ppm_api.h"
 fi
 
-# struct timeval left the kernel API, but the vendor code still uses it with
-# do_gettimeofday(). Force-include a shim (see WIFI_CFLAGS in build-kernel.sh)
-# rather than rewriting dozens of call sites and their semantics.
-cat > "$SRC/include/linux/a3_compat_timeval.h" <<'HDR'
-/* SPDX-License-Identifier: GPL-2.0 */
-/* Compatibility shim for vendor code that still uses struct timeval. */
-#ifndef _A3_COMPAT_TIMEVAL_H
-#define _A3_COMPAT_TIMEVAL_H
-/* Only time64.h: pulling timekeeping.h here would drag jiffies.h and the
- * generated timeconst.h into the earliest build steps (prepare0), where they do
- * not exist yet. */
-#include <linux/time64.h>
-
-struct timeval {
-	long tv_sec;
-	long tv_usec;
-};
-
-extern void ktime_get_real_ts64(struct timespec64 *ts);
-
-static inline void do_gettimeofday(struct timeval *tv)
-{
-	struct timespec64 ts;
-
-	ktime_get_real_ts64(&ts);
-	tv->tv_sec = ts.tv_sec;
-	tv->tv_usec = ts.tv_nsec / 1000;
-}
-#endif /* _A3_COMPAT_TIMEVAL_H */
-HDR
-echo "   wrote include/linux/a3_compat_timeval.h"
-
 # ---------------------------------------------------------------------------
 # Mechanical API updates (4.19 -> 6.12). Only rewrites whose replacement is
 # unambiguous; anything structural is left for a real patch.
@@ -166,7 +134,18 @@ echo "   wrote include/linux/a3_compat_timeval.h"
 find "$DST/connectivity" "$DST/btif" -name '*.c' -exec sed -i \
   -e 's/class_create(THIS_MODULE, /class_create(/g' \
   -e 's/\bnetif_rx_ni(/netif_rx(/g' \
-  -e 's/\bioremap_nocache(/ioremap(/g' {} +
+  -e 's/\bioremap_nocache(/ioremap(/g' \
+  -e 's/\bstruct timeval\b/struct timespec64/g' \
+  -e 's/\bstruct timespec\b/struct timespec64/g' \
+  -e 's/\bdo_gettimeofday(/ktime_get_real_ts64(/g' \
+  -e 's/\btv_usec\b/tv_nsec/g' {} +
+
+# Files that now call ktime_get_real_ts64() need its declaration.
+grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
+  grep -q 'linux/timekeeping.h' "$f" || \
+    sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
+done
+echo "   rewrote timeval/timespec users for 6.12"
 echo "   applied mechanical API rewrites (class_create, netif_rx_ni)"
 
 echo
