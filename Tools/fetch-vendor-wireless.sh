@@ -179,6 +179,27 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# Three more single-site changes:
+#
+#   cfg80211_ch_switch_notify(dev, chandef)   gained a link id in 6.x
+#   cfg80211_roam_info.bss                    moved into links[] in 6.9
+#   PM_QOS_GPU_MEMORY_BANDWIDTH               class removed; drop the request
+P2P_FUNC="${DST}/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c"
+if [ -f "$P2P_FUNC" ]; then
+  sed -i 's/prGlueInfo->prP2PInfo\[role_idx\]->chandef);/prGlueInfo->prP2PInfo[role_idx]->chandef, 0);/' "$P2P_FUNC"
+  echo "   cfg80211_ch_switch_notify: added link id"
+fi
+GL_KAL="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c"
+if [ -f "$GL_KAL" ]; then
+  sed -i 's/rRoamInfo\.bss = bss;/rRoamInfo.links[0].bss = bss;/' "$GL_KAL"
+  echo "   cfg80211_roam_info: bss -> links[0].bss"
+fi
+GL_INIT="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_init.c"
+if [ -f "$GL_INIT" ]; then
+  sed -i '/pm_qos_add_request(&wifibw_qos_request,/,/PM_QOS_DEFAULT_VALUE);/d' "$GL_INIT"
+  echo "   dropped the PM_QOS_GPU_MEMORY_BANDWIDTH request"
+fi
+
 # 6.9 moved supported_rates/ht_capa/vht_capa out of struct station_parameters
 # (they belong to link stations now). gl_cfg80211.c reads them in add_station, so
 # point those reads at inert stand-ins: the driver then advertises no rates and no
