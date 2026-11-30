@@ -302,13 +302,14 @@ jobs:
         if: steps.kcache.outputs.cache-hit != 'true'
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
-          CCACHE_MAXSIZE: 3G
+          CCACHE_MAXSIZE: 1G
           CCACHE_COMPRESS: 1
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           KCC: ccache aarch64-linux-gnu-gcc
           WIFI_VENDOR: 1
         run: |
           set -o pipefail
+          df -h "$GITHUB_WORKSPACE" || true
           OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh 2>&1 | tee /tmp/kernel-build.log
           ccache -s || true
 

@@ -288,6 +288,19 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile OK =="
 fi
 
+# space guard: objcopy truncates Image when the disk fills, which is how run
+# 318 failed. Report usage and drop the ccache (only a speed cache) when the
+# free space looks tight.
+df -h "$PWD" | tail -1
+AVAIL_KB=$(df -Pk "$PWD" | awk 'NR==2 {print $4}')
+echo "   free space: $((AVAIL_KB / 1024)) MB"
+if [ "$AVAIL_KB" -lt 4194304 ]; then
+  echo "   clearing ccache to free space"
+  ccache -C >/dev/null 2>&1 || true
+  rm -rf "$HOME/.ccache" 2>/dev/null || true
+  df -h "$PWD" | tail -1
+fi
+
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image modules
 
 
