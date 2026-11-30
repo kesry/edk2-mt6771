@@ -326,14 +326,17 @@ cp -v boot/System.map-$VER "$R/boot/"
 mkdir -p "$R/lib/modules"
 cp -a lib/modules/"$VER"  "$R/lib/modules/"
 
-# Modules that live outside the kernel tree but are built against it.
-EXTRA="$R/lib/modules/$VER/extra"
-mkdir -p "$EXTRA"
+# fnOS expects its private module at /opt/fnnas/trim_acl_shim.ko; that is where
+# a3-trimacl-shim.service insmods it from, so keep the two in step.
 if [ -f fnnas/trim_acl_shim.ko ]; then
-  cp -v fnnas/trim_acl_shim.ko "$EXTRA/"
+  mkdir -p "$R/opt/fnnas"
+  install -m 0644 fnnas/trim_acl_shim.ko "$R/opt/fnnas/trim_acl_shim.ko"
 fi
+
+# Debug helper (physical memory peek), a normal module: /lib/modules/<ver>/extra.
 if [ -f tools/a3_peek.ko ]; then
-  cp -v tools/a3_peek.ko "$EXTRA/"
+  mkdir -p "$R/lib/modules/$VER/extra"
+  cp -v tools/a3_peek.ko "$R/lib/modules/$VER/extra/"
 fi
 
 # Refresh the module index for the target rootfs.
