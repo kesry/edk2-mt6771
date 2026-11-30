@@ -126,6 +126,15 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
     sed -i 's|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/|' "$CONN_MAKEFILE"
     grep -q 'CONSYS_6771) += wlan_drv_gen4m' "$CONN_MAKEFILE" && echo "   gen4m gate extended to MT6771"
   fi
+
+  # The vendor Kconfig defines "menuconfig GPS", a symbol mainline already owns
+  # in drivers/gnss. A duplicate definition is a hard Kconfig syntax error, so
+  # rename the vendor one; nothing in the imported tree depends on it.
+  CONN_KCONFIG="$SRC/drivers/misc/mediatek/connectivity/Kconfig"
+  if grep -q '^menuconfig GPS$' "$CONN_KCONFIG"; then
+    sed -i 's/^menuconfig GPS$/menuconfig MTK_GPS/' "$CONN_KCONFIG"
+    echo "   renamed vendor menuconfig GPS -> MTK_GPS (collides with drivers/gnss)"
+  fi
 fi
 
 
