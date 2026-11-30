@@ -135,6 +135,15 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
     sed -i 's/^menuconfig GPS$/menuconfig MTK_GPS/' "$CONN_KCONFIG"
     echo "   renamed vendor menuconfig GPS -> MTK_GPS (collides with drivers/gnss)"
   fi
+
+  # '---help---' was removed from Kconfig long ago; the GPS block still uses it.
+  # Without this the parser stops at that line with
+  #   "unknown statement \"---help---\"".
+  if grep -rq -- '---help---' "$SRC/drivers/misc/mediatek/connectivity" 2>/dev/null; then
+    find "$SRC/drivers/misc/mediatek/connectivity" -name Kconfig -exec \
+      sed -i 's/^[[:space:]]*---help---[[:space:]]*$/help/' {} +
+    echo "   replaced the legacy help marker with 'help'"
+  fi
 fi
 
 
