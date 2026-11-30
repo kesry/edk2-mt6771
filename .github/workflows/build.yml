@@ -286,6 +286,7 @@ jobs:
           CCACHE_COMPRESS: 1
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           KCC: ccache aarch64-linux-gnu-gcc
+          WIFI_VENDOR: 1
         run: |
           OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh
           ccache -s || true
