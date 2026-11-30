@@ -1,0 +1,89 @@
+# WiFi 运行时点亮步骤（MT6771 / MT6631，gen4m 内建）
+
+> 前提：内核构建成功（产物含 `boot/Image`、`boot/a3.dtb`、`firmware/`）。
+> 当前厂商栈是**内建**（`CONFIG_MTK_COMBO=y`），不需要 insmod。
+
+## 1. 刷机
+
+```
+boot/Image          → /boot/Image
+boot/a3.dtb         → /boot/a3.dtb
+firmware/*          → /lib/firmware/
+boot/config-6.12.115 → /boot/
+```
+
+`install.sh` 会一并处理；手工刷时按上面路径拷。
+
+## 2. 确认固件就位
+
+```sh
+ls -l /lib/firmware/ | grep -E 'WIFI_RAM|WMT_SOC'
+```
+
+期望看到：
+
+```
+WIFI_RAM_CODE_6759
+WIFI_RAM_CODE_soc1_0
+WIFI_RAM_CODE_soc1_0.bin
+WMT_SOC.cfg
+```
+
+后两个是同一份数据的别名（gen4m 请求 `WIFI_RAM_CODE_soc1_0*`）。
+
+## 3. 确认驱动已编进内核
+
+```sh
+grep -E 'CONFIG_MTK_COMBO=|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_MTK_BTIF=' /boot/config-$(uname -r)
+```
+
+期望三个都是 `=y`。
+
+## 4. 看 CONNSYS 是否上电
+
+```sh
+dmesg | grep -iE 'consys|connsys|wmt|wlan' | head -40
+```
+
+关键节点（按厂商驱动顺序）：
+
+| 阶段 | 期望日志 |
+|---|---|
+| CONSYS 上电 | `wmt_plat_pwr_ctrl` / `CONN_PWR_CON` 相关 |
+| WMT 初始化 | `wmt_core` / `WMT version` |
+| 固件下载 | `wlan download` / `request_firmware` 成功 |
+| wlan 注册 | `register netdev` / `wlan0` |
+
+## 5. 检查接口
+
+```sh
+ip -br link | grep wlan
+iw dev 2>/dev/null || echo "iw 未安装"
+```
+
+## 6. 扫描
+
+```sh
+ip link set wlan0 up
+iw dev wlan0 scan | head -30
+```
+
+## 常见失败与对应动作
+
+| 现象 | 含义 | 下一步 |
+|---|---|---|
+| `request_firmware ... failed` | 固件名/内容不匹配 | 看日志里请求的具体文件名，从 vendor.img 补 |
+| `WMT version` 无输出 | CONSYS 未上电 | 查 `scpsys`/`conn` 电源域、`WMT_SOC.cfg` |
+| 有 wlan0 但扫描无结果 | 射频/天线配置 | 查 `WMT_SOC.cfg` 的 `wifi_ant_swap_mode` |
+| 完全没有 wmt 日志 | 驱动未 probe | `dmesg | grep -i apwmt`；确认 DTB 的 consys 节点 compatible |
+
+## 已知风险（未验证）
+
+1. **固件命名**：厂商分区叫 `WIFI_RAM_CODE_6759`，gen4m 请求
+   `WIFI_RAM_CODE_soc1_0*`。我们做了别名，但**内容格式可能不匹配**。
+2. **WMT 代际**：`wmt_drv/Makefile` 把 `CONSYS_6771` 归为 `MTK_WCN_WLAN_GEN3`，
+   而我们编的是 gen4m 驱动。两者对固件的期望可能不同。
+3. **板型 cfg**：vendor 分区有 `WMT_SOC_17175.cfg` / `17331.cfg` 等变体，
+   目前只装通用 `WMT_SOC.cfg`。
+
+以上三点任一不成立，WiFi 都点不亮 —— 届时以 dmesg 的第一条失败为准。
