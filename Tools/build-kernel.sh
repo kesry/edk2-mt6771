@@ -217,6 +217,20 @@ fi
 # ---------------------------------------------------------------------------
 cd "$SRC"
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" a3_defconfig
+# Vendor pre-compile: build just the imported subtrees first. They are the only
+# part of this kernel that is still being ported, so failing there after two
+# minutes beats failing after twenty. Objects produced here are reused by the
+# full build below, so this costs nothing when it succeeds.
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  echo "== vendor pre-compile (drivers/misc/mediatek) =="
+  make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" \
+       -j"$JOBS" drivers/misc/mediatek/ || {
+    echo "ERROR: vendor connectivity stack does not compile; stopping before the full build" >&2
+    exit 1
+  }
+  echo "== vendor pre-compile OK =="
+fi
+
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" -j"$JOBS" Image modules
 
 
