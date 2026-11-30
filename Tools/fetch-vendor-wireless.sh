@@ -130,16 +130,22 @@ cat > "$SRC/include/linux/a3_compat_timeval.h" <<'HDR'
 /* Compatibility shim for vendor code that still uses struct timeval. */
 #ifndef _A3_COMPAT_TIMEVAL_H
 #define _A3_COMPAT_TIMEVAL_H
-#include <linux/timekeeping.h>
-#ifndef __kernel_old_timeval_defined
+/* Only time64.h: pulling timekeeping.h here would drag jiffies.h and the
+ * generated timeconst.h into the earliest build steps (prepare0), where they do
+ * not exist yet. */
+#include <linux/time64.h>
+
 struct timeval {
 	long tv_sec;
 	long tv_usec;
 };
-#endif
+
+extern void ktime_get_real_ts64(struct timespec64 *ts);
+
 static inline void do_gettimeofday(struct timeval *tv)
 {
 	struct timespec64 ts;
+
 	ktime_get_real_ts64(&ts);
 	tv->tv_sec = ts.tv_sec;
 	tv->tv_usec = ts.tv_nsec / 1000;
