@@ -49,3 +49,11 @@ CONFIG_MTK_COMBO=y
 CONFIG_MTK_COMBO_CHIP_CONSYS_6771=y
 CONFIG_WLAN_DRV_BUILD_IN=y
 CONFIG_MTK_BTIF=y
+
+# The vendor connectivity stack brings its own CONNSYS power sequencing and binds
+# the "mediatek,mt6771-consys" node itself (apwmt_of_ids in mtk_wcn_consys_hw.c).
+# The mainline bring-up drivers from patch 0005 claim the same node and power the
+# domain themselves, so they must stay off while the vendor stack is built in.
+# CONFIG_A3_CONSYS_PWR is left out below as well for the same reason.
+# CONFIG_A3_CONSYS is not set
+# CONFIG_A3_CONSYS_PWR is not set
