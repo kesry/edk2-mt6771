@@ -186,6 +186,59 @@ find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed 
   -e '/\bold_fs[[:space:]]*=[[:space:]]*get_fs()/d' {} +
 echo "   dropped leftover get_fs() assignments"
 
+# Link-stage fixes: these compiled fine but the symbols no longer exist.
+#
+#   dma_zalloc_coherent        alias removed; dma_alloc_coherent already zeroes
+#   wakeup_source_init/trash   replaced by wakeup_source_register/unregister
+#   rtc_time_to_tm             renamed rtc_time64_to_tm
+#   get_monotonic_boottime     renamed ktime_get_boottime
+#   __flush_dcache_area        renamed dcache_clean_inval_poc on arm64
+#   local_clock                use sched_clock
+#   pm_qos_remove_request      use the cpu_latency_qos_* API
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+  -e 's/\bdma_zalloc_coherent(/dma_alloc_coherent(/g' \
+  -e 's/\bwakeup_source_init(/wakeup_source_register(NULL, /g' \
+  -e 's/\bwakeup_source_trash(/wakeup_source_unregister(/g' \
+  -e 's/\brtc_time_to_tm(/rtc_time64_to_tm(/g' \
+  -e 's/\bget_monotonic_boottime(/ktime_get_boottime(/g' \
+  -e 's/\b__flush_dcache_area(/dcache_clean_inval_poc(/g' \
+  -e 's/\blocal_clock()/sched_clock()/g' \
+  -e 's/\bpm_qos_remove_request(/cpu_latency_qos_remove_request(/g' {} +
+echo "   replaced seven removed/renamed kernel symbols"
+
+# Two MTK helpers with no mainline equivalent; provide no-op implementations in a
+# file that joins the connectivity module.
+STUBS="${DST}/connectivity/common/a3_compat_stubs.c"
+CONN_MK="${DST}/connectivity/Makefile"
+if [ ! -f "$STUBS" ]; then
+  cat > "$STUBS" <<'SRC'
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Stand-ins for MTK helpers that mainline does not provide. Both are diagnostics:
+ * one records the current command line for tracing, the other reads a GPIO as a
+ * tri-state input for board detection.
+ */
+#include <linux/gpio.h>
+#include <linux/sched.h>
+#include <linux/types.h>
+
+void tracing_record_cmdline(struct task_struct *t)
+{
+	(void)t;
+}
+
+int gpio_get_tristate_input(unsigned int pin)
+{
+	(void)pin;
+	return 0;
+}
+SRC
+  if [ -f "$CONN_MK" ] && ! grep -q 'a3_compat_stubs.o' "$CONN_MK"; then
+    printf '\n$(MODULE_NAME)-objs += common/a3_compat_stubs.o\n' >> "$CONN_MK"
+  fi
+  echo "   added a3_compat_stubs.c for tracing_record_cmdline/gpio_get_tristate_input"
+fi
+
 # connectivity_build_in_adapter.h declares a function taking 'struct iommu_ops *'
 # before that type is known, so the compiler scopes a fresh incomplete type to the
 # prototype; the .c then includes the real definition and the two disagree.
