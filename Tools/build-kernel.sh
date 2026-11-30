@@ -224,6 +224,20 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$
 # part of this kernel that is still being ported, so failing there after two
 # minutes beats failing after twenty. Objects produced here are reused by the
 # full build below, so this costs nothing when it succeeds.
+# When the final link refuses .plt/.got entries, the useful question is which
+# object produced them. Scan the vendor objects and print the offenders.
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  echo "== scanning vendor objects for PLT/GOT sections =="
+  find "$SRC/drivers/misc/mediatek/connectivity" "$SRC/drivers/misc/mediatek/btif" \
+       -name '*.o' 2>/dev/null | while read -r o; do
+    if ${CROSS_COMPILE:-aarch64-linux-gnu-}readelf -S "$o" 2>/dev/null \
+         | grep -qE '\.(plt|got)\b'; then
+      echo "   PLT/GOT: ${o#$SRC/}"
+    fi
+  done
+  echo "== scan done =="
+fi
+
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile (connectivity + btif) =="
   # -k: keep going after an error so one run reports every remaining breakage
