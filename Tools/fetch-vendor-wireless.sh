@@ -500,14 +500,13 @@ fi
 # through a PLT stub - that is what put entries into .plt, and a non-empty .plt at
 # address 0 makes objcopy truncate the Image. Nothing in this build overrides
 # them, so strip __weak and the calls become direct.
-for f in "${DST}/wlan_drv_gen4m/os/linux/gl_kal.c" "${DST}/wlan_drv_gen4m/os/linux/gl_rst.c"; do
-  [ -f "$f" ] || continue
-  grep -q 'strip __weak' "$f" && continue
-  # only definitions: "<type> __weak <name>(" on one line
-  # the attribute appears as " __weak " between the return type and the name
+# 33 __weak definitions are spread over the whole tree (gl_kal.c, gl_rst.c and
+# several wmt_drv files), and every one of them can emit a PLT stub, so strip the
+# attribute everywhere instead of in two files.
+find "$DST" -name '*.c' -print | while read -r f; do
+  grep -q '__weak' "$f" || continue
   sed -i 's/ __weak / /g' "$f"
-  sed -i '1i /* strip __weak: interposable definitions emit PLT stubs */' "$f"
-  echo "   stripped __weak in $(basename "$f")"
+  echo "   stripped __weak in ${f#$DST/}"
 done
 
 # kalIoctl() takes eight arguments; the nine-argument form (the extra trailing
