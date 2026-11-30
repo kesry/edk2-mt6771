@@ -34,3 +34,9 @@ CONFIG_SQUASHFS_LZ4=y
 # compressor is not even offered, and the defconfig default stays lzo-rle.
 CONFIG_ZRAM_BACKEND_LZ4=y
 CONFIG_ZRAM_DEF_COMP_LZ4=y
+
+# Generic MTK power-domain driver: MT6771 has no upstream description yet, so
+# kernel/6.12.115/patches/0008 adds one (DIS + VDEC). Without it the VDEC
+# registers read back as zero because the MTCMOS domain stays off.
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+CONFIG_MTK_SCPSYS=y
