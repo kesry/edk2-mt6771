@@ -72,5 +72,19 @@ for h in mtk_6306_gpio.h mtk_hibernate_dpm.h; do
   fi
 done
 
+# ---------------------------------------------------------------------------
+# Mechanical API updates (4.19 -> 6.12). Only rewrites whose replacement is
+# unambiguous; anything structural is left for a real patch.
+#
+#   class_create(THIS_MODULE, "x")  -> class_create("x")
+#       the owner argument was dropped in 6.4
+#   netif_rx_ni()                   -> netif_rx()
+#       removed in 5.18
+# ---------------------------------------------------------------------------
+find "$DST/connectivity" "$DST/btif" -name '*.c' -exec sed -i \
+  -e 's/class_create(THIS_MODULE, /class_create(/g' \
+  -e 's/\bnetif_rx_ni(/netif_rx(/g' {} +
+echo "   applied mechanical API rewrites (class_create, netif_rx_ni)"
+
 echo
 echo "done. The build wires Kconfig/Makefile itself (see WIFI_VENDOR in build-kernel.sh)."
