@@ -120,3 +120,28 @@ grep -rn 'pm_domain|genpd|power-domain'  → 无匹配
 `0008-pmdomain-mediatek-add-mt6771-dis-vdec.patch` 只管 DIS/VDEC，与 WiFi 不冲突。
 
 DTB 里 `scpsys` 节点存在但没有 `#power-domain-cells`，说明它也不是给主线框架用的。
+
+## WiFi 预留内存缺失的影响（已查证）
+
+DTB 里没有 `mediatek,wifi-reserve-memory`，所以
+`connectivity_build_in_adapter.c` 的 `RESERVEDMEM_OF_DECLARE` 不触发，
+`gWifiRsvMemPhyBase` / `gWifiRsvMemSize` 保持 0。
+
+`axi.c:axiAllocHifMem()` 里没有零值保护：
+
+```c
+request_mem_region(gWifiRsvMemPhyBase, gWifiRsvMemSize, axi_name(pdev));
+kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0, gWifiRsvMemSize);
+grMem.pucRsvMemBase = gWifiRsvMemPhyBase;
+grMem.u4RsvMemSize  = gWifiRsvMemSize;
+DBGLOG(INIT, INFO, "gWifiRsvMemPhyBase[%pa], gWifiRsvMemSize[0x%llx]\n", ...);
+```
+
+**运行时会看到**：
+
+```
+gWifiRsvMemPhyBase[0000000000000000], gWifiRsvMemSize[0x0]
+```
+
+这块区域用于 WiFi paging / MCU buffer，**不是固件下载的必要条件**。若后续出现
+buffer 分配失败，再考虑在 DTB 里补节点（需要正确的地址和大小，不能猜）。
