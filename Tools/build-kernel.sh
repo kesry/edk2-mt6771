@@ -28,6 +28,14 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # reuse object files instead of recompiling the whole kernel.
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 KCC=${KCC:-${CROSS_COMPILE}gcc}
+# Vendor code is not ours to clean up and 6.12 promotes several warnings to
+# errors. KCFLAGS is appended last on the compile line, so it overrides the
+# per-warning -Werror=... that the kernel sets. Only applied when the vendor
+# stack is being built, so our own code keeps the strict settings.
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  KCFLAGS="${KCFLAGS:-} -Wno-error=missing-prototypes -Wno-error=missing-declarations"
+  export KCFLAGS
+fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
 case "$KCC" in
