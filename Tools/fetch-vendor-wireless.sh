@@ -197,11 +197,11 @@ echo "   dropped leftover get_fs() assignments"
 #   pm_qos_remove_request      use the cpu_latency_qos_* API
 find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
   -e 's/\bdma_zalloc_coherent(/dma_alloc_coherent(/g' \
-  -e 's/\bwakeup_source_init(/wakeup_source_register(NULL, /g' \
-  -e 's/\bwakeup_source_trash(/wakeup_source_unregister(/g' \
+  -e '/\bwakeup_source_init(/d' \
+  -e '/\bwakeup_source_trash(/d' \
   -e 's/\brtc_time_to_tm(/rtc_time64_to_tm(/g' \
-  -e 's/\bget_monotonic_boottime(/ktime_get_boottime(/g' \
-  -e 's/\b__flush_dcache_area(/dcache_clean_inval_poc(/g' \
+  -e 's/\bget_monotonic_boottime(&\([A-Za-z_][A-Za-z0-9_.>\[\]]*\));/\1 = ktime_get_boottime();/g' \
+  -e 's/\b__flush_dcache_area(\([^,]*\), \([^)]*\))/dcache_clean_inval_poc((unsigned long)(\1), (unsigned long)(\2))/g' \
   -e 's/\blocal_clock()/sched_clock()/g' \
   -e 's/\bpm_qos_remove_request(/cpu_latency_qos_remove_request(/g' {} +
 echo "   replaced seven removed/renamed kernel symbols"
