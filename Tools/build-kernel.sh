@@ -33,7 +33,12 @@ KCC=${KCC:-${CROSS_COMPILE}gcc}
 # per-warning -Werror=... that the kernel sets. Only applied when the vendor
 # stack is being built, so our own code keeps the strict settings.
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  KCFLAGS="${KCFLAGS:-} -Wno-error=missing-prototypes -Wno-error=missing-declarations"
+  # The vendor tree trips a long tail of warnings that 6.12 promotes to errors
+  # (missing prototypes, enum/int mismatches, undeclared struct pointers in
+  # prototypes...). Cleaning them up is not this port's job, and enumerating them
+  # one CI run at a time is wasteful, so relax all of them for this build only.
+  # Real errors still fail: -Wno-error only downgrades warnings.
+  KCFLAGS="${KCFLAGS:-} -Wno-error"
   export KCFLAGS
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
