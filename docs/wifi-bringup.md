@@ -106,3 +106,17 @@ RESERVEDMEM_OF_DECLARE(reserve_memory_wifi, "mediatek,wifi-reserve-memory", ...)
 厂商 DTB 用的是旧命名 `consys-reserve-memory`，所以这个 hook 不会触发。
 影响：驱动拿不到 WiFi 专用预留内存，可能回退到动态分配，也可能在 buffer 分配阶段失败。
 **这是运行时需要观察的点**，不是编译问题。
+
+## 电源域：不需要主线框架
+
+厂商 connectivity 驱动**不使用** PM domain 框架：
+
+```
+grep -rn 'pm_domain|genpd|power-domain'  → 无匹配
+上电走 mtk_wcn_consys_hw_pwr_on() 的直接寄存器操作
+```
+
+所以 CONN 电源域**不需要**加进主线的 `mt6771` pmdomain 驱动（对比 VDEC 就必须加）。
+`0008-pmdomain-mediatek-add-mt6771-dis-vdec.patch` 只管 DIS/VDEC，与 WiFi 不冲突。
+
+DTB 里 `scpsys` 节点存在但没有 `#power-domain-cells`，说明它也不是给主线框架用的。
