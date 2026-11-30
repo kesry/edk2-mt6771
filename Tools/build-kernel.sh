@@ -309,6 +309,13 @@ if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $WIFI_MAKE_VARS -j
   echo "== Image-link diagnostics =="
   ls -lh vmlinux 2>/dev/null || true
   ${CROSS_COMPILE}readelf -S vmlinux 2>/dev/null | grep -E "\.got|\.plt|\.rela" || echo "   no got/plt/rela sections"
+  # full section table: which section is large tells us where the image layout
+  # goes wrong (full section table)
+  ${CROSS_COMPILE}readelf -S vmlinux 2>/dev/null | grep -E "\[ *[0-9]+\]" | head -60 || true
+  # how many relocations land in which section: a huge .rela.dyn means the
+  # objects themselves are position independent
+  ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | grep -c R_AARCH64_RELATIVE || true
+  ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | grep R_AARCH64_ABS64 | head -10 || true
   ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | head -40 || true
   exit 1
 fi
