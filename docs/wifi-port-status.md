@@ -179,3 +179,55 @@ Platform/OPPO/A3Pkg/Firmware/WMT_SOC.cfg              166 B
 
 注意：vendor 分区里还有 `WMT_SOC_17061/17174/17175/...cfg` 等**带板型编号**的变体，
 目前只装通用版。如果运行时驱动按硬件 ID 去找带编号的文件，日志会指出具体名字。
+
+---
+
+## 12. Image 链接问题（第 130–244 轮，未解决）
+
+### 症状
+
+```
+aarch64-linux-gnu-objcopy: arch/arm64/boot/Image[.head.text]: file truncated
+make[2]: *** [arch/arm64/boot/Makefile:23: arch/arm64/boot/Image] Error 1
+```
+
+### 诊断数据（run 324 的完整段表）
+
+```
+vmlinux = 54 MB
+[ 1] .head.text   PROGBITS  ffff800080000000  00020000
+[25] .rela.dyn    RELA      ffff800081ffadc8  0201adc8   (339,944 条)
+[33] .plt         PROGBITS  0000000000000000  00010000   ← alloc 段但地址 0
+```
+
+### 已排除
+
+| 假设 | 证据 |
+|---|---|
+| 磁盘满 | `free space: 87848 MB` |
+| 我们覆盖 `KBUILD_CFLAGS_KERNEL` 导致 PIE | 移除后仍失败 |
+| `.rela.dyn` 异常 | 6.12 的 PI 区域本来就有 |
+| 调试信息过大 | 关掉后 156→54 MB，但 Image 仍失败 |
+| `/DISCARD/` 丢 `.plt` | 链接器 Error 139（3 次）|
+| 丢 `.rela*` | 链接器 Error 139（PI 区域需要）|
+| 全树去 `__weak` | 8 个函数有强定义 → 重复定义 |
+
+### 当前方案（`53721f0`，待验证）
+
+```make
+# arch/arm64/boot/Makefile
+OBJCOPYFLAGS_Image += -R .plt -R .iplt -R .igot -R .igot.plt
+```
+
+理由：objcopy 用"最低段地址"作镜像基址，空的 allocatable `.plt` 在地址 0
+→ 基址 0 → 其它段偏移变巨大负数 → 截断。让 objcopy 跳过该段即可。
+
+`run 334` 已证明这一步有效（日志中不再有 `truncated` 和 `.plt`），
+那次失败是另一处 bug（`__weak` 剥离残留导致重复定义），已修复。
+
+### 若仍失败，下一步方向
+
+1. 检查 `.got.plt`（在镜像内，正常）是否也参与基址计算
+2. 用 `readelf -l vmlinux` 看 program headers 的 LMA
+3. 考虑 `OBJCOPYFLAGS_Image += --change-addresses=-0xffff800080000000`
+4. 或改用 `arch/arm64/boot/Image.gz` 目标绕过
