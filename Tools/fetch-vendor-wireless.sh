@@ -495,6 +495,54 @@ if [ -f "$ADP3" ] && ! grep -q 'dump_thread_state is dropped' "$ADP3"; then
   echo "   dropped the sched-dependent dump and declared gpio_get_tristate_input"
 fi
 
+# kalIoctl() takes eight arguments; the nine-argument form (the extra trailing
+# ucBssIndex) is kalIoctlByBssIdx(). One call in gl_wext_priv.c uses the longer
+# form, so rewrite by counting arguments instead of matching text.
+if command -v node >/dev/null 2>&1; then
+  node - "$DST" <<'NODE'
+const fs = require('fs'), path = require('path');
+const root = process.argv[2];
+function walk(d, out) {
+	for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+		const p = path.join(d, e.name);
+		if (e.isDirectory()) walk(p, out);
+		else if (e.name.endsWith('.c')) out.push(p);
+	}
+	return out;
+}
+let changed = 0;
+for (const file of walk(root, [])) {
+	const src = fs.readFileSync(file, 'utf8');
+	let out = '', i = 0, dirty = false;
+	while (true) {
+		const at = src.indexOf('kalIoctl(', i);
+		if (at < 0) { out += src.slice(i); break; }
+		// skip the definition and the ByBssIdx variant
+		const before = src.slice(Math.max(0, at - 1), at);
+		if (/[A-Za-z0-9_]/.test(before)) { out += src.slice(i, at + 9); i = at + 9; continue; }
+		let j = at + 'kalIoctl('.length, depth = 1, commas = 0;
+		while (j < src.length && depth > 0) {
+			const c = src[j];
+			if (c === '(') depth++;
+			else if (c === ')') depth--;
+			else if (c === ',' && depth === 1) commas++;
+			j++;
+		}
+		const call = src.slice(at, j);
+		if (commas === 8) {            // nine arguments
+			out += src.slice(i, at) + 'kalIoctlByBssIdx(' + src.slice(at + 'kalIoctl('.length, j);
+			dirty = true;
+		} else {
+			out += src.slice(i, j);
+		}
+		i = j;
+	}
+	if (dirty) { fs.writeFileSync(file, out); changed++; }
+}
+console.log('   rewrote nine-argument kalIoctl calls in ' + changed + ' file(s)');
+NODE
+fi
+
 # Warning relaxation has to come from the vendor Makefiles themselves: passing
 # KBUILD_CFLAGS_MODULE on the command line replaces the kernel's own value and
 # drops -DKBUILD_MODFILE, which breaks module.h. ccflags-y is the supported hook
