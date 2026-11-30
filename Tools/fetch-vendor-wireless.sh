@@ -495,6 +495,20 @@ if [ -f "$ADP3" ] && ! grep -q 'dump_thread_state is dropped' "$ADP3"; then
   echo "   dropped the sched-dependent dump and declared gpio_get_tristate_input"
 fi
 
+# The gen4m tree defines several helpers as __weak so a platform can override
+# them. Under ELF semantics a weak definition is interposable, so calls to it go
+# through a PLT stub - that is what put entries into .plt, and a non-empty .plt at
+# address 0 makes objcopy truncate the Image. Nothing in this build overrides
+# them, so strip __weak and the calls become direct.
+for f in "${DST}/wlan_drv_gen4m/os/linux/gl_kal.c" "${DST}/wlan_drv_gen4m/os/linux/gl_rst.c"; do
+  [ -f "$f" ] || continue
+  grep -q 'strip __weak' "$f" && continue
+  # only definitions: "<type> __weak <name>(" on one line
+  sed -i -E 's/^([A-Za-z_][A-Za-z0-9_ ]*[ *])\*__weak[[:space:]]+/\1/' "$f"
+  sed -i '1i /* strip __weak: interposable definitions emit PLT stubs */' "$f"
+  echo "   stripped __weak in $(basename "$f")"
+done
+
 # kalIoctl() takes eight arguments; the nine-argument form (the extra trailing
 # ucBssIndex) is kalIoctlByBssIdx(). One call in gl_wext_priv.c uses the longer
 # form, so rewrite by counting arguments instead of matching text.
