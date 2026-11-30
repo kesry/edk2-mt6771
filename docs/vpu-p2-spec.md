@@ -188,3 +188,62 @@ P2.5  实测：dmesg probe、v4l2-ctl 格式列表、ffmpeg 解码
 - 读到 `0xffffffff` / 全 0 → 必须先把 PD 驱动做出来
 
 这一步是**低成本、高信息量**的验证，优先做。
+
+---
+
+## 7. 修正：MT6771 的 VDEC 是纯寄存器硬件（找到厂商驱动本体）
+
+之前依据 Motorola 树（MT6xxx 新平台）判断"VDEC 走 IPI/VPU"，**对 MT6771 不成立**。
+
+厂商源码实际路径（之前搜错了目录名，是 `videocodec` 不是 `vcodec`）：
+
+```
+kernel-4.4/drivers/misc/mediatek/videocodec/
+├── videocodec_kernel.c
+├── include/
+└── mt6771/
+    ├── videocodec_kernel_driver.c     ← 3538 行，MT6771 VDEC/VENC 驱动
+    ├── videocodec_kernel_driver.h
+    └── common/
+```
+
+`videocodec_kernel_driver.c` 的上电序列（574–591 行）：
+
+```c
+clk_prepare_enable(clk_MT_SCP_SYS_DIS);   /* MTCMOS DIS */
+clk_prepare_enable(clk_MT_SCP_SYS_VDE);   /* MTCMOS VDE */
+clk_prepare_enable(clk_MT_CG_VDEC);       /* VDEC 门控 */
+```
+
+全文没有 `ipi` / `vpu` / `request_firmware` 命中 → **MT6771 的 VDEC 不需要固件，
+也不需要协处理器**，与 MT8183 同类。
+
+### 这带来两个后果
+
+1. **主线 mt8183 驱动是对的方向**（寄存器窗口、时钟 ID、IOMMU 端口都核对过）
+2. **电源域必须解决**：厂商把 `SCP_SYS_DIS` / `SCP_SYS_VDE` 当作"时钟"来开，
+   而主线没有 MT6771 的 pm-domain 描述 —— 这是唯一剩下的硬缺口
+
+### 低成本验证（优先做）
+
+不写任何驱动，直接读 VDEC 寄存器：
+
+```sh
+insmod /lib/modules/6.12.115/extra/a3_peek.ko addr=0x16020000 count=8 mmio=1
+insmod /lib/modules/6.12.115/extra/a3_peek.ko addr=0x16000000 count=4 mmio=1
+dmesg | tail -20
+```
+
+| 读数 | 含义 |
+|---|---|
+| 合理值（非 0xffffffff、非全 0）| 该域默认已上电 → 可以先跑通驱动再补 PD |
+| 0xffffffff 或全 0 | 必须先把 MT6771 的 pm-domain 做出来 |
+
+`a3_peek.ko` 在 `#242` 的 `kernel-boot-242` 产物里（`tools/a3_peek.ko`）。
+
+> 注意：这是 MMIO 读，域未上电时**有小概率挂总线**，需要重启。可接受再做。
+
+### 另外找到的电源域数据源
+
+`drivers/clk/mediatek/clk-mt6771-pg.c`（厂商）里就是 MT6771 的电源门控表，
+写 `mt6771-pm-domains.h` 时以它为准（而不是靠猜寄存器）。
