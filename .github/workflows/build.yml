@@ -182,10 +182,22 @@ jobs:
       - name: Discover current Debian arm64 DVD-1
         id: iso
         run: |
-          NAME=$(curl -fsSL https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd/ \
-                 | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1)
-          [ -n "$NAME" ] || { echo "cannot discover the current ISO name"; exit 1; }
-          echo "discovered $NAME"
+          set -eu
+          BASE=https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd/
+          NAME=""
+          for i in 1 2 3 4 5; do
+            NAME=$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 "$BASE" \
+                   | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1 || true)
+            [ -n "$NAME" ] && break
+            echo "attempt $i: cdimage did not answer cleanly, retrying"
+            sleep 10
+          done
+          if [ -z "$NAME" ]; then
+            # cdimage sometimes returns 5xx; a static key still gives a stable
+            # cache and the build script does its own discovery anyway.
+            echo "discovery failed after retries, using a static cache key"
+            NAME=current
+          fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Cache Debian DVD ISO

@@ -98,6 +98,37 @@ done
 #    CONFIG_ZFS is also disabled: OpenZFS is out of tree, so a defconfig that
 #    references it cannot be built from the upstream tarball alone.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Optional: vendor connectivity stack (WMT + gen4m WLAN + BTIF).
+#
+# The vendor code is fetched by Tools/fetch-vendor-wireless.sh because it is
+# ~13 MB and carries MediaTek's copyright. Wiring is done here rather than in a
+# patch: the vendor tree needs three edits (Kconfig/Makefile hooks plus a gate
+# that only names CONSYS_6765 even though the Kconfig also offers CONSYS_6771),
+# and appending is far less brittle than carrying patch context for files that
+# only exist after the import.
+# ---------------------------------------------------------------------------
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  echo "== importing the vendor connectivity stack =="
+  sh "$SELF_ROOT/Tools/fetch-vendor-wireless.sh" "$SRC"
+
+  MISC_KCONFIG="$SRC/drivers/misc/Kconfig"
+  MISC_MAKEFILE="$SRC/drivers/misc/Makefile"
+  grep -q 'mediatek/connectivity/Kconfig' "$MISC_KCONFIG" || \
+    printf '\nsource "drivers/misc/mediatek/connectivity/Kconfig"\nsource "drivers/misc/mediatek/btif/Kconfig"\n' >> "$MISC_KCONFIG"
+  grep -q 'mediatek/connectivity/' "$MISC_MAKEFILE" || \
+    printf '\nobj-$(CONFIG_MTK_COMBO)\t+= mediatek/connectivity/\nobj-$(CONFIG_MTK_BTIF)\t+= mediatek/btif/\n' >> "$MISC_MAKEFILE"
+
+  # The vendor Makefile builds gen4m only when CONSYS_6765 is selected, while
+  # its own Kconfig also offers CONSYS_6771 - the option this board needs.
+  CONN_MAKEFILE="$SRC/drivers/misc/mediatek/connectivity/Makefile"
+  if [ -f "$CONN_MAKEFILE" ]; then
+    sed -i 's|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/|' "$CONN_MAKEFILE"
+    grep -q 'CONSYS_6771) += wlan_drv_gen4m' "$CONN_MAKEFILE" && echo "   gen4m gate extended to MT6771"
+  fi
+fi
+
+
 DEFCFG="$SRC/arch/arm64/configs/a3_defconfig"
 if [ -f "$DEFCFG" ]; then
   sed -i 's|^CONFIG_CMDLINE_FORCE=y|# CONFIG_CMDLINE_FORCE is not set|' "$DEFCFG"
@@ -168,36 +199,6 @@ if [ -d "$KMOD_DIR" ]; then
 else
   echo "   note: no fnnas/kmod sources, skipping the fnOS shim"
 fi
-# ---------------------------------------------------------------------------
-# Optional: vendor connectivity stack (WMT + gen4m WLAN + BTIF).
-#
-# The vendor code is fetched by Tools/fetch-vendor-wireless.sh because it is
-# ~13 MB and carries MediaTek's copyright. Wiring is done here rather than in a
-# patch: the vendor tree needs three edits (Kconfig/Makefile hooks plus a gate
-# that only names CONSYS_6765 even though the Kconfig also offers CONSYS_6771),
-# and appending is far less brittle than carrying patch context for files that
-# only exist after the import.
-# ---------------------------------------------------------------------------
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  echo "== importing the vendor connectivity stack =="
-  sh "$SELF_ROOT/Tools/fetch-vendor-wireless.sh" "$SRC"
-
-  MISC_KCONFIG="$SRC/drivers/misc/Kconfig"
-  MISC_MAKEFILE="$SRC/drivers/misc/Makefile"
-  grep -q 'mediatek/connectivity/Kconfig' "$MISC_KCONFIG" || \
-    printf '\nsource "drivers/misc/mediatek/connectivity/Kconfig"\nsource "drivers/misc/mediatek/btif/Kconfig"\n' >> "$MISC_KCONFIG"
-  grep -q 'mediatek/connectivity/' "$MISC_MAKEFILE" || \
-    printf '\nobj-$(CONFIG_MTK_COMBO)\t+= mediatek/connectivity/\nobj-$(CONFIG_MTK_BTIF)\t+= mediatek/btif/\n' >> "$MISC_MAKEFILE"
-
-  # The vendor Makefile builds gen4m only when CONSYS_6765 is selected, while
-  # its own Kconfig also offers CONSYS_6771 - the option this board needs.
-  CONN_MAKEFILE="$SRC/drivers/misc/mediatek/connectivity/Makefile"
-  if [ -f "$CONN_MAKEFILE" ]; then
-    sed -i 's|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/|' "$CONN_MAKEFILE"
-    grep -q 'CONSYS_6771) += wlan_drv_gen4m' "$CONN_MAKEFILE" && echo "   gen4m gate extended to MT6771"
-  fi
-fi
-
 # ---------------------------------------------------------------------------
 # Debug helper: read physical addresses from Linux (see docs/vpu-p0-report.md).
 # /dev/mem cannot reach the reserved VPU firmware region, so ship a tiny
