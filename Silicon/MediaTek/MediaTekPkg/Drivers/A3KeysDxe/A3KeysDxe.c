@@ -91,6 +91,40 @@ VOID
   );
 
 STATIC A3_POWER_DEBOUNCE  mPowerDebounce;
+
+/**
+  Resolve the PMIC key protocol.
+
+  MT6358PmicDxe is a DXE driver like this one, so its protocol may not exist yet
+  when we initialise. Look it up lazily instead of giving up at start-up.
+**/
+STATIC
+VOID
+A3KeysResolvePmic (
+  VOID
+  )
+{
+  EFI_STATUS   Status;
+  MT6358_PMIC  *Pmic6358 = NULL;
+  MT6357_PMIC  *Pmic6357 = NULL;
+
+  if (mPowerDebounce != NULL) {
+    return;
+  }
+
+  Status = gBS->LocateProtocol (&gMediaTekMT6358PmicProtocolGuid, NULL, (VOID **)&Pmic6358);
+  if (!EFI_ERROR (Status) && (Pmic6358 != NULL) && (Pmic6358->PowerButtonDebounce != NULL)) {
+    mPowerDebounce = Pmic6358->PowerButtonDebounce;
+    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6358\n"));
+    return;
+  }
+
+  Status = gBS->LocateProtocol (&gMediaTekMT6357PmicProtocolGuid, NULL, (VOID **)&Pmic6357);
+  if (!EFI_ERROR (Status) && (Pmic6357 != NULL) && (Pmic6357->PowerButtonDebounce != NULL)) {
+    mPowerDebounce = Pmic6357->PowerButtonDebounce;
+    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6357\n"));
+  }
+}
 STATIC UINT8                            mQueue[A3_QUEUE_LEN];
 STATIC UINTN                            mQueueHead;
 STATIC UINTN                            mQueueTail;
@@ -163,6 +197,9 @@ SampleKeys (
     return A3_KEY_VOLDN;
   }
 
+  if (mPowerDebounce == NULL) {
+    A3KeysResolvePmic ();
+  }
   if (mPowerDebounce != NULL) {
     mPowerDebounce (&Power);
     if (Power) {
@@ -358,27 +395,7 @@ A3KeysInitialize (
   A3KeysInitPins ();
 
   mPowerDebounce = NULL;
-  {
-    MT6358_PMIC  *Pmic6358 = NULL;
-
-    Status = gBS->LocateProtocol (&gMediaTekMT6358PmicProtocolGuid, NULL, (VOID **)&Pmic6358);
-    if (!EFI_ERROR (Status) && (Pmic6358 != NULL)) {
-      mPowerDebounce = Pmic6358->PowerButtonDebounce;
-      DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6358\n"));
-    }
-  }
-  if (mPowerDebounce == NULL) {
-    MT6357_PMIC  *Pmic6357 = NULL;
-
-    Status = gBS->LocateProtocol (&gMediaTekMT6357PmicProtocolGuid, NULL, (VOID **)&Pmic6357);
-    if (!EFI_ERROR (Status) && (Pmic6357 != NULL)) {
-      mPowerDebounce = Pmic6357->PowerButtonDebounce;
-      DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6357\n"));
-    }
-  }
-  if (mPowerDebounce == NULL) {
-    DEBUG ((DEBUG_WARN, "A3Keys: no PMIC key protocol, power key unavailable\n"));
-  }
+  A3KeysResolvePmic ();
 
   mTextIn.Reset         = A3KeysReset;
   mTextIn.ReadKeyStroke = A3KeysReadKeyStroke;
