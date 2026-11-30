@@ -87,3 +87,22 @@ iw dev wlan0 scan | head -30
    目前只装通用 `WMT_SOC.cfg`。
 
 以上三点任一不成立，WiFi 都点不亮 —— 届时以 dmesg 的第一条失败为准。
+
+## DTB 前提检查结果（静态分析，已确认）
+
+| 需求 | DTB 实际 | 结论 |
+|---|---|---|
+| consys 节点 | `compatible = "mediatek,mt6771-consys"` @ `0x18070000` | ✅ 匹配厂商 `apwmt_of_ids` |
+| wifi 节点 | `wifi@180f0000 { compatible = "mediatek,wifi"; }` | ✅ 匹配 `axi.c` 的 `of_find_compatible_node` |
+| MCU 预留内存 | `consys-reserve-memory` | ✅ 存在 |
+| WiFi 预留内存 | `mediatek,wifi-reserve-memory` | ❌ **不存在** |
+
+最后一项：`connectivity_build_in_adapter.c` 里有
+
+```c
+RESERVEDMEM_OF_DECLARE(reserve_memory_wifi, "mediatek,wifi-reserve-memory", ...)
+```
+
+厂商 DTB 用的是旧命名 `consys-reserve-memory`，所以这个 hook 不会触发。
+影响：驱动拿不到 WiFi 专用预留内存，可能回退到动态分配，也可能在 buffer 分配阶段失败。
+**这是运行时需要观察的点**，不是编译问题。
