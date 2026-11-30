@@ -186,12 +186,44 @@ find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed 
   -e '/\bold_fs[[:space:]]*=[[:space:]]*get_fs()/d' {} +
 echo "   dropped leftover get_fs() assignments"
 
+# struct tm is a userspace type; the vendor debug code declares one to format a
+# timestamp. Give it a definition of its own rather than pulling in time.h.
+cat > "$SRC/include/linux/a3_compat_tm.h" <<'HDR'
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Minimal struct tm for vendor debug code that formats timestamps. */
+#ifndef _A3_COMPAT_TM_H
+#define _A3_COMPAT_TM_H
+
+struct tm {
+	int tm_sec;
+	int tm_min;
+	int tm_hour;
+	int tm_mday;
+	int tm_mon;
+	int tm_year;
+	int tm_wday;
+	int tm_yday;
+	int tm_isdst;
+};
+
+#endif
+HDR
+grep -rl 'struct tm ' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
+  grep -q 'a3_compat_tm.h' "$f" && continue
+  sed -i '1i #include <linux/a3_compat_tm.h>' "$f"
+done
+echo "   provided struct tm for the vendor debug code"
+
 # upmu_common.h pulls in a mach/ header that only exists in the vendor tree.
 MACH_DIR="$SRC/include/mach"
 mkdir -p "$MACH_DIR"
 if [ ! -f "$MACH_DIR/upmu_sw.h" ]; then
   printf '/* stub: vendor PMIC switch header, not present on mainline */\n' > "$MACH_DIR/upmu_sw.h"
   echo "   stubbed include/mach/upmu_sw.h"
+fi
+if [ ! -f "$MACH_DIR/upmu_hw.h" ]; then
+  printf '/* stub: vendor PMIC hardware header, not present on mainline */\n' > "$MACH_DIR/upmu_hw.h"
+  echo "   stubbed include/mach/upmu_hw.h"
 fi
 
 # The UART/STP transport is not used on this board: the MT6771 CONNSYS is
