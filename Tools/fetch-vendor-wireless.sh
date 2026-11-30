@@ -179,6 +179,21 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# Four more, each verified against include/net/cfg80211.h in 6.12:
+#
+#   MODULE_SUPPORTED_DEVICE()          macro removed; it expands to a bogus
+#                                      declaration now ("expected declaration
+#                                      specifiers before string constant")
+#   wdev->current_bss                  moved to wdev->links[0].client.current_bss
+#   wdev->cac_started                  moved into the per-link radar state
+#   cfg80211_cac_event(..., gfp)       now takes (..., gfp, link_id)
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+  -e '/MODULE_SUPPORTED_DEVICE(/d' \
+  -e 's/wdev->current_bss/wdev->links[0].client.current_bss/g' \
+  -e '/->cac_started[[:space:]]*=[[:space:]]*FALSE;/d' \
+  -e 's/NL80211_RADAR_CAC_FINISHED, GFP_KERNEL);/NL80211_RADAR_CAC_FINISHED, GFP_KERNEL, 0);/g' {} +
+echo "   dropped MODULE_SUPPORTED_DEVICE, fixed current_bss/cac_started/cac_event"
+
 # struct timer_list lost its 'data' and 'function' fields in 6.2, which is how
 # the vendor code carries its per-timer context. Rather than rewriting every
 # callback, wrap the kernel timer in a type that still has those fields and route
