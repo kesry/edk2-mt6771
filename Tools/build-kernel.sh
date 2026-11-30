@@ -28,6 +28,16 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # reuse object files instead of recompiling the whole kernel.
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 KCC=${KCC:-${CROSS_COMPILE}gcc}
+# CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
+# Kconfig stage fails with "C compiler not found", so degrade gracefully.
+case "$KCC" in
+  ccache*)
+    if ! command -v ccache >/dev/null 2>&1; then
+      echo "   note: ccache is not installed, building without it" >&2
+      KCC=${KCC#ccache }
+    fi
+    ;;
+esac
 
 SRC=$PWD/work/linux-$KVER
 PKG=$PWD/work/patches

@@ -275,6 +275,9 @@ jobs:
           restore-keys: |
             ccache-
 
+      - name: Install ccache
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache
+
       - name: Build A3 kernel and package /boot bundle
         if: steps.kcache.outputs.cache-hit != 'true'
         env:
