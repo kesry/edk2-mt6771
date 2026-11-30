@@ -474,6 +474,21 @@ grep -rl 'struct a3_timer' "$DST/connectivity" "$DST/btif" 2>/dev/null | while r
 done
 echo "   switched vendor timers to the compatibility type"
 
+# arch_setup_dma_ops() was removed in 6.12; the adapter wrapper only existed to
+# forward to it. Drop the call (the wrapper stays, as a no-op).
+# gpio_get_tristate_input() is defined in a3_compat_stubs.c but the adapter file
+# had no prototype, so the compiler treated it as implicit.
+ADP="${DST}/connectivity/common/connectivity_build_in_adapter.c"
+if [ -f "$ADP" ]; then
+  sed -i '/^[[:space:]]*arch_setup_dma_ops(/d' "$ADP"
+  echo "   dropped the removed arch_setup_dma_ops() call"
+fi
+ADPH="${DST}/connectivity/common/connectivity_build_in_adapter.h"
+if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
+  printf '\n/* provided by a3_compat_stubs.c */\nint gpio_get_tristate_input(unsigned int pin);\n' >> "$ADPH"
+  echo "   declared gpio_get_tristate_input()"
+fi
+
 # Build the vendor stack as modules instead of built-in.
 #
 # Reasons: Android ships wmt_drv/wlan_drv_gen4m as .ko, modules keep the vmlinux
