@@ -288,7 +288,17 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile OK =="
 fi
 
-# space guard: objcopy truncates Image when the disk fills, which is how run
+# objcopy computes the image base from the lowest section address, and an empty
+# but allocatable .plt ends up at address 0, which makes every real section look
+# like a huge negative offset - that is what truncates Image. Dropping the section
+# from the objcopy output is enough; the linker script stays untouched.
+IMG_MK="$SRC/arch/arm64/boot/Makefile"
+if [ -f "$IMG_MK" ] && ! grep -q 'OBJCOPYFLAGS_Image +=' "$IMG_MK"; then
+  printf '\nOBJCOPYFLAGS_Image += -R .plt -R .iplt -R .igot -R .igot.plt\n' >> "$IMG_MK"
+  echo "   objcopy drops .plt from Image"
+fi
+
+# space guard: objcopy truncates Image when the disk fills# space guard: objcopy truncates Image when the disk fills, which is how run
 # 318 failed. Report usage and drop the ccache (only a speed cache) when the
 # free space looks tight.
 df -h "$PWD" | tail -1
