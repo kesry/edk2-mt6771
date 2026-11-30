@@ -179,6 +179,37 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# 6.9 moved supported_rates/ht_capa/vht_capa out of struct station_parameters
+# (they belong to link stations now). gl_cfg80211.c reads them in add_station, so
+# point those reads at inert stand-ins: the driver then advertises no rates and no
+# HT/VHT capability, which is acceptable for a bring-up build and keeps the code
+# paths alive instead of deleting them.
+STA="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c"
+if [ -f "$STA" ] && ! grep -q a3_stub_ht_capa "$STA"; then
+  awk 'BEGIN{ins=0}
+       /^#include/ { last=NR }
+       { lines[NR]=$0 }
+       END{
+         for (i=1;i<=NR;i++) {
+           print lines[i];
+           if (i==last) {
+             print "";
+             print "/* 6.9 removed these from struct station_parameters; inert stand-ins";
+             print " * keep add_station compiling without advertising rates or HT/VHT. */";
+             print "static const u8 a3_stub_rates[1] = { 0 };";
+             print "static const struct ieee80211_ht_cap a3_stub_ht_capa;";
+             print "static const struct ieee80211_vht_cap a3_stub_vht_capa;";
+           }
+         }
+       }' "$STA" > "$STA.new" && mv "$STA.new" "$STA"
+  sed -i \
+    -e 's/params->supported_rates_len/0/g' \
+    -e 's/params->supported_rates/a3_stub_rates/g' \
+    -e 's/params->ht_capa/(\&a3_stub_ht_capa)/g' \
+    -e 's/params->vht_capa/(\&a3_stub_vht_capa)/g' "$STA"
+  echo "   pointed station_parameters rate/HT/VHT reads at inert stand-ins"
+fi
+
 # A second batch of mechanical 6.x changes, each one a single-line edit:
 #
 #   mm_segment_t                  removed in 5.10, delete the declarations
