@@ -512,7 +512,12 @@ function walk(d, out) {
 }
 let changed = 0;
 for (const file of walk(root, [])) {
-	const src = fs.readFileSync(file, 'utf8');
+	let src = fs.readFileSync(file, 'utf8');
+	// Blank out comments first: several calls carry commented-out arguments with
+	// commas in them, and counting those turned eight-argument calls into
+	// "nine-argument" ones. Replacing with spaces keeps every offset intact.
+	src = src.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
+	src = src.replace(/\/\/[^\n]*/g, m => m.replace(/[^\n]/g, ' '));
 	let out = '', i = 0, dirty = false;
 	while (true) {
 		const at = src.indexOf('kalIoctl(', i);
