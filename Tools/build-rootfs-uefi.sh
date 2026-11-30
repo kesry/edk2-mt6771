@@ -231,6 +231,13 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 [ -f "$KB/boot/a3-otg.dtb" ]  && cp "$KB/boot/a3-otg.dtb"  "$ROOT/boot/a3-otg.dtb"
 [ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
+
+# debug helper for reading physical addresses (VPU firmware probing)
+if [ -f "$KB/tools/a3_peek.ko" ]; then
+  mkdir -p "$ROOT/lib/modules/$KVER/extra"
+  cp "$KB/tools/a3_peek.ko" "$ROOT/lib/modules/$KVER/extra/a3_peek.ko"
+  echo "   installed a3_peek.ko"
+fi
 cp "$KB/boot/System.map-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 echo "== injecting modules $KVER =="

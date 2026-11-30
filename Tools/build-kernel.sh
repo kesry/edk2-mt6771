@@ -154,6 +154,24 @@ if [ -d "$KMOD_DIR" ]; then
 else
   echo "   note: no fnnas/kmod sources, skipping the fnOS shim"
 fi
+# ---------------------------------------------------------------------------
+# Debug helper: read physical addresses from Linux (see docs/vpu-p0-report.md).
+# /dev/mem cannot reach the reserved VPU firmware region, so ship a tiny
+# read-only module that can.
+# ---------------------------------------------------------------------------
+PEEK_KO=""
+PEEK_DIR="$SELF_ROOT/tools/a3-peek"
+if [ -d "$PEEK_DIR" ]; then
+  echo "== building a3_peek =="
+  if make -C "$SRC" ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} \
+          M="$PEEK_DIR" modules >/dev/null 2>&1; then
+    PEEK_KO=$(find "$PEEK_DIR" -name 'a3_peek.ko' 2>/dev/null | head -1)
+    [ -n "$PEEK_KO" ] && echo "   built $PEEK_KO"
+  else
+    echo "   note: a3_peek build failed, skipping"
+  fi
+fi
+
 RELEASE=$(make -s ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-} kernelrelease)
 echo "== built kernel $RELEASE =="
 
@@ -177,6 +195,12 @@ else
   cp "$PKG/vendor/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
 fi
 ls -l "$STAGE/boot/a3.dtb"
+
+if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
+  mkdir -p "$STAGE/tools"
+  cp "$PEEK_KO" "$STAGE/tools/a3_peek.ko"
+  echo "   packaged tools/a3_peek.ko"
+fi
 
 if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
   mkdir -p "$STAGE/fnnas"
