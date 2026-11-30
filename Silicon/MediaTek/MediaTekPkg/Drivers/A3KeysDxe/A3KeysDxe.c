@@ -1,0 +1,413 @@
+/** @file
+  OPPO A3 (MT6771) hardware keys as a UEFI keyboard.
+
+  GRUB gets its input from the UEFI console. On this phone the only physical
+  keys are volume up, volume down and power, so this driver turns them into
+  Up / Down / Enter. It is firmware-only: Linux never sees it.
+
+  Register offsets and bit positions below are taken verbatim from the vendor
+  pin tables in the OPPO Android 8 kernel source (kernel-4.4,
+  drivers/pinctrl/mediatek/pinctrl-mtk-mt6771.h, mtk_pin_info_*). The layout was
+  cross-checked against GPIO 41, whose data-in location (offset 0x210, bit 9) is
+  already proven by the working USB ID driver.
+
+  Volume keys (vendor board DTS, quoted by the mainline a3-gpiokeys-dts.py):
+      keypad,volume-up   = <&pio 20 0x00>;
+      keypad,volume-down = <&pio 94 0x00>;
+  and the vendor keypad driver reports them as
+
+      input_report_key(..., KEY_VOLUMEUP, !gpio_get_value(gpio));
+
+  so a line reading 0 means pressed.
+
+  The power key is not a GPIO: it comes from the MT6357 PMIC, which this
+  firmware already exposes through gMediaTekMT6357PmicProtocolGuid.
+
+  Copyright (c) 2026, the edk2-mt6771 contributors.
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include <Uefi.h>
+
+#include <Library/BaseMemoryLib.h>
+#include <Library/DebugLib.h>
+#include <Library/IoLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/TimerLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiDriverEntryPoint.h>
+#include <Library/UefiLib.h>
+
+#include <Protocol/DevicePath.h>
+#include <Protocol/MT6357Pmic.h>
+#include <Protocol/MT6358Pmic.h>
+#include <Protocol/SimpleTextIn.h>
+
+#define A3_GPIO_BASE  0x10005000u
+
+//
+// GPIO 20 (volume up): mode 0x320 bit 16 width 3, dir 0x000 bit 20,
+// ies 0x000 bit 3, data-in 0x200 bit 20.
+//
+#define VOL_UP_MODE_REG   0x320u
+#define VOL_UP_MODE_BIT   16u
+#define VOL_UP_DIR_REG    0x000u
+#define VOL_UP_DIR_BIT    20u
+#define VOL_UP_IES_BIT    3u
+#define VOL_UP_DIN_REG    0x200u
+#define VOL_UP_DIN_BIT    20u
+
+//
+// GPIO 94 (volume down): mode 0x3b0 bit 24 width 3, dir 0x020 bit 30,
+// ies 0x000 bit 2, data-in 0x220 bit 30.
+//
+#define VOL_DN_MODE_REG   0x3b0u
+#define VOL_DN_MODE_BIT   24u
+#define VOL_DN_DIR_REG    0x020u
+#define VOL_DN_DIR_BIT    30u
+#define VOL_DN_IES_BIT    2u
+#define VOL_DN_DIN_REG    0x220u
+#define VOL_DN_DIN_BIT    30u
+
+#define A3_POLL_US        (20 * 1000)   // 20 ms
+#define A3_DEBOUNCE_COUNT 2             // samples that must agree
+#define A3_REPEAT_DELAY   25            // samples before the first repeat (500 ms)
+#define A3_REPEAT_RATE    10            // samples between repeats (200 ms)
+
+#define A3_KEY_NONE   0
+#define A3_KEY_VOLUP  1
+#define A3_KEY_VOLDN  2
+#define A3_KEY_POWER  3
+
+#define A3_QUEUE_LEN  16
+
+STATIC EFI_EVENT                        mTimer;
+STATIC EFI_EVENT                        mWaitForKey;
+STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL   mTextIn;
+typedef
+VOID
+(EFIAPI *A3_POWER_DEBOUNCE)(
+  OUT BOOLEAN *IsPressed
+  );
+
+STATIC A3_POWER_DEBOUNCE  mPowerDebounce;
+STATIC UINT8                            mQueue[A3_QUEUE_LEN];
+STATIC UINTN                            mQueueHead;
+STATIC UINTN                            mQueueTail;
+
+STATIC UINTN  mRawState    = A3_KEY_NONE;
+STATIC UINTN  mStableCount;
+STATIC UINTN  mStableKey   = A3_KEY_NONE;
+STATIC UINTN  mHoldSamples;
+STATIC BOOLEAN mRepeatArmed;
+
+//
+// A device path is required so ConSplitter picks the instance up.
+//
+STATIC EFI_GUID  mA3KeysGuid = { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } };
+
+typedef struct {
+  VENDOR_DEVICE_PATH        Vendor;
+  EFI_DEVICE_PATH_PROTOCOL  End;
+} A3_KEYS_DEVICE_PATH;
+
+STATIC A3_KEYS_DEVICE_PATH  mDevicePath = {
+  { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof (VENDOR_DEVICE_PATH), 0 } },
+    { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } } },
+  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+};
+
+STATIC
+VOID
+MmioSetField (
+  IN UINTN  Reg,
+  IN UINTN  Bit,
+  IN UINTN  Width,
+  IN UINT32 Value
+  )
+{
+  UINT32  Mask;
+  UINT32  Cur;
+
+  Mask = ((1u << Width) - 1u) << Bit;
+  Cur  = MmioRead32 (A3_GPIO_BASE + Reg);
+  Cur  = (Cur & ~Mask) | ((Value << Bit) & Mask);
+  MmioWrite32 (A3_GPIO_BASE + Reg, Cur);
+}
+
+STATIC
+BOOLEAN
+PinIsLow (
+  IN UINTN  Reg,
+  IN UINTN  Bit
+  )
+{
+  return (MmioRead32 (A3_GPIO_BASE + Reg) & (1u << Bit)) == 0;
+}
+
+STATIC
+UINTN
+SampleKeys (
+  VOID
+  )
+{
+  BOOLEAN  Power = FALSE;
+
+  //
+  // Volume keys first: they are direct GPIOs.
+  //
+  if (PinIsLow (VOL_UP_DIN_REG, VOL_UP_DIN_BIT)) {
+    return A3_KEY_VOLUP;
+  }
+  if (PinIsLow (VOL_DN_DIN_REG, VOL_DN_DIN_BIT)) {
+    return A3_KEY_VOLDN;
+  }
+
+  if (mPowerDebounce != NULL) {
+    mPowerDebounce (&Power);
+    if (Power) {
+      return A3_KEY_POWER;
+    }
+  }
+  return A3_KEY_NONE;
+}
+
+STATIC
+VOID
+Enqueue (
+  IN UINT8  Key
+  )
+{
+  UINTN  Next = (mQueueHead + 1) % A3_QUEUE_LEN;
+
+  if (Next == mQueueTail) {
+    return;  // full: drop, the console is not reading fast enough
+  }
+  mQueue[mQueueHead] = Key;
+  mQueueHead         = Next;
+  if (mWaitForKey != NULL) {
+    gBS->SignalEvent (mWaitForKey);
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+A3KeysPoll (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  UINTN  Raw;
+
+  Raw = SampleKeys ();
+
+  if (Raw == mRawState) {
+    if (mStableCount < A3_DEBOUNCE_COUNT) {
+      mStableCount++;
+    }
+  } else {
+    mRawState    = Raw;
+    mStableCount = 0;
+    mHoldSamples = 0;
+    mRepeatArmed = FALSE;
+    return;
+  }
+
+  if (mStableCount < A3_DEBOUNCE_COUNT) {
+    return;
+  }
+
+  if (Raw != A3_KEY_NONE) {
+    if (Raw != mStableKey) {
+      //
+      // fresh press: deliver immediately, then auto-repeat while held
+      //
+      mStableKey   = Raw;
+      mHoldSamples = 0;
+      mRepeatArmed = TRUE;
+      Enqueue ((UINT8)Raw);
+      return;
+    }
+
+    if (mRepeatArmed) {
+      mHoldSamples++;
+      if (mHoldSamples == A3_REPEAT_DELAY) {
+        mHoldSamples = 0;
+        Enqueue ((UINT8)Raw);
+      } else if (mHoldSamples > A3_REPEAT_DELAY && (mHoldSamples % A3_REPEAT_RATE) == 0) {
+        Enqueue ((UINT8)Raw);
+      }
+    }
+    return;
+  }
+
+  mStableKey   = A3_KEY_NONE;
+  mRepeatArmed = FALSE;
+  mHoldSamples = 0;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysReset (
+  IN EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *This,
+  IN BOOLEAN                         ExtendedVerification
+  )
+{
+  mQueueHead   = 0;
+  mQueueTail   = 0;
+  mStableKey   = A3_KEY_NONE;
+  mRepeatArmed = FALSE;
+  mHoldSamples = 0;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysReadKeyStroke (
+  IN  EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *This,
+  OUT EFI_INPUT_KEY                   *Key
+  )
+{
+  UINT8  K;
+
+  if (mQueueTail == mQueueHead) {
+    //
+    // CheckEvent() also resets the event to the non-signalled state, which keeps
+    // the console from spinning on a stale WaitForKey.
+    //
+    if (mWaitForKey != NULL) {
+      gBS->CheckEvent (mWaitForKey);
+    }
+    return EFI_NOT_READY;
+  }
+  K          = mQueue[mQueueTail];
+  mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
+
+  Key->UnicodeChar = 0;
+  Key->ScanCode    = 0;
+
+  switch (K) {
+    case A3_KEY_VOLUP:
+      Key->ScanCode = SCAN_UP;
+      break;
+    case A3_KEY_VOLDN:
+      Key->ScanCode = SCAN_DOWN;
+      break;
+    case A3_KEY_POWER:
+      //
+      // Enter: GRUB accepts either the scan code or the carriage return.
+      //
+      Key->ScanCode    = SCAN_NULL;
+      Key->UnicodeChar = CHAR_CARRIAGE_RETURN;
+      break;
+    default:
+      return EFI_NOT_READY;
+  }
+  return EFI_SUCCESS;
+}
+
+/**
+  Put the three keys into GPIO-input mode with the input buffer enabled.
+
+  MODE = 0 selects function 0 (GPIO) for the pin, DIR = 1 selects input, IES
+  enables the input buffer. Pull configuration is left untouched: the board has
+  external pull-ups and the vendor driver reads the line as-is.
+**/
+STATIC
+VOID
+A3KeysInitPins (
+  VOID
+  )
+{
+  MmioSetField (VOL_UP_MODE_REG, VOL_UP_MODE_BIT, 3, 0);
+  MmioSetField (VOL_UP_DIR_REG,  VOL_UP_DIR_BIT,  1, 1);
+  MmioSetField (0x000u,          VOL_UP_IES_BIT,  1, 1);
+
+  MmioSetField (VOL_DN_MODE_REG, VOL_DN_MODE_BIT, 3, 0);
+  MmioSetField (VOL_DN_DIR_REG,  VOL_DN_DIR_BIT,  1, 1);
+  MmioSetField (0x000u,          VOL_DN_IES_BIT,  1, 1);
+}
+
+STATIC
+VOID
+EFIAPI
+A3KeysWaitNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  //
+  // Nothing to do: the event is signalled when a key is queued, and
+  // CheckEvent() in ReadKeyStroke clears it again once the queue is drained.
+  //
+}
+
+EFI_STATUS
+EFIAPI
+A3KeysInitialize (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  EFI_STATUS  Status;
+  EFI_HANDLE  Handle;
+
+  A3KeysInitPins ();
+
+  mPowerDebounce = NULL;
+  {
+    MT6358_PMIC  *Pmic6358 = NULL;
+
+    Status = gBS->LocateProtocol (&gMediaTekMT6358PmicProtocolGuid, NULL, (VOID **)&Pmic6358);
+    if (!EFI_ERROR (Status) && (Pmic6358 != NULL)) {
+      mPowerDebounce = Pmic6358->PowerButtonDebounce;
+      DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6358\n"));
+    }
+  }
+  if (mPowerDebounce == NULL) {
+    MT6357_PMIC  *Pmic6357 = NULL;
+
+    Status = gBS->LocateProtocol (&gMediaTekMT6357PmicProtocolGuid, NULL, (VOID **)&Pmic6357);
+    if (!EFI_ERROR (Status) && (Pmic6357 != NULL)) {
+      mPowerDebounce = Pmic6357->PowerButtonDebounce;
+      DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6357\n"));
+    }
+  }
+  if (mPowerDebounce == NULL) {
+    DEBUG ((DEBUG_WARN, "A3Keys: no PMIC key protocol, power key unavailable\n"));
+  }
+
+  mTextIn.Reset         = A3KeysReset;
+  mTextIn.ReadKeyStroke = A3KeysReadKeyStroke;
+
+  Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, A3KeysWaitNotify, NULL, &mWaitForKey);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  mTextIn.WaitForKey = mWaitForKey;
+
+  Handle = NULL;
+  Status = gBS->InstallMultipleProtocolInterfaces (
+                  &Handle,
+                  &gEfiDevicePathProtocolGuid,
+                  &mDevicePath,
+                  &gEfiSimpleTextInputProtocolGuid,
+                  &mTextIn,
+                  NULL
+                  );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, A3KeysPoll, NULL, &mTimer);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  gBS->SetTimer (mTimer, TimerPeriodic, A3_POLL_US);
+
+  DEBUG ((DEBUG_INFO, "A3Keys: volume up/down = Up/Down, power = Enter\n"));
+  return EFI_SUCCESS;
+}

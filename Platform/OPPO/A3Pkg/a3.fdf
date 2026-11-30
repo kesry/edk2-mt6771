@@ -124,6 +124,7 @@ READ_LOCK_STATUS   = TRUE
 
   INF MediaTekPkg/Drivers/MtkGpioDxe/MtkGpioDxe.inf
   INF MediaTekPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+  INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   INF MediaTekPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
   INF MediaTekPkg/Drivers/RamDiskDxe/RamDiskDxe.inf
