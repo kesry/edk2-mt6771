@@ -186,6 +186,22 @@ find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed 
   -e '/\bold_fs[[:space:]]*=[[:space:]]*get_fs()/d' {} +
 echo "   dropped leftover get_fs() assignments"
 
+# connectivity_build_in_adapter.h declares a function taking 'struct iommu_ops *'
+# before that type is known, so the compiler scopes a fresh incomplete type to the
+# prototype; the .c then includes the real definition and the two disagree.
+# Forward-declare it in the header, and rename the task_struct field that moved in
+# 5.14.
+ADAPTER_H="${DST}/connectivity/common/connectivity_build_in_adapter.h"
+ADAPTER_C="${DST}/connectivity/common/connectivity_build_in_adapter.c"
+if [ -f "$ADAPTER_H" ] && ! grep -q '^struct iommu_ops;' "$ADAPTER_H"; then
+  sed -i '1i struct iommu_ops;' "$ADAPTER_H"
+  echo "   forward-declared struct iommu_ops"
+fi
+if [ -f "$ADAPTER_C" ]; then
+  sed -i 's/\bp->state\b/p->__state/g' "$ADAPTER_C"
+  echo "   task_struct.state -> __state"
+fi
+
 # connsys_debug_utility.c formats a timestamp with 'struct rtc_time', which is
 # declared in <linux/rtc.h> - without it the compiler only sees an incomplete
 # type ("storage size of 'tm' isn't known").
