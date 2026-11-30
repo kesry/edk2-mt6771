@@ -110,6 +110,44 @@ HDR
   echo "   wrote include/linux/wakelock.h stub"
 fi
 
+# Headers the vendor tree expects but neither it nor mainline ships.
+GIC_DIR="$SRC/include/linux/irqchip"
+mkdir -p "$GIC_DIR"
+if [ ! -f "$GIC_DIR/mtk-gic-extend.h" ]; then
+  printf '/* stub: MTK GIC extensions are not part of mainline */\n' > "$GIC_DIR/mtk-gic-extend.h"
+  echo "   stubbed include/linux/irqchip/mtk-gic-extend.h"
+fi
+if [ ! -f "$PLAT/mtk_ppm_api.h" ]; then
+  printf '/* stub: MTK PPM (power/performance manager) API is vendor-only */\n' > "$PLAT/mtk_ppm_api.h"
+  echo "   stubbed mtk_ppm_api.h"
+fi
+
+# struct timeval left the kernel API, but the vendor code still uses it with
+# do_gettimeofday(). Force-include a shim (see WIFI_CFLAGS in build-kernel.sh)
+# rather than rewriting dozens of call sites and their semantics.
+cat > "$SRC/include/linux/a3_compat_timeval.h" <<'HDR'
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Compatibility shim for vendor code that still uses struct timeval. */
+#ifndef _A3_COMPAT_TIMEVAL_H
+#define _A3_COMPAT_TIMEVAL_H
+#include <linux/timekeeping.h>
+#ifndef __kernel_old_timeval_defined
+struct timeval {
+	long tv_sec;
+	long tv_usec;
+};
+#endif
+static inline void do_gettimeofday(struct timeval *tv)
+{
+	struct timespec64 ts;
+	ktime_get_real_ts64(&ts);
+	tv->tv_sec = ts.tv_sec;
+	tv->tv_usec = ts.tv_nsec / 1000;
+}
+#endif /* _A3_COMPAT_TIMEVAL_H */
+HDR
+echo "   wrote include/linux/a3_compat_timeval.h"
+
 # ---------------------------------------------------------------------------
 # Mechanical API updates (4.19 -> 6.12). Only rewrites whose replacement is
 # unambiguous; anything structural is left for a real patch.
