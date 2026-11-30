@@ -179,6 +179,43 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# The UART/STP transport is not used on this board: the MT6771 CONNSYS is
+# reached over AXI HIF (CONFIG_MTK_COMBO_WIFI_HIF=axi). stp_uart.c is also the
+# single biggest source of tty API breakage, and almost all of its functions are
+# static - only three symbols leave the file. Drop the object and provide those
+# three as no-ops.
+UART_C="${DST}/connectivity/wmt_drv/common_main/linux/stp_uart.c"
+WMT_MK="${DST}/connectivity/wmt_drv/Makefile"
+if [ -f "$UART_C" ] && [ -f "$WMT_MK" ]; then
+  cat > "${DST}/connectivity/wmt_drv/common_main/linux/stp_uart_stub.c" <<'SRC'
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Stub for the UART/STP transport. This board reaches CONNSYS over AXI HIF, so
+ * the tty-based path is compiled out; these are the only symbols other files
+ * reference. See Tools/fetch-vendor-wireless.sh.
+ */
+#include <linux/tty_ldisc.h>
+#include <linux/types.h>
+
+struct tty_ldisc_ops stp_uart_ldisc;
+
+int mtk_wcn_stp_uart_drv_init(void) { return 0; }
+void mtk_wcn_stp_uart_drv_exit(void) { }
+
+int mtk_wcn_uart_tx(const unsigned char *data, const unsigned int size,
+		    unsigned int *written_size)
+{
+	(void)data;
+	(void)size;
+	if (written_size)
+		*written_size = 0;
+	return 0;
+}
+SRC
+  sed -i 's#common_main/linux/stp_uart.o#common_main/linux/stp_uart_stub.o#' "$WMT_MK"
+  echo "   excluded stp_uart.c, added a three-symbol stub"
+fi
+
 # Four more, each verified against include/net/cfg80211.h in 6.12:
 #
 #   MODULE_SUPPORTED_DEVICE()          macro removed; it expands to a bogus
