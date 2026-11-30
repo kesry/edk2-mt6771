@@ -685,7 +685,36 @@ PlatformTryEspLoader (
                                ? L"  -> HOST (OTG adapter attached)"
                                : L"  -> DEVICE (no OTG adapter)"
                                );
-    gBS->Stall (3000000);
+
+    //
+    // Volume keys, straight from the vendor pin table (see A3KeysDxe):
+    //   GPIO20 din 0x200 bit 20, GPIO94 din 0x220 bit 30, 0 = pressed.
+    // Printing the live level here means the wiring can be checked without a
+    // keyboard and without the UEFI Shell.
+    //
+    {
+      UINT32   Last  = 0xFFFFFFFFu;
+      UINT32   Now;
+      UINTN    Tick;
+      CHAR16   Kbuf[96];
+
+      for (Tick = 0; Tick < 20; Tick++) {
+        Now = 0;
+        if ((MmioRead32 (0x10005200u) & (1u << 20)) == 0) {
+          Now |= 1u;
+        }
+        if ((MmioRead32 (0x10005220u) & (1u << 30)) == 0) {
+          Now |= 2u;
+        }
+        if (Now != Last) {
+          Last = Now;
+          UnicodeSPrint (Kbuf, sizeof (Kbuf), L"Keys: VOLUP=%u VOLDN=%u (1 = pressed)\r\n",
+                         (Now & 1u) ? 1u : 0u, (Now & 2u) ? 1u : 0u);
+          gST->ConOut->OutputString (gST->ConOut, Kbuf);
+        }
+        gBS->Stall (150000);
+      }
+    }
   }
 
   //

@@ -134,6 +134,13 @@ STATIC UINTN  mStableCount;
 STATIC UINTN  mStableKey   = A3_KEY_NONE;
 STATIC UINTN  mHoldSamples;
 STATIC BOOLEAN mRepeatArmed;
+STATIC UINTN   mPinReassertCount;
+
+STATIC
+VOID
+A3KeysInitPins (
+  VOID
+  );
 
 //
 // A device path is required so ConSplitter picks the instance up.
@@ -236,6 +243,15 @@ A3KeysPoll (
   )
 {
   UINTN  Raw;
+
+  //
+  // Another driver may reconfigure these pins; re-assert GPIO-input mode about
+  // once a second so the keys cannot silently stop working.
+  //
+  if (++mPinReassertCount >= 50) {
+    mPinReassertCount = 0;
+    A3KeysInitPins ();
+  }
 
   Raw = SampleKeys ();
 
