@@ -325,6 +325,24 @@ cp -v boot/config-$VER    "$R/boot/"
 cp -v boot/System.map-$VER "$R/boot/"
 mkdir -p "$R/lib/modules"
 cp -a lib/modules/"$VER"  "$R/lib/modules/"
+
+# Modules that live outside the kernel tree but are built against it.
+EXTRA="$R/lib/modules/$VER/extra"
+mkdir -p "$EXTRA"
+if [ -f fnnas/trim_acl_shim.ko ]; then
+  cp -v fnnas/trim_acl_shim.ko "$EXTRA/"
+fi
+if [ -f tools/a3_peek.ko ]; then
+  cp -v tools/a3_peek.ko "$EXTRA/"
+fi
+
+# Refresh the module index for the target rootfs.
+if command -v depmod >/dev/null 2>&1; then
+  depmod -b "$R" "$VER" && echo "depmod: module index rebuilt"
+else
+  echo "warning: depmod not found, run 'depmod -b $R $VER' on the target" >&2
+fi
+
 sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
 INSTALL
