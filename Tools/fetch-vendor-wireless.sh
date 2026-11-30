@@ -139,8 +139,6 @@ struct ppm_limit_data {
 	int max;
 };
 
-#define CPU_KIR_WIFI 0
-
 static inline int update_userlimit_cpu_freq(int id, int cluster_num,
 					    struct ppm_limit_data *limit)
 {
@@ -162,7 +160,7 @@ fi
 #   netif_rx_ni()                   -> netif_rx()
 #       removed in 5.18
 # ---------------------------------------------------------------------------
-find "$DST/connectivity" "$DST/btif" -name '*.c' -exec sed -i \
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
   -e 's/class_create(THIS_MODULE, /class_create(/g' \
   -e 's/\bnetif_rx_ni(/netif_rx(/g' \
   -e 's/\bioremap_nocache(/ioremap(/g' \
