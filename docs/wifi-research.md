@@ -237,3 +237,78 @@ git sparse-checkout set drivers/misc/mediatek/connectivity drivers/misc/mediatek
 3. 打开 `CONFIG_MTK_COMBO`、`CONFIG_MTK_COMBO_CHIP_MT6631`（connac）、
    `CONFIG_WLAN_DRV_GEN4M`、`CONFIG_MTK_BTIF_DRV`、`CONFIG_A3_CONSYS`
 4. CI 编译，按报错逐个修 API
+
+---
+
+## 9. 逐文件核对主线 WiFi 实现的真实程度
+
+读过 `patch/0005` 里那四个文件后，必须修正说法：**主线项目的 WiFi 是脚手架，
+不是可用驱动**。各文件自己的注释就写明了。
+
+### 9.1 `a3-consys.c`（127 行）——诊断驱动
+
+> "This is a *diagnostic* platform driver, not the real wlan driver: it claims the
+> vendor 'mediatek,mt6771-consys' node ... and reports whether the subsystem
+> answers on the bus after a3-consys-power ... has raised the CONN domain"
+
+作用：占住设备节点、映射寄存器、报告总线是否应答。**不做 WiFi**。
+
+### 9.2 `a3-wmac.c`（246 行）——mac80211 空壳
+
+> "the full mac80211 callback table, each entry returning -EOPNOTSUPP until the
+> chip protocol core lands ... Probe deliberately stops after registering
+> nothing -- it logs the hardware state and exits with -EPROBE_DEFER"
+
+作用：分配 `ieee80211_hw`、填好 2G/5G 频段、所有回调返回 `-EOPNOTSUPP`，
+probe 直接 `-EPROBE_DEFER`。**不会产生 wlan0**。
+
+### 9.3 `a3-wmt-bridge.c`（106 行）——平台回调
+
+> "Everything is wired but the exported registration symbol is not consumed
+> until the vendor wmt_drv lands"
+
+作用：提供 5 个平台回调（温度、时钟 dump、chip assert）。**等厂商 wmt_drv 到位才有用**。
+
+### 9.4 `a3-wmt-stubs.c`（145 行）——缺符号的桩
+
+> "Stub implementations for vendor wmt symbols the glue layer references"
+
+作用：让胶水层能链接通过。**导入真正的 wmt_drv 之后这些桩应当删掉**。
+
+### 9.5 结论
+
+主线做到的是：
+
+```
+✅ CONSYS 上电（a3-consys-power.c，日志证明 PWR_ACK ok）
+✅ 寄存器映射与总线探测
+✅ mac80211 骨架、平台回调、Kconfig/Makefile 挂钩
+❌ 没有 gen4m 协议核心（这才是 wlan0 的来源）
+❌ 没有 wmt_drv（固件下载）
+❌ 因此没有 wlan0
+```
+
+### 9.6 修正后的集成方案
+
+不要沿用主线的空壳，而是：
+
+```
+导入  drivers/misc/mediatek/connectivity/{wmt_drv, wlan_drv_gen4m, common}
+      drivers/misc/mediatek/btif
+保留  a3-consys-power.c（上电已经验证有效）
+丢弃  a3-wmac.c / a3-wmt-stubs.c（被真正的 gen4m + wmt_drv 取代）
+按需  a3-wmt-bridge.c（若 gen4m 需要平台回调）
+```
+
+导入脚本与配置接线已经在 `Tools/fetch-vendor-wireless.sh` +
+`Tools/build-kernel.sh`（`WIFI_VENDOR=1`）里准备好。
+
+### 9.7 关于所用的厂商树
+
+`huawei-mediatek-devs/android_kernel_huawei_kobe2` 是**华为某 MT6765 机型**的
+内核源码（LineageOS 18.1 分支，仓库内可见 `mt6765_battery_prop.dtsi` 等）。
+选它的理由只有一个：**它是公开可得的、带完整 connectivity 栈（含 `chips/connac`
+后端和 `wmt_drv`）的 MT6765 树**，而 MT6765 与 MT6771 同属 connac 一代。
+它的 Kconfig 里也明确提供了 `MTK_COMBO_CHIP_CONSYS_6771`。
+
+这不是"拿来就用"：芯片参数、固件名、板级配置都要按 MT6771 核对。
