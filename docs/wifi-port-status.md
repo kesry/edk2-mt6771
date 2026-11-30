@@ -70,3 +70,58 @@ WIFI_VENDOR=1 sh Tools/build-kernel.sh      # 预编译阶段会 make -k 并列�
 
 # 没有工具链时：推一次 CI，5 分钟内出结果
 ```
+
+---
+
+## 10. 第 30 轮（目标轮次用尽）状态交接
+
+### 已完成并推送
+
+```
+✅ 厂商栈导入            Tools/fetch-vendor-wireless.sh（pin 05edffba）
+✅ 构建接线              WIFI_VENDOR=1 → Kconfig/Makefile/gen4m gate
+✅ 6.12 API 断裂        30+ 处全部清零（run#294: vendor pre-compile OK）
+✅ 链接符号             3 波 18 个全部补齐
+✅ GOT/PLT 断言         已在 vmlinux.lds.S 中解除（61d8fa8）
+```
+
+### 最后一个未验证项
+
+`run#298`（`61d8fa8`）是解除断言后第一次完整构建，在目标轮次用尽时**仍在运行**
+（`started 15:33:44Z`，超过 55 分钟）。它决定：
+
+- 成功 → 产出 `Image` + 模块，编译阶段彻底完成
+- 失败 → 按日志继续（可能是新的链接/打包问题）
+
+### 恢复工作的方法
+
+```sh
+# 1. 看 #298 结果
+gh run view 46451674392            # 或网页 Actions 页面
+
+# 2. 若失败，本地复现
+WIFI_VENDOR=1 sh Tools/build-kernel.sh    # 预编译阶段会 make -k 列出全部错误
+
+# 3. 若成功，刷机验证运行时
+#    boot/Image + boot/a3.dtb → /boot
+#    insmod wlan_drv_gen4m / wmt_drv（或看是否 built-in）
+#    dmesg | grep -iE 'wmt|wlan|consys'
+```
+
+### 运行时阶段的预期难点（未验证）
+
+| 难点 | 说明 |
+|---|---|
+| CONNSYS 上电 | `a3-consys-power.c` 已验证 PWR_ACK ok，但那是 4.19 厂商栈的时序 |
+| WMT 通道 | `wmt_drv` 需要正确的 `WMT_SOC.cfg`（17175 / 17331 两种板型）|
+| 固件下载 | `WIFI_RAM_CODE_6759` 需在 `/lib/firmware` 或 `/vendor/firmware` |
+| HIF 通道 | 本板走 AXI（`CONFIG_MTK_COMBO_WIFI_HIF=axi`），需确认 `axi.c` 的 DMA 描述符配置 |
+| wlan0 注册 | gen4m 的 `gl_init.c` 是否成功走到 `register_netdev` |
+
+### 已记录的坑（避免重复踩）
+
+1. `sed` 批量替换必须区分 `.c` 和 `.h`（原型被改坏过两次）
+2. 命令行覆盖 `KBUILD_CFLAGS_KERNEL` 会丢掉内核自带标志（`-fno-pic`）
+3. `ktime_get_boottime()` 无参数、返回 `ktime_t`，不是指针写入
+4. `wakeup_source_register()` 返回对象，不是接收对象
+5. 错误信息里的类型名可能是**结果**不是**原因**（`struct tm` 实际是 `struct rtc_time` 缺 include）
