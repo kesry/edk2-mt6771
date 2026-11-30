@@ -37,7 +37,7 @@ kernel/6.12.115/
 |---|---|
 | `PSTORE`、`PSTORE_RAM` | 控制台是 USB gadget，内核一死就没输出，崩溃日志只能靠 pstore |
 | `TASKSTATS`、`TASK_XACCT`、`TASK_IO_ACCOUNTING` | fnOS 的按进程 I/O 统计；Kconfig 是三级依赖，缺中间一项最后一项会被**静默丢弃**（曾因此排查很久） |
-| `LZ4_COMPRESS`、`LZ4_DECOMPRESS`、`CRYPTO_LZ4`、`CRYPTO_LZ4HC`、`ZRAM_DEF_COMP_LZ4`、`SQUASHFS_LZ4` | fnOS 默认用 lz4；板级 defconfig 只有 XZ/ZSTD，导致 `zramswap` 报 `setting compression algo to lz4` 后不初始化 |
+| `LZ4_COMPRESS`、`LZ4_DECOMPRESS`、`CRYPTO_LZ4`、`CRYPTO_LZ4HC`、`ZRAM_BACKEND_LZ4`、`ZRAM_DEF_COMP_LZ4`、`SQUASHFS_LZ4` | fnOS 默认用 lz4；板级 defconfig 只有 XZ/ZSTD，导致 `zramswap` 报 `setting compression algo to lz4` 后不初始化 |
 
 ## 构建时怎么选
 

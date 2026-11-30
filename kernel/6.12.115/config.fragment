@@ -28,5 +28,9 @@ CONFIG_LZ4_COMPRESS=y
 CONFIG_LZ4_DECOMPRESS=y
 CONFIG_CRYPTO_LZ4=y
 CONFIG_CRYPTO_LZ4HC=y
-CONFIG_ZRAM_DEF_COMP_LZ4=y
 CONFIG_SQUASHFS_LZ4=y
+
+# zram switched to per-backend symbols in 6.12: without ZRAM_BACKEND_LZ4 the
+# compressor is not even offered, and the defconfig default stays lzo-rle.
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
