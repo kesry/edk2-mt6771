@@ -117,6 +117,10 @@ if [ ! -f "$GIC_DIR/mtk-gic-extend.h" ]; then
   printf '/* stub: MTK GIC extensions are not part of mainline */\n' > "$GIC_DIR/mtk-gic-extend.h"
   echo "   stubbed include/linux/irqchip/mtk-gic-extend.h"
 fi
+if [ ! -f "$PLAT/topo_ctrl.h" ]; then
+  printf '/* stub: MTK topology control is vendor-only */\n' > "$PLAT/topo_ctrl.h"
+  echo "   stubbed topo_ctrl.h"
+fi
 if [ ! -f "$PLAT/mtk_ppm_api.h" ]; then
   printf '/* stub: MTK PPM (power/performance manager) API is vendor-only */\n' > "$PLAT/mtk_ppm_api.h"
   echo "   stubbed mtk_ppm_api.h"
@@ -138,12 +142,18 @@ find "$DST/connectivity" "$DST/btif" -name '*.c' -exec sed -i \
   -e 's/\bstruct timeval\b/struct timespec64/g' \
   -e 's/\bstruct timespec\b/struct timespec64/g' \
   -e 's/\bdo_gettimeofday(/ktime_get_real_ts64(/g' \
-  -e 's/\btv_usec\b/tv_nsec/g' {} +
+  -e 's/\btv_usec\b/tv_nsec/g' \
+  -e 's/\bktime_to_timespec(/ktime_to_timespec64(/g' {} +
 
 # Files that now call ktime_get_real_ts64() need its declaration.
 grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
+done
+# Every file that now mentions timespec64 needs the type definition.
+grep -rl 'struct timespec64' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
+  grep -q 'linux/time64.h' "$f" || \
+    sed -i '0,/#include/s||#include <linux/time64.h>\n#include|' "$f"
 done
 echo "   rewrote timeval/timespec users for 6.12"
 echo "   applied mechanical API rewrites (class_create, netif_rx_ni)"

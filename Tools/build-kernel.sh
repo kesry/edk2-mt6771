@@ -222,9 +222,9 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$
 # minutes beats failing after twenty. Objects produced here are reused by the
 # full build below, so this costs nothing when it succeeds.
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  echo "== vendor pre-compile (drivers/misc/mediatek) =="
+  echo "== vendor pre-compile (connectivity + btif) =="
   make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" \
-       -j"$JOBS" drivers/misc/mediatek/ || {
+       -j"$JOBS" drivers/misc/mediatek/connectivity/ drivers/misc/mediatek/btif/ || {
     echo "ERROR: vendor connectivity stack does not compile; stopping before the full build" >&2
     exit 1
   }
