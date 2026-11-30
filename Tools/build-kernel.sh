@@ -44,7 +44,10 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # -Wno-error only downgrades warnings; real errors still fail.
   # clang 16+ makes implicit-function-declaration and incompatible-pointer-types
   # errors by default, not just under -Werror, so they need their own override.
-  WIFI_CFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types"
+  # NOTE: assigning KBUILD_CFLAGS_KERNEL on the make command line *replaces*
+  # whatever the kernel puts there, which dropped -fno-pic and made the final
+  # vmlinux link fail with "Unexpected GOT/PLT entries". Keep those flags.
+  WIFI_CFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -fno-pic -fno-PIE -mno-outline-atomics"
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
