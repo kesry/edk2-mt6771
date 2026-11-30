@@ -401,6 +401,12 @@ if [ -f fnnas/trim_acl_shim.ko ]; then
   install -m 0644 fnnas/trim_acl_shim.ko "$R/opt/fnnas/trim_acl_shim.ko"
 fi
 
+# WiFi firmware
+if [ -d firmware ]; then
+  mkdir -p "$R/lib/firmware"
+  cp -a firmware/. "$R/lib/firmware/"
+fi
+
 # Debug helper (physical memory peek), a normal module: /lib/modules/<ver>/extra.
 if [ -f tools/a3_peek.ko ]; then
   mkdir -p "$R/lib/modules/$VER/extra"
@@ -418,6 +424,14 @@ sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
 INSTALL
 chmod +x "$STAGE/install.sh"
+
+# WiFi firmware: the driver asks request_firmware() for these and the
+# vendor partition is gone on this device, so ship them with the bundle.
+if [ -d "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware" ]; then
+  mkdir -p "$STAGE/firmware"
+  cp "$SELF_ROOT"/Platform/OPPO/A3Pkg/Firmware/* "$STAGE/firmware/" 2>/dev/null || true
+  echo "   packaged $(ls "$STAGE/firmware" | tr '\n' ' ')"
+fi
 
 TAR="$OUT/a3-kernel-boot.tar.gz"
 # Normalise ownership and timestamps: the device clock can lag the CI runner,

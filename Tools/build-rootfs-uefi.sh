@@ -233,6 +233,13 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
+# WiFi firmware for the gen4m driver
+if [ -d "$KB/firmware" ]; then
+  mkdir -p "$ROOT/lib/firmware"
+  cp -a "$KB/firmware/." "$ROOT/lib/firmware/"
+  echo "   installed WiFi firmware: $(ls "$KB/firmware" | tr '\n' ' ')"
+fi
+
 if [ -f "$KB/tools/a3_peek.ko" ]; then
   mkdir -p "$ROOT/lib/modules/$KVER/extra"
   cp "$KB/tools/a3_peek.ko" "$ROOT/lib/modules/$KVER/extra/a3_peek.ko"
