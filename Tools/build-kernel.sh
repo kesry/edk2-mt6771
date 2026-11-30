@@ -68,7 +68,16 @@ SRC=$PWD/work/linux-$KVER
 # $(error) checks in those Makefiles.
 WIFI_MAKE_VARS=""
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi AUTOCONF_H=$SRC/include/generated/autoconf.h"
+  # Everything the built-in path used to export from connectivity/Makefile.
+  # MTK_COMBO_CHIP in particular selects the chip backend: without it the tree
+  # falls back to MT6632, whose source does not even match the shared chip_info
+  # struct (u4ChipIPConfig vs u4ChipIpConfig), and axi.c ends up with an
+  # unbalanced brace because both chip #ifdef blocks are skipped.
+  WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
+MTK_COMBO_CHIP=CONNAC \
+WLAN_CHIP_ID=6771 \
+MTK_ANDROID_WMT=y \
+AUTOCONF_H=$SRC/include/generated/autoconf.h"
 fi
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
