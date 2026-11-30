@@ -175,6 +175,16 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# set_fs()/get_fs()/mm_segment_t were removed in 5.10. Vendor code uses the old
+# "temporarily widen the address limit" idiom, which has no replacement: the
+# lines are simply dropped, leaving the calls below to work on user pointers
+# directly (copy_to_user/copy_from_user no longer need the dance).
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+  -e '/^[[:space:]]*mm_segment_t[[:space:]].*get_fs()/d' \
+  -e '/^[[:space:]]*set_fs(/d' \
+  -e 's/\baccess_ok(VERIFY_[A-Z]*, /access_ok(/g' {} +
+echo "   dropped set_fs/get_fs/mm_segment_t, fixed access_ok()"
+
 # Every file that now mentions timespec64 needs the type definition.
 grep -rl 'struct timespec64' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
   grep -q 'linux/time64.h' "$f" && continue
