@@ -179,6 +179,21 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# Leftovers from the set_fs() removal: some files assigned get_fs() to a local
+# first, so the declarations went but the assignments stayed.
+find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+  -e '/\boldFs[[:space:]]*=[[:space:]]*get_fs()/d' \
+  -e '/\bold_fs[[:space:]]*=[[:space:]]*get_fs()/d' {} +
+echo "   dropped leftover get_fs() assignments"
+
+# upmu_common.h pulls in a mach/ header that only exists in the vendor tree.
+MACH_DIR="$SRC/include/mach"
+mkdir -p "$MACH_DIR"
+if [ ! -f "$MACH_DIR/upmu_sw.h" ]; then
+  printf '/* stub: vendor PMIC switch header, not present on mainline */\n' > "$MACH_DIR/upmu_sw.h"
+  echo "   stubbed include/mach/upmu_sw.h"
+fi
+
 # The UART/STP transport is not used on this board: the MT6771 CONNSYS is
 # reached over AXI HIF (CONFIG_MTK_COMBO_WIFI_HIF=axi). stp_uart.c is also the
 # single biggest source of tty API breakage, and almost all of its functions are
@@ -247,6 +262,9 @@ struct a3_timer {
 	struct timer_list tl;
 	void (*function)(unsigned long);
 	unsigned long data;
+	/* the vendor code also pokes .expires directly; keep a copy and hand it to
+	 * the kernel timer when it is armed */
+	unsigned long expires;
 };
 
 static void a3_timer_trampoline(struct timer_list *tl)
@@ -261,10 +279,19 @@ static inline void a3_init_timer(struct a3_timer *t)
 {
 	timer_setup(&t->tl, a3_timer_trampoline, 0);
 }
-static inline void a3_add_timer(struct a3_timer *t) { add_timer(&t->tl); }
+static inline void a3_add_timer(struct a3_timer *t)
+{
+	if (t->expires)
+		t->tl.expires = t->expires;
+	add_timer(&t->tl);
+}
 static inline void a3_del_timer(struct a3_timer *t) { del_timer(&t->tl); }
 static inline int a3_del_timer_sync(struct a3_timer *t) { return del_timer_sync(&t->tl); }
-static inline int a3_mod_timer(struct a3_timer *t, unsigned long e) { return mod_timer(&t->tl, e); }
+static inline int a3_mod_timer(struct a3_timer *t, unsigned long e)
+{
+	t->expires = e;
+	return mod_timer(&t->tl, e);
+}
 static inline int a3_timer_pending(const struct a3_timer *t) { return timer_pending(&t->tl); }
 
 #define init_timer(t)        a3_init_timer(t)
