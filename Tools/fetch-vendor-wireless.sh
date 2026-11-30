@@ -599,8 +599,8 @@ fi
 # references symbols that now live in a module.
 CONN_MK2="${DST}/connectivity/Makefile"
 if [ -f "$CONN_MK2" ] && ! grep -q 'module mode' "$CONN_MK2"; then
-  sed -i 's|^obj-y += \$(MODULE_NAME)\.o$|obj-$(CONFIG_WLAN_DRV_BUILD_IN) += $(MODULE_NAME).o\nobj-m += $(MODULE_NAME).o\n# module mode|' "$CONN_MK2"
-  sed -i 's|^obj-\$(CONFIG_MTK_BTIF) += bt/$|obj-$(CONFIG_MTK_BTIF) += bt/\nelse\nobj-m += wmt_drv/\nobj-m += wmt_chrdev_wifi/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_BTIF) += bt/|' "$CONN_MK2"
+  # leave "obj-y += $(MODULE_NAME).o" alone: the module variant goes in the else branch
+  sed -i 's|^obj-\$(CONFIG_MTK_BTIF) += bt/$|obj-$(CONFIG_MTK_BTIF) += bt/\nelse\nobj-m += $(MODULE_NAME).o\nobj-m += wmt_drv/\nobj-m += wmt_chrdev_wifi/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_BTIF) += bt/|' "$CONN_MK2"
   echo "   connectivity/Makefile: added the module branch"
 fi
 
