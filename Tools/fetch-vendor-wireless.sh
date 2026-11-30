@@ -490,6 +490,14 @@ if [ -f "$GL_KAL" ]; then
   echo "   cfg80211_roam_info: bss -> links[0].bss"
 fi
 GL_INIT="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_init.c"
+# The companion update_request call survived the add_request removal, and it
+# still passes the PM_QOS_GPU_MEMORY_BANDWIDTH class that no longer exists.
+GL_KAL_Q="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c"
+if [ -f "$GL_KAL_Q" ]; then
+  sed -i "/pm_qos_update_request(&wifibw_qos_request,/,/);/d" "$GL_KAL_Q"
+  echo "   dropped the pm_qos_update_request call"
+fi
+
 if [ -f "$GL_INIT" ]; then
   sed -i '/pm_qos_add_request(&wifibw_qos_request,/,/PM_QOS_DEFAULT_VALUE);/d' "$GL_INIT"
   echo "   dropped the PM_QOS_GPU_MEMORY_BANDWIDTH request"
