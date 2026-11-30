@@ -32,7 +32,7 @@ KCC=${KCC:-${CROSS_COMPILE}gcc}
 # errors. KCFLAGS is appended last on the compile line, so it overrides the
 # per-warning -Werror=... that the kernel sets. Only applied when the vendor
 # stack is being built, so our own code keeps the strict settings.
-MAKE_WIFI_ARGS=""
+WIFI_CFLAGS=""
 if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # The vendor tree trips a long tail of warnings that 6.12 promotes to errors
   # (missing prototypes, enum/int mismatches, undeclared struct pointers in
@@ -44,7 +44,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # -Wno-error only downgrades warnings; real errors still fail.
   # clang 16+ makes implicit-function-declaration and incompatible-pointer-types
   # errors by default, not just under -Werror, so they need their own override.
-  MAKE_WIFI_ARGS="KBUILD_CFLAGS_KERNEL=-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types"
+  WIFI_CFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types"
 fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
@@ -216,8 +216,8 @@ fi
 # 4. Build
 # ---------------------------------------------------------------------------
 cd "$SRC"
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $MAKE_WIFI_ARGS a3_defconfig
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $MAKE_WIFI_ARGS -j"$JOBS" Image modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" a3_defconfig
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" -j"$JOBS" Image modules
 
 
 # ---------------------------------------------------------------------------
