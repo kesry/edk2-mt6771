@@ -135,3 +135,56 @@ CONFIG_MTK_CMDQ=y            (mt8183 驱动可能需要)
 1. `dmesg` 出现 `mtk-vcodec-dec ... registered as /dev/video0`
 2. `v4l2-ctl -d /dev/video0 --list-formats-out` 列出 H264
 3. `ffmpeg -hwaccel v4l2m2m -c:v h264_v4l2m2m -i test.h264 -f null -` 不报 timeout
+
+---
+
+## 6. 对齐时发现的缺口：主线没有 MT6771 的电源域驱动
+
+`drivers/pmdomain/mediatek/` 在 6.12 里只有这些 SoC 的域描述：
+
+```
+mt6795 / mt8167 / mt8173 / mt8183 / mt8186 / mt8188 / mt8192 / mt8195 / mt8365
+```
+
+`mtk-pm-domains.c` 的数据表里**没有 mt6771 / mt6779**；老的 `mtk-scpsys.c` 也只有
+mt2701 / mt2712 / mt6797 / mt7622 / mt8173。
+
+而 VDEC 位于 MTCMOS 电源域内（厂商 DT：`vdec_gcon` 的 clocks 里第一项就是
+`<&scpsys SCP_SYS_VDE>`），只开时钟门是不够的。
+
+### 结论
+
+必须先补一份 MT6771 的电源域描述：
+
+```
+drivers/pmdomain/mediatek/mt6771-pm-domains.h   ← 新增
+drivers/pmdomain/mediatek/mtk-pm-domains.c      ← 加一个 compatible 条目
+```
+
+数据来源必须是厂商源码，不能猜：
+
+| 需要的信息 | 厂商出处 |
+|---|---|
+| 每个域的 MTCMOS 控制寄存器与位 | `drivers/misc/mediatek/base/power/mt6771/mt_spm_mtcmos.c` |
+| 域的依赖关系（VDEC 依赖 DISP） | 同上 `mt6771_mtcmos_pdn_table` |
+| 域内的时钟 | 厂商 DT `scpsys` 节点 + `clk-mt6771` |
+
+### 修正后的 P2 步骤
+
+```
+P2.1  取厂商 mt_spm_mtcmos.c，导出 MT6771 的域表（VDEC 及依赖的 DISP）
+P2.2  写 mt6771-pm-domains.h + 在 mtk-pm-domains.c 注册 compatible
+P2.3  注入 DT 节点：spm/power-controller、vdecsys、iommu、smi_common、larb1、vcodec
+P2.4  开内核选项，构建
+P2.5  实测：dmesg probe、v4l2-ctl 格式列表、ffmpeg 解码
+```
+
+### 为什么不能先跳过电源域
+
+可以先做一次"仅时钟"的探测（P2.3 里先不写 `power-domains`），
+用 `a3_peek` 读 `0x16020000` 判断硬件是否上电：
+
+- 读到合理值 → 说明该域默认已开，可以先跑通驱动再补 PD
+- 读到 `0xffffffff` / 全 0 → 必须先把 PD 驱动做出来
+
+这一步是**低成本、高信息量**的验证，优先做。
