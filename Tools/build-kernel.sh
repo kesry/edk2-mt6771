@@ -301,7 +301,18 @@ if [ "$AVAIL_KB" -lt 4194304 ]; then
   df -h "$PWD" | tail -1
 fi
 
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image modules
+if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image; then
+  # Image-link diagnostics: objcopy reports "file truncated" when vmlinux
+  # carries sections it cannot lay out (a .got.plt/.rela.dyn pair means some
+  # object was built position independent). Print what is actually there and
+  # which symbols carry relocations, so the next fix is not a guess.
+  echo "== Image-link diagnostics =="
+  ls -lh vmlinux 2>/dev/null || true
+  ${CROSS_COMPILE}readelf -S vmlinux 2>/dev/null | grep -E "\.got|\.plt|\.rela" || echo "   no got/plt/rela sections"
+  ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | head -40 || true
+  exit 1
+fi
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" modules
 
 
 # ---------------------------------------------------------------------------
