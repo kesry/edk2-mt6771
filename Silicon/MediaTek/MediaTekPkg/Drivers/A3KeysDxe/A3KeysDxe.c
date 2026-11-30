@@ -394,7 +394,7 @@ A3KeysInitialize (
                   &Handle,
                   &gEfiDevicePathProtocolGuid,
                   &mDevicePath,
-                  &gEfiSimpleTextInputProtocolGuid,
+                  &gEfiSimpleTextInProtocolGuid,
                   &mTextIn,
                   NULL
                   );
