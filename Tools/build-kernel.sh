@@ -252,6 +252,16 @@ if [ -f "$LDS" ] && grep -q 'Unexpected GOT/PLT entries detected' "$LDS"; then
   # The assertions span two lines and target .got.plt, not .got, so match the
   # whole statement instead of one line: drop from the ASSERT line through the
   # line carrying the message.
+  # A kernel never uses the dynamic linker, so PLT entries are always junk. When
+  # some object does produce them the .plt section ends up at address 0 and
+  # objcopy -O binary computes a huge negative offset for it, truncating Image.
+  # Discard the sections outright instead of only relaxing the assertions.
+  if ! grep -q 'DISCARD the dynamic-linker' "$LDS"; then
+    awk '
+      /^SECTIONS/ { print; print "\t\/* DISCARD the dynamic-linker leftovers (vendor WiFi port) *\/"; print "\t\/DISCARD\/ : { *(.plt) *(.plt.*) *(.iplt) *(.igot .igot.plt) *(.rela .rela*) }"; next }
+      { print }
+    ' "$LDS" > "$LDS.d" && mv "$LDS.d" "$LDS"
+  fi
   awk '
     /ASSERT\(SIZEOF\(\.got\.plt\)/ { skip = 1 }
     skip && /Unexpected GOT\/PLT entries detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
