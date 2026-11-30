@@ -40,3 +40,12 @@ CONFIG_ZRAM_DEF_COMP_LZ4=y
 # registers read back as zero because the MTCMOS domain stays off.
 CONFIG_MTK_SCPSYS_PM_DOMAINS=y
 CONFIG_MTK_SCPSYS=y
+
+# Vendor connectivity stack (WMT + gen4m WLAN + BTIF), imported by
+# Tools/fetch-vendor-wireless.sh when WIFI_VENDOR=1.
+# CONSYS_6771 is the MT6771 combo option; the vendor Makefile had gen4m gated on
+# CONSYS_6765 only, which build-kernel.sh extends.
+CONFIG_MTK_COMBO=y
+CONFIG_MTK_COMBO_CHIP_CONSYS_6771=y
+CONFIG_WLAN_DRV_BUILD_IN=y
+CONFIG_MTK_BTIF=y
