@@ -179,6 +179,15 @@ grep -rl 'ktime_get_real_ts64' "$DST/connectivity" "$DST/btif" 2>/dev/null | whi
   grep -q 'linux/timekeeping.h' "$f" || \
     sed -i '0,/#include/s||#include <linux/timekeeping.h>\n#include|' "$f"
 done
+# iw_handler_def lost the private-handler fields in 6.11 (WEXT was trimmed).
+# gl_wext.c still initialises them; the whole handler table is unused on a
+# cfg80211-only build, so dropping the initialisers is enough.
+WEXT="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c"
+if [ -f "$WEXT" ]; then
+  sed -i '/^[[:space:]]*\.\(private\|num_private\|private_args\|num_private_args\)[[:space:]]*=/d' "$WEXT"
+  echo "   dropped removed iw_handler_def fields from gl_wext.c"
+fi
+
 # set_fs()/get_fs()/mm_segment_t were removed in 5.10. Vendor code uses the old
 # "temporarily widen the address limit" idiom, which has no replacement: the
 # lines are simply dropped, leaving the calls below to work on user pointers
