@@ -560,7 +560,7 @@ for mkdir in connectivity connectivity/wmt_drv connectivity/wmt_chrdev_wifi \
   # subdir-ccflags-y also reaches the subdirectories, which plain ccflags-y does
   # not: btif/common/mtk_btif.c kept failing on -Werror while btif/Makefile had
   # the relaxation.
-  printf '\n# vendor code: keep warnings, do not fail the build\nccflags-y += -Wno-error -Wno-error=missing-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types\nsubdir-ccflags-y += -Wno-error -Wno-error=missing-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types\n' >> "$MK"
+  printf '\n# vendor code: keep warnings, do not fail the build\nccflags-y += -Wno-error -Wno-error=missing-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -fno-semantic-interposition\nsubdir-ccflags-y += -Wno-error -Wno-error=missing-prototypes -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -fno-semantic-interposition\n' >> "$MK"
 done
 echo "   relaxed warnings through the vendor ccflags-y"
 
