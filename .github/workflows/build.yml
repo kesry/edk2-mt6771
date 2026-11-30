@@ -33,7 +33,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep a running build alive: pushing a fix used to cancel a build that was
+  # minutes from finishing. New pushes now queue behind the running one.
+  cancel-in-progress: false
 
 env:
   TARGET: RELEASE
