@@ -76,5 +76,47 @@ HDR
   echo "   wrote include/mt-plat/aee.h stub"
 fi
 
+# The WMT detect code asks the platform RTC for a 32k clock so GPS can settle.
+# Mainline has neither mtk_rtc.h nor the vendor's rtc_misc.h, and this port does
+# not use GPS, so provide no-op stubs for both include paths.
+if [ ! -f "$INC/mtk_rtc.h" ]; then
+  cat > "$INC/mtk_rtc.h" <<'HDR'
+/* Minimal stub: 32k clock hand-off used only by the GPS path. */
+#ifndef __MTK_RTC_STUB_H__
+#define __MTK_RTC_STUB_H__
+enum {
+	RTC_GPIO_USER_GPS = 0,
+	RTC_GPIO_USER_BT  = 1,
+	RTC_GPIO_USER_FM  = 2,
+	RTC_GPIO_USER_WIFI = 3,
+};
+static inline int rtc_gpio_enable_32k(int user) { return 0; }
+static inline int rtc_gpio_disable_32k(int user) { return 0; }
+#endif
+HDR
+  echo "   wrote include/mt-plat/mtk_rtc.h stub"
+fi
+
+RTC_DIR="$SRC/include/linux/mfd/mt6397"
+if [ ! -f "$RTC_DIR/rtc_misc.h" ]; then
+  mkdir -p "$RTC_DIR"
+  cat > "$RTC_DIR/rtc_misc.h" <<'HDR'
+/* Minimal stub: the vendor WMT code includes this when CONFIG_RTC_DRV_MT6397
+ * is set, but only ever calls rtc_gpio_enable_32k() from the GPS path. */
+#ifndef __LINUX_MFD_MT6397_RTC_MISC_STUB_H__
+#define __LINUX_MFD_MT6397_RTC_MISC_STUB_H__
+enum {
+	RTC_GPIO_USER_GPS = 0,
+	RTC_GPIO_USER_BT  = 1,
+	RTC_GPIO_USER_FM  = 2,
+	RTC_GPIO_USER_WIFI = 3,
+};
+static inline int rtc_gpio_enable_32k(int user) { return 0; }
+static inline int rtc_gpio_disable_32k(int user) { return 0; }
+#endif
+HDR
+  echo "   wrote include/linux/mfd/mt6397/rtc_misc.h stub"
+fi
+
 echo
 echo "done. Next: wire Kconfig/Makefile (patch 0009) and enable the configs."
