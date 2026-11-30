@@ -127,6 +127,10 @@ static inline int topo_ctrl_get_nr_clusters(void) { return 1; }
 HDR
   echo "   stubbed topo_ctrl.h"
 fi
+if [ ! -f "$PLAT/pinctrl-mtk-common-v2_debug.h" ]; then
+  printf '/* stub: MTK pinctrl debug helpers are not part of mainline */\n' > "$PLAT/pinctrl-mtk-common-v2_debug.h"
+  echo "   stubbed pinctrl-mtk-common-v2_debug.h"
+fi
 if [ ! -f "$PLAT/mtk_ppm_api.h" ]; then
   cat > "$PLAT/mtk_ppm_api.h" <<'HDR'
 /* Minimal stand-in for MTK's PPM API: the WiFi boost path asks for a CPU
@@ -182,7 +186,8 @@ done
 find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed -i \
   -e '/^[[:space:]]*mm_segment_t[[:space:]].*get_fs()/d' \
   -e '/^[[:space:]]*set_fs(/d' \
-  -e 's/\baccess_ok(VERIFY_[A-Z]*, /access_ok(/g' {} +
+  -e 's/\baccess_ok(VERIFY_[A-Z]*, /access_ok(/g' \
+  -e 's|#include <stddef.h>|#include <linux/stddef.h>|' {} +
 echo "   dropped set_fs/get_fs/mm_segment_t, fixed access_ok()"
 
 # Every file that now mentions timespec64 needs the type definition.
