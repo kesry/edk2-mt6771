@@ -186,8 +186,16 @@ find "$DST/connectivity" "$DST/btif" \( -name '*.c' -o -name '*.h' \) -exec sed 
   -e '/\bold_fs[[:space:]]*=[[:space:]]*get_fs()/d' {} +
 echo "   dropped leftover get_fs() assignments"
 
-# struct tm is a userspace type; the vendor debug code declares one to format a
-# timestamp. Give it a definition of its own rather than pulling in time.h.
+# connsys_debug_utility.c formats a timestamp with 'struct rtc_time', which is
+# declared in <linux/rtc.h> - without it the compiler only sees an incomplete
+# type ("storage size of 'tm' isn't known").
+grep -rl 'struct rtc_time' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -r f; do
+  grep -q 'linux/rtc.h' "$f" && continue
+  sed -i '1i #include <linux/rtc.h>' "$f"
+done
+echo "   added <linux/rtc.h> where struct rtc_time is used"
+
+# Kept for completeness: a minimal struct tm in case another file wants one.
 cat > "$SRC/include/linux/a3_compat_tm.h" <<'HDR'
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Minimal struct tm for vendor debug code that formats timestamps. */
@@ -214,6 +222,12 @@ grep -rl 'struct tm ' "$DST/connectivity" "$DST/btif" 2>/dev/null | while read -
 done
 echo "   provided struct tm for the vendor debug code"
 
+# Two more vendor headers the connectivity code includes directly.
+if [ ! -f "$PLAT/mtk_spm_resource_req.h" ]; then
+  printf '/* stub: vendor SPM resource request API */\n' > "$PLAT/mtk_spm_resource_req.h"
+  echo "   stubbed mtk_spm_resource_req.h"
+fi
+
 # upmu_common.h pulls in a mach/ header that only exists in the vendor tree.
 MACH_DIR="$SRC/include/mach"
 mkdir -p "$MACH_DIR"
@@ -222,7 +236,14 @@ if [ ! -f "$MACH_DIR/upmu_sw.h" ]; then
   echo "   stubbed include/mach/upmu_sw.h"
 fi
 if [ ! -f "$MACH_DIR/upmu_hw.h" ]; then
-  printf '/* stub: vendor PMIC hardware header, not present on mainline */\n' > "$MACH_DIR/upmu_hw.h"
+  cat > "$MACH_DIR/upmu_hw.h" <<'HDR'
+/* stub: vendor PMIC hardware header, not present on mainline */
+#ifndef __MACH_UPmu_HW_STUB_H__
+#define __MACH_UPmu_HW_STUB_H__
+/* upmu_common.h only needs the type to exist. */
+typedef int PMU_FLAGS_LIST_ENUM;
+#endif
+HDR
   echo "   stubbed include/mach/upmu_hw.h"
 fi
 
