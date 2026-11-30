@@ -1,0 +1,72 @@
+# WiFi 移植状态（gen4m + connac，MT6771）
+
+> 最后更新：CI run #276（`6aec656`）。`make -k` 已启用，一次构建给出**全部**错误。
+
+## 已打通的部分
+
+| 阶段 | 状态 |
+|---|---|
+| 厂商栈导入（稀疏克隆，13 MB，pin `05edffba`）| ✅ |
+| Kconfig 挂载（`menuconfig GPS` 改名、`---help---` 修正）| ✅ |
+| gen4m gate 从 CONSYS_6765 扩到 **CONSYS_6771** | ✅ |
+| 编译快速反馈（预编译 `connectivity/` + `btif/`，`make -k`）| ✅ |
+| 机械 API 改写（见下）| ✅ |
+
+### 已处理的机械改写（在 `Tools/fetch-vendor-wireless.sh` 里）
+
+```
+class_create(THIS_MODULE, x)  -> class_create(x)        6.4
+netif_rx_ni()                 -> netif_rx()             5.18
+ioremap_nocache()             -> ioremap()              5.11
+ktime_to_timespec()           -> ktime_to_timespec64()  6.6
+struct timeval/timespec       -> struct timespec64      5.6
+do_gettimeofday()             -> ktime_get_real_ts64()  5.6
+set_fs/get_fs/mm_segment_t    -> 删除                   5.10
+access_ok(VERIFY_*, ...)      -> access_ok(...)         5.0
+#include <stddef.h>           -> <linux/stddef.h>        —
+```
+
+## 剩余错误（按 API 家族分组）
+
+| # | 错误 | 位置 | 内核变更 | 修法 |
+|---|---|---|---|---|
+| 1 | `station_parameters` 无 `supported_rates`/`supported_rates_len`/`ht_capa`/`vht_capa` | `gl_cfg80211.c` ×11 | 6.9 重构 | 删除这些赋值；速率/HT 能力改由 `link_sta` 提供 |
+| 2 | `timer_list` 无 `data` | `gl_init.c`/`gl_kal.c`/`axi.c`/`osal.c` | 6.2 移除 | 改 `timer_setup()` + `from_timer()` |
+| 3 | `cfg80211_ops.mgmt_frame_register` 不存在 | `gl_init.c`/`gl_p2p.c` ×2 | 6.13 删除 | 删除该成员赋值 |
+| 4 | `netif_napi_add` 参数不足 | `gl_init.c`/`gl_p2p.c` ×2 | 6.1 | 末尾加 `NAPI_POLL_WEIGHT` |
+| 5 | `wireless_dev.current_bss` / `cac_started` 不存在 | `gl_cfg80211.c`/`gl_p2p_kal.c` | 6.9 | 用本地记录代替 |
+| 6 | `cfg80211_roam_info.bss` 不存在 | `gl_kal.c` | 6.9 | 改 `links[0].bss` |
+| 7 | `cfg80211_ch_switch_notify` / `cfg80211_cac_event` 参数变化 | `p2p_func.c`/`gl_p2p_kal.c` | 6.x | 补 link id / 新参数 |
+| 8 | `iw_handler_def.private/num_private/private_args/num_private_args` 不存在 | `gl_wext.c` ×4 | 6.11 | **关掉 WEXT**（gen4m 支持纯 cfg80211）|
+| 9 | `tty_ldisc_ops.magic` / `tty_port.low_latency` / `tty_register_ldisc` / `n_tty_ioctl_helper` / `TTY_LDISC_MAGIC` | `stp_uart.c` ×6 | 6.x tty 重构 | **关掉 UART/STP 传输**（本板走 AXI HIF）|
+| 10 | `wakeup_source_register` 参数变化 | `osal.c` | 5.x | 去掉 name 参数 |
+| 11 | `PM_QOS_GPU_MEMORY_BANDWIDTH` 未定义 | `gl_init.c` | 5.x | 删除该 pm_qos 块 |
+| 12 | `os/version.h` 字符串常量语法错误 | `version.h` | — | 检查 `NIC_VERSION` 宏定义 |
+
+## 关键策略：先裁功能，再修代码
+
+第 8、9 两类（共 10 处）来自**本板不需要的功能**：
+
+- `gl_wext.c`：无线扩展（WEXT）。gen4m 有纯 cfg80211 模式，关掉 WEXT 直接消掉 4 处
+- `stp_uart.c`：UART/STP 传输。MT6771 的 CONNSYS 走 **AXI HIF**（`CONFIG_MTK_COMBO_WIFI_HIF=axi` 已设），UART 路径用不到，关掉消掉 6 处
+
+剩下 1–7、10–12 共约 20 处需要真实修改。
+
+## 下一步顺序（按解锁文件数）
+
+```
+1. 关 WEXT + UART/STP 传输        → 消掉 10 处，且不再编译 gl_wext.c / stp_uart.c
+2. station_parameters（11 处同一文件）→ 改 gl_cfg80211.c 的 add_station 路径
+3. timer_list.data（4 文件）       → from_timer 改写
+4. netif_napi_add / mgmt_frame_register / roam_info / ch_switch（各 1-2 处）
+5. version.h / PM_QOS / wakeup_source
+```
+
+## 如何快速复现完整错误清单
+
+```sh
+# 本地有工具链时
+WIFI_VENDOR=1 sh Tools/build-kernel.sh      # 预编译阶段会 make -k 并列出全部错误
+
+# 没有工具链时：推一次 CI，5 分钟内出结果
+```
