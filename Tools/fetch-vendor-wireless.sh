@@ -72,6 +72,44 @@ for h in mtk_6306_gpio.h mtk_hibernate_dpm.h; do
   fi
 done
 
+# Android's wakelock API never went upstream. The vendor code includes
+# <linux/wakelock.h> unless CONFIG_PM_WAKELOCKS is set, and only uses it through
+# its own OSAL wrappers, so a no-op implementation keeps the build honest without
+# pretending to block suspend.
+if [ ! -f "$SRC/include/linux/wakelock.h" ]; then
+  cat > "$SRC/include/linux/wakelock.h" <<'HDR'
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Minimal no-op stand-in for the Android wakelock API. */
+#ifndef _LINUX_WAKELOCK_H
+#define _LINUX_WAKELOCK_H
+
+#include <linux/types.h>
+
+struct wake_lock {
+	char name[32];
+	int  init_flag;
+};
+
+enum {
+	WAKE_LOCK_SUSPEND = 0,
+	WAKE_LOCK_IDLE,
+	WAKE_LOCK_MAX,
+};
+
+static inline void wake_lock_init(struct wake_lock *lock, int type, const char *name) { (void)lock; (void)type; (void)name; }
+static inline void wake_lock_destroy(struct wake_lock *lock) { (void)lock; }
+static inline void wake_lock(struct wake_lock *lock) { (void)lock; }
+static inline void wake_lock_timeout(struct wake_lock *lock, long timeout) { (void)lock; (void)timeout; }
+static inline void wake_unlock(struct wake_lock *lock) { (void)lock; }
+static inline int  wake_lock_active(struct wake_lock *lock) { (void)lock; return 0; }
+static inline int  wake_lock_count(struct wake_lock *lock) { (void)lock; return 0; }
+static inline int  has_wake_lock(int type) { (void)type; return 0; }
+
+#endif /* _LINUX_WAKELOCK_H */
+HDR
+  echo "   wrote include/linux/wakelock.h stub"
+fi
+
 # ---------------------------------------------------------------------------
 # Mechanical API updates (4.19 -> 6.12). Only rewrites whose replacement is
 # unambiguous; anything structural is left for a real patch.
