@@ -61,6 +61,15 @@ case "$KCC" in
 esac
 
 SRC=$PWD/work/linux-$KVER
+# The vendor Makefiles need two variables that the built-in path used to supply
+# itself: the HIF type (exported inside the CONFIG_WLAN_DRV_BUILD_IN branch of
+# connectivity/Makefile) and AUTOCONF_H (module builds are expected to get it from
+# the Android build system). Passing them on the make command line beats the
+# $(error) checks in those Makefiles.
+WIFI_MAKE_VARS=""
+if [ "${WIFI_VENDOR:-0}" = "1" ]; then
+  WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi AUTOCONF_H=$SRC/include/generated/autoconf.h"
+fi
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
@@ -254,7 +263,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile (connectivity + btif) =="
   # -k: keep going after an error so one run reports every remaining breakage
   # instead of only the first one.
-  make -k ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" \
+  make -k ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS \
        -j"$JOBS" drivers/misc/mediatek/connectivity/ drivers/misc/mediatek/btif/ || {
     echo "ERROR: vendor connectivity stack does not compile; stopping before the full build" >&2
     exit 1
@@ -262,7 +271,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   echo "== vendor pre-compile OK =="
 fi
 
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" -j"$JOBS" Image modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" KBUILD_CFLAGS_KERNEL="$WIFI_CFLAGS" $WIFI_MAKE_VARS -j"$JOBS" Image modules
 
 
 # ---------------------------------------------------------------------------
