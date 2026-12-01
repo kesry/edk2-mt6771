@@ -57,7 +57,7 @@ trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
 # A3TITLE_A / A3TITLE_F: default is matched against menu titles here, not indices.
-set default="A) A3 kernel from rootfs /boot (no initrd)"
+set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
 
 # Automatic fallback. A kernel that panics reboots (panic=2) and GRUB cannot
 # see the panic itself, so the previous attempt leaves a marker in grubenv.
@@ -68,7 +68,7 @@ if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
 if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
-    set default="F) A3 kernel from ESP (known-good / rollback)"
+    set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
     # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
     # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
     # would otherwise boot the fallback forever.
@@ -215,33 +215,47 @@ menuentry "E) Boot with USB host mode (OTG adapter + keyboard)" {
 menuentry "D) UEFI Shell" {
     exit
 }
+
+
+# ---------------------------------------------------------------------------
+# A3 auto boot. Kept last on purpose: if GRUB cannot resolve default it falls back
+# to the last menu entry, so both a successful title match and a failed one land
+# here, and the branch below decides which kernel to start. Entry A) stays for
+# manual selection of the rootfs kernel.
+# ---------------------------------------------------------------------------
+menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
+    insmod part_gpt
+    insmod ext2
+    insmod fat
+    insmod search
+    set espdev=$root
+    if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
+        set a3_tries=0
+        save_env --file /boot/grub/grubenv a3_tries
+        echo "A3: two attempts failed, booting the ESP kernel"
+        devicetree /a3.dtb
+        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
+        save_env --file /boot/grub/grubenv a3_tries
+        if search --no-floppy --file --set=root /boot/Image; then
+            if [ -f /boot/a3.dtb ]; then
+                devicetree /boot/a3.dtb
+            else
+                devicetree $espdev/a3.dtb
+            fi
+            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        else
+            echo "A3: /boot/Image missing, booting the ESP kernel"
+            devicetree /a3.dtb
+            linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        fi
+    fi
+}
 GRUBCFG
 
 # The ESP only carries its own kernel when -A was given; without it the menu
 # starts with entry A and boots /boot/Image from the root filesystem.
-if [ -n "$A3KERNEL" ]; then
-  cat >> "$WORK/grub.cfg" <<'A3ENTRY'
-# ---------------------------------------------------------------------------
-# F) Known-good kernel carried inside this ESP. Nothing in the root filesystem
-#    /boot is used, so a broken /boot/Image cannot stop the board from booting.
-#    The menu selects this entry automatically after a failed boot attempt.
-# ---------------------------------------------------------------------------
-menuentry "F) A3 kernel from ESP (known-good / rollback)" {
-    insmod part_gpt
-    insmod fat
-    insmod search
-    if search --no-floppy --file --set=root /a3-Image; then
-        set a3_tries=0
-        save_env --file /boot/grub/grubenv a3_tries
-        devicetree /a3.dtb
-        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        echo "a3-Image not found on the ESP"
-        sleep 5
-    fi
-}
-A3ENTRY
-fi
 
 
 
