@@ -492,3 +492,67 @@ consys-reserve-memory    出现 2 次
 
 真正的缺口在 **WMT 控制通道与 gen3 驱动本身**，不在保留内存。参考仓库的建议
 （照抄厂商时序，不要自己写 WMT 协议）仍然成立。
+
+## gen3 迁移可行性（已量化）
+
+### 源：`Winkmoon/android_kernel_xinran_oppo_mt6771`，分支 `android11`
+
+`drivers/misc/mediatek/` 下的目录与 donor 树一致，导入脚本不需要改结构：
+
+```
+connectivity/  btif/  include/  base/  pmic/  freqhopping/  emi/  eccci/
+```
+
+### 这棵树已经做过内置移植
+
+`connectivity/Makefile` 里已经写好了：
+
+```makefile
+# WiFi built-in for CONSYS_6771 (source in-tree, no vendor dependency)
+export CONFIG_WLAN_DRV_BUILD_IN=y
+export MTK_COMBO_CHIP=CONNAC
+export CONFIG_MTK_COMBO_WIFI_HIF=axi
+export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
+subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
+subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
+obj-y += wmt_drv/ wmt_chrdev_wifi/ bt_drv/ gps_drv/ fmradio_drv/
+# MT6771 = CONSYS_6771 + MT6631 combo，配套驱动是 gen3（不是 gen4m）
+obj-y += wlan_drv_gen3/
+```
+
+Kconfig 里也有 `config MTK_COMBO_CHIP_CONSYS_6771`。
+
+### 代码规模与补丁可复用性
+
+| | gen4m（donor） | gen3（本机原生） |
+|---|---|---|
+| 文件数 | 394 | 356 |
+| 体积 | 13 MB | 11 MB |
+| `os/linux/gl_init.c` | 有 | **有**（同样 24 处 `.doit/.dumpit`） |
+| `os/linux/gl_p2p.c` | 有 | 有 |
+
+`fetch-vendor-wireless.sh` 共 775 行、29 处 sed、2 处 node 改写。其中
+`VENDOR_CMD_RAW_DATA`（6.12 要求 vendor 命令必须有 `.policy`）对 gen3 同样适用，
+因为 `gl_init.c` 的写法完全一样。
+
+### 6.12 API 问题点（按文件计数）
+
+```
+ioremap_nocache          19      do_gettimeofday          12
+class_create             10      wakeup_source             6
+pm_qos_req                3      netif_rx_ni               2
+set_fs                    2      access_ok                 2
+get_ds                    1
+```
+
+这些都是机械替换，现有脚本里的规则大部分直接可用。
+
+### 迁移步骤（Round 4 实施）
+
+1. 给 `fetch-vendor-wireless.sh` 加 `WIFI_SOURCE=gen3|gen4m` 开关：
+   - 换 `REPO`/`BRANCH`
+   - 把硬编码的 `wlan_drv_gen4m` 换成 `${WLAN_DIR}`
+   - 只保留对两棵树都成立的补丁，donor 专用且不匹配的在 gen3 路径下跳过
+2. `build-kernel.sh` 的 make 变量：`MTK_PLATFORM=mt6771`（现在该平台文件存在）、
+   `WLAN_CHIP_ID` 由 gen3 的 Makefile 从 `CONFIG_MTK_COMBO_CHIP` 推导
+3. 先跑一次 `make -k`，用编译错误清单驱动后续修复
