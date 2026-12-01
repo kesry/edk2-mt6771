@@ -1,28 +1,28 @@
 {
-  "total_count": 387,
+  "total_count": 390,
   "workflow_runs": [
     {
-      "id": 46605853387,
+      "id": 46607028990,
       "name": "Build MT6771 UEFI",
-      "node_id": "WFR_kwLOV8hZq88AAAAK2eziyw",
+      "node_id": "WFR_kwLOV8hZq88AAAAK2f7S_g",
       "head_branch": "main",
-      "head_sha": "31c0ea8c7f9ee94b1e72d2bac01c041428cbc290",
+      "head_sha": "1cce0266120ec9af3be234f52bc0432b781bc3af",
       "path": ".github/workflows/build.yml",
-      "display_title": "kernel: build wmt_drv as mt6771 so the SoC identifies correctly",
-      "run_number": 391,
+      "display_title": "fetch: bring include/mt-plat/mt6771 with the MT6771 wmt_drv",
+      "run_number": 394,
       "event": "push",
       "status": "pending",
       "conclusion": null,
       "workflow_id": 431277219,
-      "check_suite_id": 126049773350,
-      "check_suite_node_id": "CS_kwDOV8hZq88AAAAdWSbnJg",
-      "url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387",
-      "html_url": "https://github.com/kesry/edk2-mt6771/actions/runs/46605853387",
+      "check_suite_id": 126052836118,
+      "check_suite_node_id": "CS_kwDOV8hZq88AAAAdWVWjFg",
+      "url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990",
+      "html_url": "https://github.com/kesry/edk2-mt6771/actions/runs/46607028990",
       "pull_requests": [
 
       ],
-      "created_at": "2026-12-01T08:19:17Z",
-      "updated_at": "2026-12-01T08:19:18Z",
+      "created_at": "2026-12-01T08:26:58Z",
+      "updated_at": "2026-12-01T08:27:00Z",
       "actor": {
         "login": "kesry",
         "id": 71216328,
@@ -48,7 +48,7 @@
       "referenced_workflows": [
 
       ],
-      "run_started_at": "2026-12-01T08:19:17Z",
+      "run_started_at": "2026-12-01T08:26:58Z",
       "triggering_actor": {
         "login": "kesry",
         "id": 71216328,
@@ -70,19 +70,19 @@
         "user_view_type": "public",
         "site_admin": false
       },
-      "jobs_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387/jobs",
-      "logs_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387/logs",
-      "check_suite_url": "https://api.github.com/repos/kesry/edk2-mt6771/check-suites/126049773350",
-      "artifacts_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387/artifacts",
-      "cancel_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387/cancel",
-      "rerun_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46605853387/rerun",
+      "jobs_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990/jobs",
+      "logs_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990/logs",
+      "check_suite_url": "https://api.github.com/repos/kesry/edk2-mt6771/check-suites/126052836118",
+      "artifacts_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990/artifacts",
+      "cancel_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990/cancel",
+      "rerun_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/runs/46607028990/rerun",
       "previous_attempt_url": null,
       "workflow_url": "https://api.github.com/repos/kesry/edk2-mt6771/actions/workflows/431277219",
       "head_commit": {
-        "id": "31c0ea8c7f9ee94b1e72d2bac01c041428cbc290",
-        "tree_id": "01e5adfde0ef5743d338d233b98ae3b549f10514",
-        "message": "kernel: build wmt_drv as mt6771 so the SoC identifies correctly\n\nMTK_PLATFORM selects wmt_drv/common_main/platform/<id>.c, and that file returns\nPLATFORM_SOC_CHIP from its header: 0x6765 for mt6765, 0x6771 for mt6771. Building the\ndonor tree's mt6765.c made this board report itself as MT6765, with every timing\ntable and firmware decision following that identity.\n\nImport mt6771.c and include/mt6771.h from the gen3 tree into the donor stack and pin\nMTK_PLATFORM to mt6771 on both paths. WLAN_CHIP_ID stays separate: it selects\nos/linux/plat/mt<id>/ and the donor tree only ships mt6765.\n\nWhether the imported platform file compiles against the donor's wmt_drv is for the\ncompiler to say.",
-        "timestamp": "2026-12-01T08:19:13Z",
+        "id": "1cce0266120ec9af3be234f52bc0432b781bc3af",
+        "tree_id": "074c7a942ed198ff1bcd14bef8af3f2c134bb758",
+        "message": "fetch: bring include/mt-plat/mt6771 with the MT6771 wmt_drv\n\nMTK_PLATFORM=mt6771 makes every vendor Makefile look in\ndrivers/misc/mediatek/include/mt-plat/mt6771/include, and the donor tree only ships\nmt-plat/mt6765, so the replaced wmt_drv would have been compiled against the wrong\nmt-plat headers - or against none. Pull that directory from the same sparse clone.",
+        "timestamp": "2026-12-01T08:26:53Z",
         "author": {
           "name": "kesry",
           "email": "2011939212@qq.com"

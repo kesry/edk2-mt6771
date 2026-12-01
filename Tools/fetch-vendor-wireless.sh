@@ -23,7 +23,7 @@ SRC=${1:?kernel source directory}
 #          os/linux/plat/mt6771 and wmt_drv/common_main/platform/mt6771.c, i.e. the
 #          tree matching this SoC, and the same driver generation that vendor.img
 #          ships as wlan_drv_gen3.ko.
-WIFI_SOURCE=${WIFI_SOURCE:-gen4m}
+WIFI_SOURCE=${WIFI_SOURCE:-mt6771}
 if [ "$WIFI_SOURCE" = "gen3" ]; then
   REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
   BRANCH=${WIFI_BRANCH:-android11}
@@ -33,6 +33,15 @@ else
   REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}
   BRANCH=${WIFI_BRANCH:-lineage-18.1}
   COMMIT=${WIFI_COMMIT:-05edffbaf5085d6ffe6e6ba0afdf3f12ff3ae036}
+  WLAN_DIR=wlan_drv_gen4m
+fi
+if [ "$WIFI_SOURCE" = "mt6771" ]; then
+  # Primary source: the MT6771 tree. Whole connectivity, include and btif come from
+  # there; wlan_drv_gen4m is overlaid from the donor tree afterwards because that is
+  # the generation already proven to compile and probe on 6.12.
+  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
+  BRANCH=${WIFI_BRANCH:-android11}
+  COMMIT=${WIFI_COMMIT:-}
   WLAN_DIR=wlan_drv_gen4m
 fi
 WORK=${WORK:-$PWD/work/vendor-wireless}
@@ -79,7 +88,7 @@ done
 # component built for this SoC, mt6771.c included. Replace wmt_drv with that copy and
 # keep wlan_drv_gen4m from the donor tree, since gen4m is the generation already
 # proven to compile and probe on 6.12.
-if [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ]; then
+if [ "${WIFI_SOURCE}" != "mt6771" ] && [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ]; then
   WMT_GEN3_WORK="${WORK}-gen3-wmt"
   WMT_GEN3_REPO="${WIFI_GEN3_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}"
   WMT_GEN3_BRANCH="${WIFI_GEN3_BRANCH:-android11}"
@@ -106,6 +115,34 @@ if [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ];
     fi
   else
     echo "   WARNING: could not fetch the MT6771 wmt_drv, keeping the donor copy" >&2
+  fi
+fi
+
+# mt6771 mode: overlay wlan_drv_gen4m from the donor tree and build it instead of
+# wlan_drv_gen3, which the MT6771 tree ships but 6.12 cannot take.
+if [ "$WIFI_SOURCE" = "mt6771" ]; then
+  GEN4M_WORK="${WORK}-gen4m"
+  if [ ! -d "$GEN4M_WORK/.git" ]; then
+    rm -rf "$GEN4M_WORK"
+    git clone --depth 1 --filter=blob:none --sparse --branch lineage-18.1 \
+      "${WIFI_GEN4M_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}" \
+      "$GEN4M_WORK" >/dev/null 2>&1
+    git -C "$GEN4M_WORK" sparse-checkout set "${VENDOR_REL}/connectivity/wlan_drv_gen4m" >/dev/null 2>&1
+  fi
+  if [ -d "$GEN4M_WORK/${VENDOR_REL}/connectivity/wlan_drv_gen4m" ]; then
+    rm -rf "${DST}/connectivity/wlan_drv_gen4m"
+    cp -a "$GEN4M_WORK/${VENDOR_REL}/connectivity/wlan_drv_gen4m" "${DST}/connectivity/"
+    echo "   wlan_drv_gen4m overlaid from the donor tree"
+  else
+    echo "ERROR: could not fetch wlan_drv_gen4m" >&2
+    exit 1
+  fi
+  # the MT6771 connectivity Makefile builds gen3; point it at gen4m
+  CONN_MK_SRC="${DST}/connectivity/Makefile"
+  if [ -f "$CONN_MK_SRC" ]; then
+    sed -i 's|obj-y += wlan_drv_gen3/|obj-y += wlan_drv_gen4m/|g' "$CONN_MK_SRC"
+    sed -i 's|obj-\$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen3/|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/|g' "$CONN_MK_SRC"
+    echo "   connectivity/Makefile now builds wlan_drv_gen4m"
   fi
 fi
 

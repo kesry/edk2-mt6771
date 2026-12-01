@@ -307,7 +307,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-${{ vars.WIFI_SOURCE || 'gen4m' }}-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/fetch-vendor-wireless.sh') }}
+          key: kernel-bundle-${{ vars.WIFI_SOURCE || 'mt6771' }}-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/fetch-vendor-wireless.sh') }}
 
       # ccache keeps object files between runs, so a config change or a small
       # patch costs a partial rebuild instead of the full 35 minutes.
@@ -334,7 +334,7 @@ jobs:
           WIFI_VENDOR: 1
           # gen3 = MT6771-native vendor tree (wlan_drv_gen3 for MT6631);
           # gen4m = the MT6765 donor tree kept as a fallback.
-          WIFI_SOURCE: ${{ vars.WIFI_SOURCE || 'gen4m' }}
+          WIFI_SOURCE: ${{ vars.WIFI_SOURCE || 'mt6771' }}
         run: |
           set -o pipefail
           df -h "$GITHUB_WORKSPACE" || true
