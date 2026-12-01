@@ -702,7 +702,7 @@ A3KeysInitialize (
                   &mDevicePath,
                   &gEfiSimpleTextInProtocolGuid,
                   &mTextIn,
-                  &gEfiSimpleTextInExProtocolGuid,
+                  &gEfiSimpleTextInputExProtocolGuid,
                   &mTextInEx,
                   NULL
                   );

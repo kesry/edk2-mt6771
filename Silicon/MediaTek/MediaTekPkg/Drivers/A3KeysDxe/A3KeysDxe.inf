@@ -27,7 +27,7 @@
 [Protocols]
   gEfiDevicePathProtocolGuid
   gEfiSimpleTextInProtocolGuid
-  gEfiSimpleTextInExProtocolGuid
+  gEfiSimpleTextInputExProtocolGuid
   gMtkGpioProtocolGuid
   gMediaTekMT6357PmicProtocolGuid
   gMediaTekMT6358PmicProtocolGuid
