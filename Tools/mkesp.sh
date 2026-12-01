@@ -61,28 +61,30 @@ set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
 
 # ---------------------------------------------------------------------------
 # Boot accounting, following Fedora/RHEL grub2's util/grub.d/08_fallback_counting
-# and 10_reset_boot_success.
+# and 10_reset_boot_success:
 #
 #   a3_counter    set while a kernel is on trial; counted down once per boot
-#   boot_success  1 only after userspace confirmed the boot; GRUB resets it to 0
-#                 at every menu so an unreported boot counts as a failure
+#   boot_success  1 only after userspace confirmed the boot; GRUB resets it to 0 at
+#                 every menu, so an unreported boot counts as a failure
 #
-# Two adaptations: Debian's grubaa64.efi carries no 'increment' module, so the
-# countdown is an elif chain instead of 'decrement a3_counter'; and the two
-# conditions use test's -a instead of '&&', which GRUB's script grammar does not
+# Two adaptations for this firmware: Debian's grubaa64.efi carries no 'increment'
+# module, so the countdown is an elif chain instead of 'decrement a3_counter'; and
+# the conditions use test's -a instead of '&&', which GRUB's script grammar does not
 # have (parser.y declares the token but no production uses it).
 #
 # The ESP is the device this config was loaded from. Every entry below runs
 # 'search --set=root', which repoints $root at the rootfs, and the rootfs has no
-# /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale).
+# /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale), so the counter
+# path has to be anchored explicitly.
+# ---------------------------------------------------------------------------
 set a3esp=$root
 
 # load_env/save_env default to $prefix/grubenv (loadenv.c:56-73) and $prefix is
-# Debian's /EFI/debian here, not where the counter lives, so -f is explicit and
-# $root is pinned to the ESP for the call.
+# Debian's /EFI/debian here, so -f is explicit and $root is pinned to the ESP.
 set a3prev=$root
 set root=$a3esp
 if [ -f /boot/grub/grubenv ]; then load_env -f /boot/grub/grubenv; fi
+set root=$a3prev
 
 set a3rollback=0
 if [ -n "${a3_counter}" -a "${boot_success}" = "0" ]; then
@@ -96,11 +98,16 @@ if [ -n "${a3_counter}" -a "${boot_success}" = "0" ]; then
     elif [ "${a3_counter}" = "1" ]; then
         set a3_counter=0
     fi
+    set a3prev=$root
+    set root=$a3esp
     save_env -f /boot/grub/grubenv a3_counter
+    set root=$a3prev
 fi
 
 # Assume this boot fails until userspace says otherwise.
 set boot_success=0
+set a3prev=$root
+set root=$a3esp
 save_env -f /boot/grub/grubenv boot_success
 set root=$a3prev
 

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Clear the GRUB boot-attempt marker after the rootfs kernel reached userspace.
+# Mark the boot good in GRUB's environment block once userspace is up.
 #
-# GRUB resets boot_success to 0 at every menu and counts down a3_counter while a
+# GRUB resets boot_success to 0 at every menu and counts a3_counter down while a
 # kernel is on trial, so a boot that never reaches userspace falls back to the ESP
-# kernel. This script is the other half of that contract: once userspace is up, mark
-# the boot good and drop the counter, exactly like greenboot-grub2-set-success.
+# kernel. This script is the other half of that contract: set boot_success=1 and drop
+# the counter, exactly like Fedora's greenboot-grub2-set-success.
 set -u
 
 # The ESP is the board's "cache" partition; try the partition label first, then
@@ -46,32 +46,12 @@ fi
 TMP="$MNT/boot/grub/grubenv.new"
 {
 	printf '# GRUB Environment Block\n'
-	# Keep any other variables, drop the two this script owns, then write the
-	# success marker. grep -v on a missing variable simply passes everything.
+	# Keep every other variable, drop the two this script owns, then write the
+	# success marker. Fedora/RHEL grub2 semantics (greenboot-grub2-set-success):
+	# a boot that reached userspace sets boot_success=1 and drops the trial
+	# counter, which is what stops GRUB counting down to a fallback.
 	grep -v '^#' "$ENVF" | grep -v '^[[:space:]]*$' \
 		| grep -v '^a3_counter=' | grep -v '^boot_success=' || true
-	# Fedora/RHEL grub2 semantics (greenboot-grub2-set-success): a boot that
-	# reached userspace sets boot_success=1 and drops the trial counter, which is
-	# what stops GRUB counting down and eventually falling back to the ESP kernel.
-	printf 'boot_success=1\n'
-} > "$TMP"
-
-# grubenv is a fixed 1024-byte block padded with '#'
-size=$(wc -c < "$TMP")
-while [ "$size" -lt 1024 ]; do
-	printf '#' >> "$TMP"
-	size=$((size + 1))
-done
-
-mv "$TMP" "$ENVF"
-sync
-umount "$MNT" 2>/dev/null
-echo "a3-boot-ok: boot marker cleared"
- \
-		| grep -v '^a3_counter=' | grep -v '^boot_success=' || true
-	# Fedora/RHEL grub2 semantics (greenboot-grub2-set-success): a boot that reached
-	# userspace sets boot_success=1 and drops the trial counter, which is what stops
-	# GRUB from counting down and eventually falling back.
 	printf 'boot_success=1\n'
 } > "$TMP"
 

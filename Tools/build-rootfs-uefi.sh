@@ -233,11 +233,19 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
-# a3-boot-ok is deliberately NOT installed. It existed to clear the GRUB boot
-# marker after a successful boot, but the fallback now selects the kernel inside
-# a single menu entry, so nothing on the rootfs side is needed to keep the board
-# booting. Tools/a3-boot-ok.sh and fnnas/a3-boot-ok.service stay in the tree for
-# reference but are not shipped.
+# Boot-success marker. GRUB counts a3_counter down while a kernel is on trial and
+# resets boot_success to 0 at every menu; this service is what tells GRUB the boot
+# reached userspace, following Fedora's greenboot-grub2-set-success. Without it the
+# counter would run to zero and the board would stay on the ESP fallback kernel.
+if [ -f "$SELF_ROOT/Tools/a3-boot-ok.sh" ] && [ -f "$SELF_ROOT/fnnas/a3-boot-ok.service" ]; then
+  install -D -m 0755 "$SELF_ROOT/Tools/a3-boot-ok.sh" "$ROOT/usr/local/sbin/a3-boot-ok"
+  install -D -m 0644 "$SELF_ROOT/fnnas/a3-boot-ok.service" \
+    "$ROOT/etc/systemd/system/a3-boot-ok.service"
+  mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+  ln -sf ../a3-boot-ok.service \
+    "$ROOT/etc/systemd/system/multi-user.target.wants/a3-boot-ok.service"
+  echo "   installed a3-boot-ok (marks the boot good in GRUB's grubenv)"
+fi
 
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then
