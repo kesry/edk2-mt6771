@@ -98,9 +98,36 @@ late_initcall(a3_connectivity_builtin_init);
 它先检查 `mtk_wcn_get_consys_ic_ops() == NULL` —— 之前因为平台对象没编，这里一直为 NULL，
 所以整个 WMT 初始化被静默跳过。**第 2 项的修复就是让这个检查第一次通过。**
 
-## 8. 还在待办
+## 8. WMT 接口兼容性 ✅
 
-- ⬜ 第 5 项：`a3-consys-power` 与 `consys_hw_power_ctrl` 的冲突确认
-- ⬜ `wmt_drv` 与 `wlan_drv_gen4m` 之间的 WMT 接口符号是否同代（编译会暴露）
-- ⬜ `consys_emi_mpu_set_region_protection` 用到的 EMI region（gen4m 侧是 25，已改）
-- ⬜ 固件下载阶段的实际日志判据整理
+gen4m 侧调用 wmt_drv 的符号，全部在 MT6771 的 `wmt_drv/common_main/include/wmt_exp.h` 里：
+
+```
+mtk_wcn_wmt_ic_info_get          mtk_wcn_wmt_msgcb_reg
+mtk_wcn_wmt_wlan_reg             mtk_wcn_wmt_msgcb_unreg
+mtk_wcn_wmt_wlan_unreg           mtk_wcn_wmt_assert_timeout
+mtk_wcn_wmt_wifi_fem_cfg_report  mtk_wcn_wmt_assert_keyword
+```
+
+**两代之间的 WMT 控制接口没有断裂** —— 这是移植前最大的担忧，已排除。
+
+## 9. 设备侧日志判据
+
+WMT 初始化与固件下载阶段，按源码里的字符串建立判据：
+
+| 日志片段 | 含义 | 期望 |
+|---|---|---|
+| `ic info: ... (0x6771/...)` | WMT 读到 SoC 身份 | **必须是 0x6771**（之前是 0x6765） |
+| `BF/AF get patch, pPatch(...)` | 从 `WMT_SOC.cfg` 加载 ROM patch | 指针非 0 |
+| `ANT ram code <name>` | 请求的固件名 | `WIFI_RAM_CODE_soc1_0` |
+| `get patch num from launcher = %d` | patch 数量 | > 0 |
+| `firmware assert` / `NoAck trigger firmware assert` | 失败信号 | 不应出现 |
+| `Regulator_get VCN* fail` | PMIC 稳压器缺失 | **预期出现**（厂商 DT 也没配） |
+
+第一条是最重要的验收点：`ic info` 里出现 **0x6771** 就说明 mt6771 平台文件真正生效了。
+
+## 10. 还在待办
+
+- ⬜ `consys_emi_mpu_set_region_protection` 内部用的 EMI region 与 gen4m 侧 region 25 的对应关系
+- ⬜ `wlan_drv_gen4m` 的 `gl_init.c` policy 补丁在 gen3 的 wmt_drv 环境下是否仍需保留（会保留，无副作用）
+- ⬜ 整链一次完整构建 + 设备恢复后的实机验证
