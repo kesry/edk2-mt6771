@@ -68,6 +68,11 @@ if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # an unrelated reason still gets a second chance.
 if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
     set default=6
+    # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
+    # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
+    # would otherwise boot the fallback forever.
+    set a3_tries=0
+    save_env --file /boot/grub/grubenv a3_tries
 fi
 
 # Print the decision on screen so a wrong default can be diagnosed without a
