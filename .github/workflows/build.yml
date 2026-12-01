@@ -374,7 +374,10 @@ jobs:
     # from that bundle. Wait for it and consume the artifact instead of
     # compiling the kernel twice.
     needs: kernel
-    if: needs.kernel.result == 'success'   # TEMPORARY force: rootfs
+    # Off by default while the WiFi port is being debugged: set the repository
+    # variable BUILD_ROOTFS=1 to build it again. The kernel bundle alone is enough
+    # to test the driver.
+    if: needs.kernel.result == 'success' && vars.BUILD_ROOTFS == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
