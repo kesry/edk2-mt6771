@@ -770,6 +770,10 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
  */
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
+#include "osal.h"
+#include "wmt_dev.h"
+#include "wmt_core.h"
+#include "wmt_lib.h"
 #include "wmt_exp.h"
 
 #define A3_WIFI_DELAY_MS  5000
@@ -782,6 +786,54 @@ static int __init a3_nowifi_setup(char *str)
 	return 1;
 }
 __setup("a3_nowifi", a3_nowifi_setup);
+
+/*
+ * Hand WMT the STP transport configuration.
+ *
+ * This is the other half of what wmt_loader does through /dev/stpwmt before powering
+ * a function on: WMT_IOCTL_SET_STP runs wmt_lib_set_hif() and then submits a
+ * WMT_OPID_HIF_CONF op. Without that op wmt_core_stp_init() bails out at
+ *
+ *   if (!(pctx->wmtInfoBit & WMT_OP_HIF_BIT)) {
+ *           WMT_ERR_FUNC("WMT-CORE: no hif info!\n");
+ *           return -1;
+ *   }
+ *
+ * which is the -1 in the log, after which the power-on sequence unwinds:
+ *
+ *   opfunc_pwr_on(1194):WMT-CORE: wmt_core_stp_init fail (-1)
+ *   wmt_core_ctrl(577):WMT-CORE: wmt_core_ctrl failed: id(5), type(1) iRet:(-1)
+ *
+ * STP_SDIO is the right transport for this board even though WLAN data goes over
+ * AHB: the HIF directory is called ahb_sdioLike, and the STP control channel keeps
+ * the SDIO-style framing.
+ */
+static void a3_wmt_set_stp_hif(void)
+{
+	P_OSAL_OP pOp;
+	P_WMT_HIF_CONF pHif;
+	MTK_WCN_BOOL bRet;
+
+	if (wmt_lib_set_hif(STP_SDIO | (WMT_FM_COMM << 4)) != 0) {
+		WMT_DETECT_PR_ERR("A3: wmt_lib_set_hif failed\n");
+		return;
+	}
+
+	pOp = wmt_lib_get_free_op();
+	if (pOp == NULL) {
+		WMT_DETECT_PR_ERR("A3: no free wmt op\n");
+		return;
+	}
+
+	pOp->op.opId = WMT_OPID_HIF_CONF;
+	pHif = wmt_lib_get_hif();
+	osal_memcpy(&pOp->op.au4OpData[0], pHif, sizeof(WMT_HIF_CONF));
+	pOp->op.u4InfoBit = WMT_OP_HIF_BIT;
+	pOp->signal.timeoutValue = 0;
+
+	bRet = wmt_lib_put_act_op(pOp);
+	WMT_DETECT_PR_INFO("A3: STP hif set, result %d\n", bRet);
+}
 
 static void a3_connectivity_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(a3_connectivity_wq, a3_connectivity_work);
@@ -817,6 +869,8 @@ static void a3_connectivity_work(struct work_struct *work)
 	 * registered its wiphy - phy0 and phy1 show up in /sys/class/ieee80211 - but
 	 * no wlan0 was ever created, because wlanProbe() was never called.
 	 */
+	a3_wmt_set_stp_hif();
+
 	if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_WIFI) == MTK_WCN_BOOL_FALSE)
 		WMT_DETECT_PR_ERR("A3: WIFI func on failed\n");
 	else
