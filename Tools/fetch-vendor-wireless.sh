@@ -948,7 +948,6 @@ static void a3_connectivity_work(struct work_struct *work)
 	chip_id = wmt_plat_get_soc_chipid();
 	WMT_DETECT_PR_INFO("A3: connectivity init, soc chip id 0x%08x\n", chip_id);
 
-	a3_set_patch_info();
 
 	/*
 	 * The return value accumulates every sub-init, and bluetooth and gps both
@@ -957,6 +956,23 @@ static void a3_connectivity_work(struct work_struct *work)
 	 */
 	ret = do_connectivity_driver_init(chip_id);
 	WMT_DETECT_PR_INFO("A3: connectivity init finished, ret %d\n", ret);
+
+	/*
+	 * Set the ROM patch metadata only now. wmt_lib_init() begins with
+	 *
+	 *	osal_memset(&gDevWmt, 0, sizeof(gDevWmt));
+	 *
+	 * (wmt_lib.c:300), which wipes patchNum and pWmtPatchInfo, so filling them in
+	 * before do_connectivity_driver_init() left patch_num == 0 and the flow fell
+	 * back to asking userspace for the patch list - the same 6 s timeout, only now
+	 * with our metadata silently discarded:
+	 *
+	 *	A3: patch info set (ROMv4_be_patch_1_0_hdr.bin @ 00098000, ...)
+	 *	mtk_wcn_soc_sw_init(1264):patch info perpare fail(-1)
+	 *
+	 * Do it after the library is initialised and before the function is powered on.
+	 */
+	a3_set_patch_info();
 
 	/*
 	 * Power the WiFi function on. wmt_func_wifi_on() is what invokes the
