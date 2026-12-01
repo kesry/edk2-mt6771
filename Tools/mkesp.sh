@@ -58,34 +58,54 @@ cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
 set default="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
 
+# If entry A returns an error - 'linux /boot/Image' cannot open or load the file -
+# GRUB re-runs the entries named in 'fallback' in the SAME boot
+# (grub-core/normal/menu.c:416-448). It is the same entry on purpose: A uses the flag
+# below to take its ESP branch on the retry, so no fourth entry is needed.
+# The fallback value is consumed on first use, so this retries exactly once.
+set fallback="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
+
+# Device this config was loaded from, i.e. the ESP. Captured before any 'search',
+# because 'search --set=root' repoints $root at the rootfs. Paths that must land on
+# the ESP use the ($a3esp)/... form.
+set a3esp=$root
+set a3fb=0
+
 # ---------------------------------------------------------------------------
-# Entry A is the normal boot: it runs the kernel in the root filesystem /boot and,
-# if that file cannot be found, boots the known-good kernel carried inside this ESP.
+# A) Normal boot: the kernel in the root filesystem /boot.
 #
-# The 'search' below repoints $root at the rootfs, so the ESP device is captured
-# first as $espdev - the fallback paths are resolved against it.
+# Two ways to end up on the ESP kernel instead, both without writing anything to
+# disk, so every power-on starts here again:
+#   - /boot/Image is missing            -> the else branch below boots it directly
+#   - /boot/Image exists but won't load -> 'linux' errors, GRUB's fallback re-runs
+#                                          this entry with a3fb=1
 #
-# Note: GRUB cannot see a kernel panic. 'linux' returning success only means the
-# image was loaded; if the kernel then panics the board reboots and tries /boot/Image
-# again. Nothing is written to disk anywhere, so every power-on starts the same way.
+# A kernel that loads and then panics is NOT covered: 'linux' already succeeded, so
+# GRUB never sees the panic. That case needs a persistent success marker.
 # ---------------------------------------------------------------------------
 menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
     insmod part_gpt
     insmod ext2
     insmod fat
     insmod search
-    set espdev=$root
-    if search --no-floppy --file --set=root /boot/Image; then
-        if [ -f /boot/a3.dtb ]; then
-            devicetree /boot/a3.dtb
+    if [ "$a3fb" = "0" ]; then
+        if search --no-floppy --file --set=root /boot/Image; then
+            if [ -f /boot/a3.dtb ]; then
+                devicetree /boot/a3.dtb
+            else
+                devicetree ($a3esp)/a3.dtb
+            fi
+            set a3fb=1
+            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
         else
-            devicetree $espdev/a3.dtb
+            echo "A3: /boot/Image not found, booting the ESP kernel"
+            devicetree ($a3esp)/a3.dtb
+            linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
         fi
-        linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
-        echo "A3: /boot/Image not found, booting the ESP kernel"
-        devicetree $espdev/a3.dtb
-        linux $espdev/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        echo "A3: /boot/Image did not load, booting the ESP kernel"
+        devicetree ($a3esp)/a3.dtb
+        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     fi
 }
 
