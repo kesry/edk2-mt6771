@@ -76,10 +76,10 @@ index b50799b2a..c5211f343 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 new file mode 100644
-index 000000000..e76ca8318
+index 000000000..7b7e7a725
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
-@@ -0,0 +1,4646 @@
+@@ -0,0 +1,4656 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree.
@@ -957,9 +957,19 @@ index 000000000..e76ca8318
 +	};
 +
 +	watchdog: toprgu@10007000 {
-+		compatible = "mediatek,toprgu";
++		/*
++		 * Mainline mtk_wdt.c only matches mediatek,mtXXXX-wdt. MT6771's
++		 * TOPRGU is register-compatible with MT8183 (same 0x10007000 base,
++		 * same SW-reset layout) - this is the premise cosmo-linux618 uses
++		 * for the whole MT6771-on-6.18 port. Without this compatible the
++		 * driver never probes, no reset controller is registered, and the
++		 * CONSYS driver fails at devm_reset_control_get_exclusive("mcu")
++		 * with "CONN MCU reset line missing".
++		 */
++		compatible = "mediatek,mt8183-wdt";
 +		reg = <0x00 0x10007000 0x00 0x1000>;
 +		interrupts = <0x00 0x8e 0x00>;
++		#reset-cells = <0x01>;
 +	};
 +
 +	apxgpt@10008000 {
