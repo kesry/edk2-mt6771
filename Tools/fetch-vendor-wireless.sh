@@ -832,6 +832,33 @@ else
   [ -f "$CONN_INIT" ] || { echo "   ERROR: missing $CONN_INIT" >&2; exit 1; }
 fi
 
+# hif_sdio_init() registers an sdio_driver named "mtk_sdio_client", but
+# common_detect/sdio_detect.c registers one with the same name at boot to find the
+# chip, and in built-in mode sdio_detect_exit() never runs to unregister it. The
+# second registration therefore always gets -EBUSY:
+#
+#   [HIF-SDIO][I]hif_sdio_init:sdio_register_driver() fail, ret=-16
+#   [WMT-MOD-INIT][I]do_common_drv_init:common driver init finish:-16
+#   A3: init returned -16, retrying in 5000 ms
+#
+# do_connectivity_driver_init() treats any non-zero return from do_common_drv_init()
+# as fatal:
+#
+#   tmp_ret = do_common_drv_init(chip_id);
+#   if (tmp_ret) { ...; return i_ret; }        <- do_wlan_drv_init() never runs
+#
+# so wlan0 was never created even though mtk_wmt_probe() had succeeded. The error is
+# harmless - the driver is registered either way, and MT6771 uses AXI HIF
+# (CONFIG_MTK_COMBO_WIFI_HIF=axi), not SDIO - so treat EBUSY as success.
+HIFSDIO="${DST}/connectivity/wmt_drv/common_main/linux/hif_sdio.c"
+if [ -f "$HIFSDIO" ] && ! grep -q 'already registered, continuing' "$HIFSDIO"; then
+  sed -i 's|^\t\tHIF_SDIO_INFO_FUNC("sdio_register_driver() fail, ret=%d\\n", ret);$|\t\tHIF_SDIO_INFO_FUNC("sdio_register_driver() fail, ret=%d\\n", ret);\n\tif (ret == -EBUSY) {\n\t\tHIF_SDIO_INFO_FUNC("sdio_register_driver(): already registered, continuing\\n");\n\t\tret = 0;\n\t}|' "$HIFSDIO"
+  grep -q 'already registered, continuing' "$HIFSDIO" || { echo "   ERROR: could not make sdio EBUSY non-fatal" >&2; exit 1; }
+  echo "   treated sdio_register_driver() -EBUSY as success"
+else
+  [ -f "$HIFSDIO" ] || { echo "   ERROR: missing $HIFSDIO" >&2; exit 1; }
+fi
+
 # Mainline has no MT6771 scpsys driver, so the DT's <&scpsys SCP_SYS_CONN> has no
 # provider: mtk-scpsys only matches SoC-specific compatibles and "mediatek,scpsys"
 # is not one of them. devm_clk_get("conn") therefore always fails, and
