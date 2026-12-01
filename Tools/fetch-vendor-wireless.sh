@@ -1010,6 +1010,25 @@ if [ -f "$EMI_DUP" ] && grep -q '^#define ALLOCATE_CONNSYS_EMI_FROM_KO 1$' "$EMI
     echo "   mtk_wcn_consys_hw.c: duplicate gConEmiPhyBase definition disabled"
 fi
 
+# gen3's ACPI_STATE_D0..D3 enum collides with the kernel's ACPI macros.
+#
+#   gl_os.h includes <linux/fb.h> -> <linux/acpi.h>, which defines
+#     #define ACPI_STATE_D0 (u8) 0
+#   then wlan_def.h's enum tries to declare ACPI_STATE_D0 = 0, so the macro expands
+#   inside the enumerator and the compiler reports
+#     error: expected identifier before '(' token at include/acpi/actypes.h:590
+#
+# Rename the vendor enum values to MTK_ACPI_STATE_Dx throughout gen3, leaving the
+# kernel's ACPI macros untouched.
+GEN3_DEF="${DST}/connectivity/${WLAN_DIR}/include/nic/wlan_def.h"
+if [ "$WLAN_DIR" = "wlan_drv_gen3" ] && [ -f "$GEN3_DEF" ] && ! grep -q 'ACPI_STATE_D0 collides' "$GEN3_DEF"; then
+  find "${DST}/connectivity/${WLAN_DIR}" -name '*.c' -o -name '*.h' | while read -r f; do
+    sed -i -E 's/\bACPI_STATE_D([0-3])\b/MTK_ACPI_STATE_D\1/g' "$f"
+  done
+  sed -i '1i/* ACPI_STATE_D0 collides with <linux/acpi.h>; renamed to MTK_ACPI_STATE_Dx */' "$GEN3_DEF"
+  echo "   gen3: ACPI_STATE_Dx renamed to MTK_ACPI_STATE_Dx"
+fi
+
 # Two more 6.12 removals in the MT6771 wmt_drv.
 #
 # 1. thermal_zone_of_device_ops was removed in 5.15 and its registration helper
