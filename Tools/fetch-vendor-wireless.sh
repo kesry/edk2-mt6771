@@ -86,12 +86,24 @@ if [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ];
   if [ ! -d "$WMT_GEN3_WORK/.git" ]; then
     rm -rf "$WMT_GEN3_WORK"
     git clone --depth 1 --filter=blob:none --sparse --branch "$WMT_GEN3_BRANCH" "$WMT_GEN3_REPO" "$WMT_GEN3_WORK" >/dev/null 2>&1
-    git -C "$WMT_GEN3_WORK" sparse-checkout set "${VENDOR_REL}/connectivity/wmt_drv" >/dev/null 2>&1
+    git -C "$WMT_GEN3_WORK" sparse-checkout set "\
+      ${VENDOR_REL}/connectivity/wmt_drv \
+      ${VENDOR_REL}/include/mt-plat/mt6771" >/dev/null 2>&1
   fi
   if [ -d "$WMT_GEN3_WORK/${VENDOR_REL}/connectivity/wmt_drv" ]; then
     rm -rf "${DST}/connectivity/wmt_drv"
     cp -a "$WMT_GEN3_WORK/${VENDOR_REL}/connectivity/wmt_drv" "${DST}/connectivity/"
     echo "   wmt_drv replaced with the MT6771 copy (platform mt6771, SoC id 0x6771)"
+    # MTK_PLATFORM=mt6771 makes the build look in include/mt-plat/mt6771/include.
+    # The donor tree only ships mt-plat/mt6765, so bring the MT6771 headers too.
+    if [ -d "$WMT_GEN3_WORK/${VENDOR_REL}/include/mt-plat/mt6771" ]; then
+      mkdir -p "${DST}/include/mt-plat"
+      rm -rf "${DST}/include/mt-plat/mt6771"
+      cp -a "$WMT_GEN3_WORK/${VENDOR_REL}/include/mt-plat/mt6771" "${DST}/include/mt-plat/"
+      echo "   include/mt-plat/mt6771 imported from the MT6771 tree"
+    else
+      echo "   WARNING: no include/mt-plat/mt6771 in the gen3 tree" >&2
+    fi
   else
     echo "   WARNING: could not fetch the MT6771 wmt_drv, keeping the donor copy" >&2
   fi
