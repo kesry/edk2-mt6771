@@ -6019,7 +6019,7 @@ new file mode 100644
 index 000000000..898ec2774
 --- /dev/null
 +++ b/arch/arm64/kernel/a3-consys-power.c
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,456 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * TEMPORARY bring-up aid for the OPPO A3 (MT6771) CONSYS (MT6631 combo chip).
@@ -6407,14 +6407,61 @@ index 000000000..898ec2774
 +	.proc_write = a3log_write,
 +};
 +
++/*
++ * 'cat /proc/a3consys' used to fail with EIO: the file is created 0200 (write
++ * only) and a3_proc_ops had no .proc_read at all. Make it readable and print the
++ * same register set as 'echo dump', so the state can be read without digging it
++ * back out of dmesg.
++ */
++static ssize_t a3_proc_read(struct file *f, char __user *ubuf,
++			    size_t len, loff_t *off)
++{
++	static const struct {
++		const char *name;
++		unsigned long base;
++		u32 off;
++		u32 size;
++	} regs[] = {
++		{ "infra0_cg_sta", A3_INFRA_AO_BASE, INFRA0_CG_STA, A3_INFRA_AO_SIZE },
++		{ "infra2_cg_sta", A3_INFRA_AO_BASE, INFRA2_CG_STA, A3_INFRA_AO_SIZE },
++		{ "osc_en",        A3_INFRA_AO_BASE, INFRA_AP2CONN_OSC_EN, A3_INFRA_AO_SIZE },
++		{ "emi_map",       A3_INFRA_AO_BASE, INFRA_EMI_MAPPING, A3_INFRA_AO_SIZE },
++		{ "pwr_status",    A3_SPM_BASE, SPM_PWR_STATUS, 0x1000 },
++		{ "conn_pwr_con",  A3_SPM_BASE, CONN_PWR_CON, 0x1000 },
++		{ "mcu",           A3_CONSYS_BASE, 0x00, 0x1000 },
++		{ "wifi",          A3_WIFI_BASE, 0x00, 0x1000 },
++	};
++	char buf[640];
++	int n = 0;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		void __iomem *p = ioremap(regs[i].base, regs[i].size);
++		u32 v = 0;
++
++		if (p) {
++			v = readl(p + regs[i].off);
++			iounmap(p);
++		}
++		n += scnprintf(buf + n, sizeof(buf) - n,
++			       "%-14s 0x%08lx+0x%04x = 0x%08x\n",
++			       regs[i].name, regs[i].base, regs[i].off, v);
++		if (n > sizeof(buf) - 80)
++			break;
++	}
++
++	return simple_read_from_buffer(ubuf, len, off, buf, n);
++}
++
 +static const struct proc_ops a3_proc_ops = {
++	.proc_read = a3_proc_read,
 +	.proc_write = a3_proc_write,
 +};
 +
 +static int __init a3_consys_power_init(void)
 +{
 +	a3_boot_sequence();
-+	if (!proc_create("a3consys", 0200, NULL, &a3_proc_ops))
++	if (!proc_create("a3consys", 0600, NULL, &a3_proc_ops))
 +		pr_warn("A3 CONSYS: cannot create /proc/a3consys\n");
 +	else
 +		pr_info("A3 CONSYS: /proc/a3consys ready (dump|mcu|osc|emi|spmon|rgu|hifon)\n");
