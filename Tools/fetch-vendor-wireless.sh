@@ -974,6 +974,34 @@ else
   [ -f "$MTPLAT" ] || { echo "   ERROR: missing $MTPLAT" >&2; exit 1; }
 fi
 
+# The SoC power-on flow downloads a ROM patch before anything else, and that step is
+# mediated by userspace. mtk_wcn_soc_sw_init() -> mtk_wcn_soc_patch_info_prepare() ->
+# wmt_ctrl_patch_search() -> wmt_ctrl_ul_cmd(), which stores a command, raises
+# gDevWmt.cmdReq and waits 6 s for a reply:
+#
+#   [HIF-SDIO][E]wmt_ctrl_ul_cmd(467):wait signal timeout
+#   [HIF-SDIO][W]wmt_ctrl_patch_search:wmt_ctrl_ul_cmd fail(-2)
+#   [WMT-IC][E]mtk_wcn_soc_sw_init(1264):patch info perpare fail(-1)
+#   [WMT-CORE][E]wmt_core_stp_init(907):p_ic_ops->sw_init fail:-6
+#
+# Only userspace can answer it: wmt_lib_trigger_cmd_signal() is called from the
+# /dev/stpwmt ioctl handler (wmt_dev.c:743/747) and wmt_lib_get_cmd_event() from its
+# read path (:792), i.e. wmt_loader reads the request, downloads the patch and writes
+# the result back. Nothing in this kernel does that, so the wait always times out.
+#
+# Set OPT_DISABLE_ROM_PATCH_DWN so the flow continues with patch_num = 0. This is a
+# diagnostic step, not a fix: the CONNSYS MCU then runs its stock ROM, which may be
+# enough to see whether the rest of the chain (opfunc_pwr_on -> WMT_OPID_WLAN_PROBE ->
+# HifAhbProbe -> wlanProbe) reaches wlan0, but WiFi traffic may still need the patch.
+ICSOC="${DST}/connectivity/wmt_drv/common_main/core/wmt_ic_soc.c"
+if [ -f "$ICSOC" ] && ! grep -q 'OPT_DISABLE_ROM_PATCH_DWN' "$ICSOC"; then
+  sed -i 's|^\t.options = 0,$|\t.options = OPT_DISABLE_ROM_PATCH_DWN,|' "$ICSOC"
+  grep -q 'OPT_DISABLE_ROM_PATCH_DWN' "$ICSOC" || { echo "   ERROR: could not set OPT_DISABLE_ROM_PATCH_DWN" >&2; exit 1; }
+  echo "   ROM patch download disabled (userspace wmt_loader is what runs it)"
+else
+  [ -f "$ICSOC" ] || { echo "   ERROR: missing $ICSOC" >&2; exit 1; }
+fi
+
 # WMT_init() calls wmt_lib_deinit() from its error label even when wmt_lib_init()
 # itself failed. wmt_lib_deinit() walks state that wmt_lib_init() only allocates on
 # success, so the cleanup dereferences NULL and panics:
