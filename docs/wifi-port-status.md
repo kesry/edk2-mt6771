@@ -1041,3 +1041,34 @@ donor 树（kobe2/gen4m）源码里不含固件 blob。
 **要继续推进固件下载，必须拿到一份真正的 connac 格式 `WIFI_RAM_CODE_soc1_0`**
 （来自其它使用 gen4m 的 MT6765/MT6771 机型的 vendor 分区）。这超出了当前镜像取证范围，
 属于外部资源依赖。
+
+## System.map 确认实际编译的固件下载路径（Round 42 终）
+
+从 run 419 的 kernel-boot bundle 里解出 `System.map-6.12.115`，检查固件相关符号：
+
+```
+ffff800080c98dc0 T wlanImageSectionConfig        ← 编译进去了
+ffff800080c9a390 T wlanGetConnacTailerInfo       ← 编译进去了
+ffff800080c9a62c T wlanConnacFormatDownload      ← 编译进去了
+（无）wlanFwDwnloadHandler / DividDownload / kalGetFwLoadAddress
+```
+
+这证明实际生效的下载路径是：
+
+```
+wlanDownloadFW (common/wlan_lib.c:760)
+  → chip_info->fw_dl_ops->downloadFirmware
+    = wlanConnacFormatDownload (connac.c:265)
+      → wlanGetConnacTailerInfo()  解析文件末尾 36 字节 TAILER_COMMON_FORMAT_T
+      → ucRegionNum=0（gen3 固件）→ 下载 0 个 section
+      → 空固件 → MT6631 起不来
+```
+
+而不是 `nicpmSetAcpiPowerD0` 里那段 full download（那个 `#if CFG_ENABLE_FW_DIVIDED_DOWNLOAD`
+路径没编译，因为该宏未定义）。
+
+### 静态结论最终定稿
+
+驱动代码侧已全部完成且自洽（编译、链接、符号、初始化链、chip-id、时序，全有源码与
+System.map 证据）。固件侧是**数据不兼容**：A3 镜像里唯一的 WiFi 固件是 gen3/MTKE 格式，
+gen4m/connac 无法解析其内容。这不是代码 bug，需要外部提供 connac 格式固件才能继续。
