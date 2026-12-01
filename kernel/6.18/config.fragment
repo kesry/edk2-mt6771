@@ -75,3 +75,8 @@ CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 CONFIG_NLS_UTF8=y
 
+
+# cosmo CONSYS WMT needs the MT6397 RTC header; a module (=m) does not define
+# CONFIG_RTC_DRV_MT6397 for #ifdef, so wmt_detect_pwr.c falls back to a vendor-only
+# mtk_rtc.h that we do not ship. Built-in y is what cosmo uses.
+CONFIG_RTC_DRV_MT6397=y
