@@ -938,3 +938,51 @@ ip link set wlan0 up        # 关键！触发固件下载
 dmesg | grep -iE 'download|firmware|ram code|assert'
 iw dev wlan0 scan           # 验证扫描
 ```
+
+## 静态确证的固件不兼容（最重要的一条）
+
+`WIFI_RAM_CODE_6759` 与 gen4m/connac 期待的 `WIFI_RAM_CODE_soc1_0` **格式不同**。
+
+### 证据：用 connac 的 tailer 结构解析固件尾部
+
+`include/chips/fw_dl.h:121` 的 `TAILER_COMMON_FORMAT_T`（36 字节）：
+
+```
+offset 0:  ucChipInfo, 1: ucEcoCode, 2: ucRegionNum, 3-4: format, 5-6: rsvd
+offset 7-16:  aucRamVersion[10]
+offset 17-31: aucRamBuiltDate[15]
+offset 32-35: u4CRC
+```
+
+vendor.img 的 `WIFI_RAM_CODE_6759` 最后 36 字节实测：
+
+```
+00 00 00 00 00 00 00 00 ... 8d 1a 00 00 04 00 06 00 16 52 00 00 ...
+ucChipInfo=0, ucRegionNum=0, aucRamVersion 全 0, aucRamBuiltDate 是二进制
+```
+
+**这不是 connac tailer 格式** —— 它是 gen3 固件（A3 厂商 BSP 用 wlan_drv_gen3）。
+
+### 后果
+
+`wlanGetConnacTailerInfo()`（fw_dl.c:1602）：
+
+```c
+if (prComTailer->ucRegionNum > MAX_FWDL_SECTION_NUM) return FAILURE;
+```
+
+`ucRegionNum=0` **不触发失败**（只检查 > MAX），函数返回 SUCCESS，但
+`wlanImageSectionDownloadStage()` 下载 **0 个 section** → 空固件 → MT6631 不会启动。
+
+### 这是静态移植的硬边界
+
+驱动代码已全部自洽（run 419 编译成功），但固件内容与驱动代不匹配：
+- gen4m/connac 需要带 connac tailer 的 `WIFI_RAM_CODE_soc1_0`
+- 镜像里只有 gen3 格式的 `WIFI_RAM_CODE_6759`
+- 简单别名（我们做的）只能让 request_firmware 成功，无法让固件真正工作
+
+### 后续选项（需设备/新固件，静态无法解决）
+
+1. 找一份真正的 connac 格式 `WIFI_RAM_CODE_soc1_0`（从其它 MT6771+gen4m 机型提取）
+2. 或切换到 gen3 驱动（但 6.12 兼容性未验证，用户已指出不可行）
+3. 或让 gen3 固件经 gen4m 下载（需重写 fw_dl 层适配 gen3 格式，工作量大）
