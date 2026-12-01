@@ -12,6 +12,8 @@ set -eu
 
 OUT=esp.img
 KERNEL=""
+A3KERNEL=""
+A3DTB=""
 INITRD=""
 GRUBEFI=""
 HOSTDTB=""
@@ -21,8 +23,8 @@ RAMOOPSDTB=""
 DTB=""
 SIZE_MB=400
 
-usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-s sizeMB]" >&2; exit 1; }
-while getopts "o:k:i:g:H:O:S:M:d:s:" opt; do
+usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-A a3-Image] [-B a3.dtb] [-s sizeMB]" >&2; exit 1; }
+while getopts "o:k:i:g:H:O:S:M:d:A:B:s:" opt; do
   case "$opt" in
     o) OUT="$OPTARG" ;;
     k) KERNEL="$OPTARG" ;;
@@ -33,6 +35,8 @@ while getopts "o:k:i:g:H:O:S:M:d:s:" opt; do
     S) SLOWDTB="$OPTARG" ;;
     M) RAMOOPSDTB="$OPTARG" ;;
     d) DTB="$OPTARG" ;;
+    A) A3KERNEL="$OPTARG" ;;
+    B) A3DTB="$OPTARG" ;;
     s) SIZE_MB="$OPTARG" ;;
     *) usage ;;
   esac
@@ -56,6 +60,24 @@ set default=0
 
 # Text terminal works with the firmware GOP; Debian kernels also have
 # CONFIG_FB_EFI=y and draw on the same framebuffer.
+# ---------------------------------------------------------------------------
+# 0) A3 kernel carried inside this ESP. The root filesystem /boot is not used,
+#    so a broken /boot/Image cannot stop the board from booting and a new
+#    kernel can be tested by flashing the ESP alone.
+# ---------------------------------------------------------------------------
+menuentry "0) A3 kernel from ESP (WiFi test)" {
+    insmod part_gpt
+    insmod fat
+    insmod search
+    if search --no-floppy --file --set=root /a3-Image; then
+        devicetree /a3.dtb
+        linux /a3-Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo "a3-Image not found on the ESP"
+        sleep 5
+    fi
+}
+
 terminal_output console
 
 # NOTE: do not hardcode hd numbers. This firmware also exposes a RAM disk
@@ -219,6 +241,14 @@ mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
+if [ -n "$A3KERNEL" ] && [ -f "$A3KERNEL" ]; then
+  mcopy -i "$OUT" "$A3KERNEL" ::/a3-Image
+  echo "   ESP carries the A3 kernel: $(basename "$A3KERNEL")"
+fi
+if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
+  mcopy -i "$OUT" "$A3DTB" ::/a3.dtb
+  echo "   ESP carries the A3 device tree: $(basename "$A3DTB")"
+fi
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb

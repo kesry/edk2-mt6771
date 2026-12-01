@@ -169,9 +169,9 @@ fi
 echo "== building ESP =="
 if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
   if [ -n "$HOSTDTB" ]; then
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -M "$RAMOOPSDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -M "$RAMOOPSDTB" -k "$VMLINUZ" -i "$INITRD" ${A3KERNEL:+-A "$A3KERNEL"} ${A3DTB:+-B "$A3DTB"} -s "$SIZE_MB"
   else
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" ${A3KERNEL:+-A "$A3KERNEL"} ${A3DTB:+-B "$A3DTB"} -s "$SIZE_MB"
   fi
 else
   sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
