@@ -6815,10 +6815,10 @@ index 3615a761b..79a1052fd 100644
 +obj-$(CONFIG_DRM_PANEL_A3_NT36672) += panel-a3-nt36672.o
 diff --git a/drivers/gpu/drm/panel/panel-a3-nt36672.c b/drivers/gpu/drm/panel/panel-a3-nt36672.c
 new file mode 100644
-index 000000000..9ccdda757
+index 000000000..9dc96c4ad
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-a3-nt36672.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,288 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * JDI nt36672 1080x2280 DSI video-mode panel as used on the OPPO A3 (P7771).
@@ -6976,13 +6976,19 @@ index 000000000..9ccdda757
 +	return 0;
 +}
 +
++/* mipi_dsi_dcs_write_seq() was removed in 6.18; use the buffer form. */
++static int a3_dcs_write_cmd(struct mipi_dsi_device *dsi, u8 cmd)
++{
++	return mipi_dsi_dcs_write_buffer(dsi, &cmd, 1);
++}
++
 +static int a3_panel_disable(struct drm_panel *panel)
 +{
 +	struct a3_panel *ctx = to_a3_panel(panel);
 +
-+	mipi_dsi_dcs_write_seq(ctx->dsi, MIPI_DCS_SET_DISPLAY_OFF);
++	a3_dcs_write_cmd(ctx->dsi, MIPI_DCS_SET_DISPLAY_OFF);
 +	msleep(20);
-+	mipi_dsi_dcs_write_seq(ctx->dsi, MIPI_DCS_ENTER_SLEEP_MODE);
++	a3_dcs_write_cmd(ctx->dsi, MIPI_DCS_ENTER_SLEEP_MODE);
 +	msleep(120);
 +	return 0;
 +}
@@ -9273,10 +9279,10 @@ index 000000000..47745ebce
 +static const u8 a3_pullsel_w[A3_NPINS] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
 diff --git a/drivers/pinctrl/mediatek/pinctrl-a3.c b/drivers/pinctrl/mediatek/pinctrl-a3.c
 new file mode 100644
-index 000000000..1ac36cec4
+index 000000000..c8cc25c87
 --- /dev/null
 +++ b/drivers/pinctrl/mediatek/pinctrl-a3.c
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,244 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * OPPO A3 (MT6771) pin controller / GPIO driver.
