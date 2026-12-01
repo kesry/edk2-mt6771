@@ -832,6 +832,35 @@ else
   [ -f "$CONN_INIT" ] || { echo "   ERROR: missing $CONN_INIT" >&2; exit 1; }
 fi
 
+# Mainline has no MT6771 scpsys driver, so the DT's <&scpsys SCP_SYS_CONN> has no
+# provider: mtk-scpsys only matches SoC-specific compatibles and "mediatek,scpsys"
+# is not one of them. devm_clk_get("conn") therefore always fails, and
+# consys_clk_get_from_dts() returned that error, which aborted mtk_wmt_probe()
+# before atomic_set(&g_probe_called, 1). mtk_wcn_consys_hw_init() then spun its
+# 100 x 50 ms retry loop and the whole connectivity init stalled:
+#
+#   [WMT-CONSYS-HW][E]consys_clk_get_from_dts(370):[CCF]cannot get clk_scp_conn_main clock.
+#   [WMT-CONSYS-HW][I]mtk_wcn_consys_hw_init:g_probe_called = 0, retry = 1..19
+#
+# The CONN domain is already powered on by arch/arm64/kernel/a3-consys-power.c
+# before this runs (the boot log shows CONN_PWR_CON / PWR_ACK), so the clock is not
+# needed here. Keep CONSYS_PWR_ON_OFF_API_AVAILABLE=1 - its alternative is the raw
+# SPM branch with unbounded "while (value == 0)" ack waits - and make the clock
+# optional instead.
+MTPLAT="${DST}/connectivity/wmt_drv/common_main/platform/mt6771.c"
+if [ -f "$MTPLAT" ] && ! grep -q 'continuing without it' "$MTPLAT"; then
+  # Replace both lines of the error branch: keeping "return PTR_ERR(...)" after a
+  # "return 0" would leave unreachable code behind.
+  sed -i 's|^\t\tWMT_PLAT_PR_ERR("\[CCF\]cannot get clk_scp_conn_main clock.\\n");$|\t\tWMT_PLAT_PR_INFO("[CCF]no clk_scp_conn_main provider (no MT6771 scpsys driver), continuing without it\\n");\n\t\tclk_scp_conn_main = NULL;|' "$MTPLAT"
+  sed -i 's|^\t\treturn PTR_ERR(clk_scp_conn_main);$|\t\treturn 0;|' "$MTPLAT"
+  sed -i 's|^\t\tiRet = clk_prepare_enable(clk_scp_conn_main);$|\t\tif (clk_scp_conn_main)\n\t\t\tiRet = clk_prepare_enable(clk_scp_conn_main);|' "$MTPLAT"
+  sed -i 's|^\t\tclk_disable_unprepare(clk_scp_conn_main);$|\t\tif (clk_scp_conn_main)\n\t\t\tclk_disable_unprepare(clk_scp_conn_main);|' "$MTPLAT"
+  grep -q 'continuing without it' "$MTPLAT" || { echo "   ERROR: could not make clk_scp_conn_main optional" >&2; exit 1; }
+  echo "   made clk_scp_conn_main optional (no MT6771 scpsys provider)"
+else
+  [ -f "$MTPLAT" ] || { echo "   ERROR: missing $MTPLAT" >&2; exit 1; }
+fi
+
 # WMT_init() calls wmt_lib_deinit() from its error label even when wmt_lib_init()
 # itself failed. wmt_lib_deinit() walks state that wmt_lib_init() only allocates on
 # success, so the cleanup dereferences NULL and panics:
