@@ -27,10 +27,6 @@ on:
         description: "Build the A3 mainline kernel (slow, ~30 min)"
         type: boolean
         default: false
-      esp_uses_current_kernel:
-        description: "Put THIS run's kernel in the ESP instead of the released one (recovery)"
-        type: boolean
-        default: false
       build_rootfs:
         description: "Build a flashable fnOS rootfs with our kernel (slow)"
         type: boolean
@@ -182,10 +178,8 @@ jobs:
   esp:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    # Normally the ESP carries the *released* kernel as its rollback, so it does not
-    # need the kernel job. It waits anyway because esp_uses_current_kernel can ask for
-    # this run's build instead, which is what a recovery image needs.
-    needs: kernel
+    # No dependency on the kernel job: the ESP carries the *released* kernel as its
+    # rollback entry, not the one this run builds, so the two run in parallel.
     env:
       # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
       # A repository variable is used instead of a dispatch input because inputs
@@ -234,29 +228,17 @@ jobs:
       # The ESP always carries the released kernel as a rollback, not the kernel
       # this run just built: the freshly built one is what gets installed into the
       # rootfs /boot and booted by entry A, so the ESP copy must stay known-good.
-      - name: Fetch this run's kernel for the ESP
-        if: ${{ inputs.esp_uses_current_kernel }}
-        uses: actions/download-artifact@v4
-        with:
-          name: kernel-boot-${{ github.run_number }}
-          path: kernel-dl
-
       - name: Fetch the released kernel for the ESP
         id: a3k
         run: |
           set -e
+          URL="https://github.com/kesry/edk2-mt6771/releases/download/kernel/a3-kernel-boot.tar.gz"
           mkdir -p kernel-bundle
-          if [ -f kernel-dl/a3-kernel-boot.tar.gz ]; then
-            cp kernel-dl/a3-kernel-boot.tar.gz kernel-bundle/
-            echo "   using THIS run's kernel (recovery image)"
-          else
-            URL="https://github.com/kesry/edk2-mt6771/releases/download/kernel/a3-kernel-boot.tar.gz"
-            if ! curl -fL --retry 3 --retry-all-errors -o kernel-bundle/a3-kernel-boot.tar.gz "$URL"; then
-              echo "::error::cannot fetch $URL - publish the kernel release first" >&2
-              exit 1
-            fi
-            echo "   using the released kernel"
+          if ! curl -fL --retry 3 --retry-all-errors -o kernel-bundle/a3-kernel-boot.tar.gz "$URL"; then
+            echo "::error::cannot fetch $URL - publish the kernel release first" >&2
+            exit 1
           fi
+          echo "   using the released kernel"
           tar xzf kernel-bundle/a3-kernel-boot.tar.gz -C kernel-bundle
           ls -lh kernel-bundle/boot/Image kernel-bundle/boot/a3.dtb
           echo "sha=$(sha256sum kernel-bundle/boot/Image | cut -c1-16)" >> "$GITHUB_OUTPUT"
