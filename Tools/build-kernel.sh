@@ -101,10 +101,17 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   else
     WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=6765"
   fi
-  WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
+  # wmt_drv/Makefile guards the platform object with
+#   ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
+#       $(MODULE_NAME)-objs += common_main/platform/$(MTK_PLATFORM).o
+# and that variable never reached the vendor pre-compile, so no platform/mt*.o was
+# ever built and mtk_wcn_get_consys_ic_ops() stayed the weak NULL stub. The pattern
+# carries literal quotes because Kconfig string values keep them.
+WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
 MTK_COMBO_CHIP=CONNAC \
 MTK_PLATFORM=$WIFI_MTK_PLATFORM \
 $WIFI_CHIP_ID_VAR \
+CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"' \
 MTK_ANDROID_WMT=y \
 AUTOCONF_H=$SRC/include/generated/autoconf.h"
 fi
