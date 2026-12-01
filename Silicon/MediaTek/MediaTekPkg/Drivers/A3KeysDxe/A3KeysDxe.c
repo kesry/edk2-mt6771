@@ -49,6 +49,25 @@
 
 #define A3_GPIO_BASE  0x10005000u
 
+//
+// The input-enable (IES) bit is NOT in the GPIO bank. It lives in the per-bank
+// syscfg, selected by the ip_num field of the vendor pin tables:
+//
+//   A3-8.1-kernel-source drivers/pinctrl/mediatek/pinctrl-mtk-mt6771.h
+//     mtk_pin_info_ies[]  pin 20 -> offset 0x000, bit 3, ip 2
+//                         pin 94 -> offset 0x000, bit 2, ip 6
+//   arch/arm64/boot/dts/mediatek/mt6771.dts
+//     mediatek,pctl-regmap = <&syscfg_pctl_a>, <&syscfg_pctl_0>,
+//                            <&syscfg_pctl_1>, ... <&syscfg_pctl_7>
+//   so ip 2 = syscfg_pctl_1 = 0x11E80000 and ip 6 = syscfg_pctl_5 = 0x11D20000
+//
+// Writing both bits into 0x10005000 + 0x000 (the DIR register) enabled nothing,
+// which is why the DIN reads never saw a key.
+//
+#define A3_IOCFG_IP2_BASE  0x11E80000u   /* syscfg_pctl_1, pin 20's bank */
+#define A3_IOCFG_IP6_BASE  0x11D20000u   /* syscfg_pctl_5, pin 94's bank */
+#define A3_IES_OFFSET      0x000u
+
 // Pin numbers, from the vendor board DTS:
 //   keypad,volume-up   = <&pio 20 0x00>;
 //   keypad,volume-down = <&pio 94 0x00>;
@@ -595,12 +614,18 @@ A3KeysInitPins (
     mGpio->SetMode (Pins[i], GPIO_MODE_MAIN_FUNCTION);
     mGpio->SetDir  (Pins[i], TRUE);          // TRUE = input
     //
-    // No SetPupd here. This SoC's MTK_GPIO_PUPD_TABLE is empty
-    // (MtkGpioImplLib.c:19), so the call cannot change anything, and the board
-    // pulls these lines up externally: the vendor keypad driver reads them
-    // as-is and reports the key when the level is 0.
+    // No SetPupd here: this SoC's MTK_GPIO_PUPD_TABLE is empty
+    // (MtkGpioImplLib.c:19) and the board pulls these lines up externally, so
+    // the vendor keypad driver reads the level as-is and reports a press on 0.
     //
   }
+
+  //
+  // Enable the input buffer for both pins. Without IES the pad never samples the
+  // line and DIN reads as a constant.
+  //
+  MmioOr32 (A3_IOCFG_IP2_BASE + A3_IES_OFFSET, (UINT32)(1u << VOL_UP_IES_BIT));
+  MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << VOL_DN_IES_BIT));
 }
 
 STATIC
