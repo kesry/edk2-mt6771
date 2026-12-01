@@ -40,6 +40,11 @@
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   MediaTekPkg/Drivers/Mt6771MmcHostDxe/Mt6771MmcHostDxe.inf
   MediaTekPkg/Drivers/Mt6771MmcDiagDxe/Mt6771MmcDiagDxe.inf
+  # Volume up/down and power as a UEFI keyboard. GRUB reads its input from the
+  # UEFI console and this board has no other keys, so without this module the
+  # menu cannot be operated at all. It was missing from this DSC while a3.dsc
+  # already had it, which is why the volume keys did nothing in GRUB.
+  MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   EmbeddedPkg/Universal/MmcDxe/MmcDxe.inf
 
 !include Silicon/MediaTek/MT8183Pkg/MT8183.dsc
