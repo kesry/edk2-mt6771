@@ -31,6 +31,7 @@
   UefiLib
 
 [Protocols]
+  gEfiConsoleInDeviceGuid
   gEfiDevicePathProtocolGuid
   gEfiSimpleTextInProtocolGuid
   gEfiSimpleTextInputExProtocolGuid

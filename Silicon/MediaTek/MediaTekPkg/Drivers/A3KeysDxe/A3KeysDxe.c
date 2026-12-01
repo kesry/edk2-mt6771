@@ -42,6 +42,7 @@
 #include <Library/UefiDriverEntryPoint.h>
 #include <Library/UefiLib.h>
 
+#include <Guid/ConsoleInDevice.h>
 #include <Guid/GlobalVariable.h>
 #include <Protocol/MtkGpio.h>
 
@@ -857,6 +858,18 @@ A3KeysInitialize (
                   &mTextIn,
                   &gEfiSimpleTextInputExProtocolGuid,
                   &mTextInEx,
+                  //
+                  // Mark the handle as a console-in device ourselves.
+                  //
+                  // ConSplitterDxe's ConSplitterStart() opens this GUID BY_DRIVER on the
+                  // controller and returns early when the handle does not carry it, so
+                  // without it the device never joins TextInList/TextInExList and the
+                  // aggregated console GRUB reads contains no keys. ConPlatformDxe is
+                  // what normally installs the GUID, but only for device paths already
+                  // listed in ConIn - one more thing to depend on that we do not need.
+                  //
+                  &gEfiConsoleInDeviceGuid,
+                  NULL,
                   NULL
                   );
   if (EFI_ERROR (Status)) {

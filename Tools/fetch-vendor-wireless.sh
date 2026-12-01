@@ -804,9 +804,31 @@ __setup("a3_nowifi", a3_nowifi_setup);
  *   opfunc_pwr_on(1194):WMT-CORE: wmt_core_stp_init fail (-1)
  *   wmt_core_ctrl(577):WMT-CORE: wmt_core_ctrl failed: id(5), type(1) iRet:(-1)
  *
- * STP_SDIO is the right transport for this board even though WLAN data goes over
- * AHB: the HIF directory is called ahb_sdioLike, and the STP control channel keeps
- * the SDIO-style framing.
+ * STP_SDIO cannot work here. It selects WMT_HIF_SDIO, whose block in
+ * wmt_core_stp_init() calls mtk_wcn_hif_sdio_wmt_control(WMT_SDIO_FUNC_STP, TRUE),
+ * and hif_sdio_stp_on() only accepts the SDIO combo chip ids it hardcodes
+ * (MT6620/6628/6630/6632/6619/6618). MT6771's CONNAC is AHB-attached and has no SDIO
+ * function, so it fails with -8 every time:
+ *
+ *   hif_sdio_stp_on:no supported func probed          (x10)
+ *   wmt_ctrl_sdio_func(1039):... fail(-8)
+ *   wmt_core_stp_init(819):turn on SDIO_FUNC_STP func fail (-8)
+ *   opfunc_pwr_on(1194):wmt_core_stp_init fail (-3)
+ *
+ * and opfunc_func_on() gives up before the WiFi branch:
+ *
+ *   if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] != DRV_STS_FUNC_ON) {
+ *           iRet = opfunc_pwr_on(pWmtOp);
+ *           if (iRet) { ...; return -3; }
+ *   }
+ *   ...
+ *   if (drvType == WMTDRV_TYPE_WIFI) { pOp->op.opId = WMT_OPID_WLAN_PROBE; ... }
+ *
+ * STP_BTIF_FULL selects WMT_HIF_BTIF, which skips the SDIO block and the UART
+ * baudrate block, leaving STP_OPEN, STP_CONF and wmt_core_hw_check(). hw_check only
+ * reads GEN_HCR through opfunc_reg_rw -> wmt_core_reg_rw_raw, i.e. the register
+ * window, not STP - so the sequence can complete and the WiFi branch finally
+ * submits WMT_OPID_WLAN_PROBE.
  */
 static void a3_wmt_set_stp_hif(void)
 {
@@ -814,7 +836,7 @@ static void a3_wmt_set_stp_hif(void)
 	P_WMT_HIF_CONF pHif;
 	MTK_WCN_BOOL bRet;
 
-	if (wmt_lib_set_hif(STP_SDIO | (WMT_FM_COMM << 4)) != 0) {
+	if (wmt_lib_set_hif(STP_BTIF_FULL | (WMT_FM_COMM << 4)) != 0) {
 		WMT_DETECT_PR_ERR("A3: wmt_lib_set_hif failed\n");
 		return;
 	}
