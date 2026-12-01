@@ -56,57 +56,21 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
-set default="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
+set default="A) A3 kernel from ESP (recovery, no WiFi stack)"
 
-# If entry A returns an error - 'linux /boot/Image' cannot open or load the file -
-# GRUB re-runs the entries named in 'fallback' in the SAME boot
-# (grub-core/normal/menu.c:416-448). It is the same entry on purpose: A uses the flag
-# below to take its ESP branch on the retry, so no fourth entry is needed.
-# The fallback value is consumed on first use, so this retries exactly once.
-set fallback="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
-
-# Device this config was loaded from, i.e. the ESP. Captured before any 'search',
-# because 'search --set=root' repoints $root at the rootfs. Paths that must land on
-# the ESP use the ($a3esp)/... form.
-set a3esp=$root
-set a3fb=0
 
 # ---------------------------------------------------------------------------
-# A) Normal boot: the kernel in the root filesystem /boot.
-#
-# Two ways to end up on the ESP kernel instead, both without writing anything to
-# disk, so every power-on starts here again:
-#   - /boot/Image is missing            -> the else branch below boots it directly
-#   - /boot/Image exists but won't load -> 'linux' errors, GRUB's fallback re-runs
-#                                          this entry with a3fb=1
-#
-# A kernel that loads and then panics is NOT covered: 'linux' already succeeded, so
-# GRUB never sees the panic. That case needs a persistent success marker.
+# A) TEMPORARY recovery entry. See the note inside.
 # ---------------------------------------------------------------------------
-menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
+menuentry "A) A3 kernel from ESP (recovery, no WiFi stack)" {
     insmod part_gpt
-    insmod ext2
     insmod fat
     insmod search
-    if [ "$a3fb" = "0" ]; then
-        if search --no-floppy --file --set=root /boot/Image; then
-            if [ -f /boot/a3.dtb ]; then
-                devicetree /boot/a3.dtb
-            else
-                devicetree ($a3esp)/a3.dtb
-            fi
-            set a3fb=1
-            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        else
-            echo "A3: /boot/Image not found, booting the ESP kernel"
-            devicetree ($a3esp)/a3.dtb
-            linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        fi
-    else
-        echo "A3: /boot/Image did not load, booting the ESP kernel"
-        devicetree ($a3esp)/a3.dtb
-        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    fi
+    # TEMPORARY recovery entry: the rootfs /boot/Image currently panics mid-boot and
+    # GRUB cannot fall back from a panic, so this boots the kernel carried in the ESP.
+    # oops=panic is deliberately absent so a survivable oops does not reboot the board.
+    devicetree ($a3esp)/a3.dtb
+    linux ($a3esp)/a3-Image a3_kernel=recovery a3_nowifi=1 root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
 }
 
 # ---------------------------------------------------------------------------

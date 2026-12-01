@@ -751,16 +751,37 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
  * same call at boot. wmt_plat_get_soc_chipid() returns PLATFORM_SOC_CHIP, which
  * wmt_detect_set_chip_type() maps to WMT_CHIP_TYPE_SOC, and that is what makes
  * wmt_plat_alps call mtk_wcn_consys_hw_init() and register the platform driver.
+ *
+ * 'a3_nowifi' on the kernel command line skips this entirely. The board can only be
+ * recovered by reflashing the ESP, so there has to be a way to start the very same
+ * kernel with the vendor stack left alone: without it, a fault inside this initcall
+ * becomes a reboot loop that nothing running on the device can break out of.
  */
+static int a3_wifi_disabled;
+
+static int __init a3_nowifi_setup(char *str)
+{
+	a3_wifi_disabled = 1;
+	return 1;
+}
+__setup("a3_nowifi", a3_nowifi_setup);
+
 static int __init a3_connectivity_builtin_init(void)
 {
-	UINT32 chip_id = wmt_plat_get_soc_chipid();
+	UINT32 chip_id;
 	int ret;
+
+	if (a3_wifi_disabled) {
+		WMT_DETECT_PR_INFO("A3: a3_nowifi given, skipping the connectivity init\n");
+		return 0;
+	}
 
 	if (mtk_wcn_get_consys_ic_ops() == NULL) {
 		WMT_DETECT_PR_ERR("A3: no consys ic ops (platform file not built?), skipping init\n");
 		return 0;
 	}
+
+	chip_id = wmt_plat_get_soc_chipid();
 	WMT_DETECT_PR_INFO("A3: built-in init, soc chip id 0x%08x\n", chip_id);
 	ret = do_connectivity_driver_init(chip_id);
 	WMT_DETECT_PR_INFO("A3: built-in init done, ret %d\n", ret);
