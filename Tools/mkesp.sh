@@ -63,7 +63,19 @@ set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
 # see the panic itself, so the previous attempt leaves a marker in grubenv.
 # If the marker is still set when the menu comes up, that attempt did not
 # reach the ESP entry, which is the only one that clears it.
-if [ -f /boot/grub/grubenv ]; then load_env -f /boot/grub/grubenv; fi
+# Capture the device this config was loaded from: that is the ESP. Every menu
+# entry below runs 'search --set=root', which repoints $root at the rootfs, and the
+# rootfs has no /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale),
+# so a counter save after a search would target a path that does not exist.
+set a3esp=$root
+
+# load_env/save_env here take no -f option, and their default path is
+# $root/boot/grub/grubenv. Pin $root to the ESP around them instead of passing -f.
+set a3prev=$root
+set root=$a3esp
+if [ -f /boot/grub/grubenv ]; then load_env; fi
+set root=$a3prev
+
 if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
@@ -73,7 +85,10 @@ if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
     # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
     # would otherwise boot the fallback forever.
     set a3_tries=0
-    save_env -f /boot/grub/grubenv a3_tries
+    set a3prev=$root
+    set root=$a3esp
+    save_env a3_tries
+    set root=$a3prev
 fi
 
 
@@ -120,7 +135,10 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
             devicetree $espdev/a3-otg.dtb
         fi
         if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
-        save_env -f /boot/grub/grubenv a3_tries
+        set a3prev=$root
+        set root=$a3esp
+        save_env a3_tries
+        set root=$a3prev
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "No /boot/Image found, using the ESP kernel"
@@ -233,13 +251,19 @@ menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
     set espdev=$root
     if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
         set a3_tries=0
-        save_env -f /boot/grub/grubenv a3_tries
+        set a3prev=$root
+        set root=$a3esp
+        save_env a3_tries
+        set root=$a3prev
         echo "A3: two attempts failed, booting the ESP kernel"
         devicetree /a3.dtb
         linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
-        save_env -f /boot/grub/grubenv a3_tries
+        set a3prev=$root
+        set root=$a3esp
+        save_env a3_tries
+        set root=$a3prev
         if search --no-floppy --file --set=root /boot/Image; then
             if [ -f /boot/a3.dtb ]; then
                 devicetree /boot/a3.dtb
