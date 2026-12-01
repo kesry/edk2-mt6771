@@ -423,6 +423,14 @@ void clk_buf_show_status_info(void)
 {
 	pr_info("A3 clkbuf: no driver, XO_WCN untouched\n");
 }
+
+/* clkbuf_v1/mt6771/mtk_clkbuf_hw.c:1189. enum xo_id has int ABI and the tag is not
+ * visible in this compile unit, so take an int and report "not enabled". */
+unsigned char clk_buf_get_xo_en_sta(int id)
+{
+	(void)id;
+	return 0;
+}
 SRC
   if [ -f "$CONN_MK" ] && ! grep -q 'a3_compat_stubs.o' "$CONN_MK"; then
     printf '\n$(MODULE_NAME)-objs += common/a3_compat_stubs.o\n' >> "$CONN_MK"
