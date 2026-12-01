@@ -459,3 +459,36 @@ MT6765 donor 树只能算"同世代可用后端"，而 gen3 树是**本机同型
 `ktime_to_timespec`、`timeval`、`set_fs`、`access_ok` 等）。
 
 gen4m 方案保留为备选：它已经有 30+ 处修正和内置初始化，可作为对照。
+
+## 排除一个错误假设：WiFi 保留内存不是卡点
+
+参考仓库 `kesry/mainline-linux-mt6771` 的 `docs/wifi.md` 记录了上一次移植的结果：
+
+```
+✅ CONSYS 上电、PWR_ACK、时钟门控解除，全部在启动日志里可见
+   A3 CONSYS: CONN_PWR_CON = 0x00000112
+   A3 CONSYS: PWR_ACK ok (ack=0x00dfffde ack_s=0x00d07fde)
+   A3 CONSYS: INFRA2_CG_STA now 0x00000000 (cqdma ungated=1)
+✅ 2 MB 保留内存正确：0xbfc00000..0xbfdfffff，nomap non-reusable
+❌ 没有 wlan0
+❌ 固件未通过 WMT 下载
+```
+
+而本工作区的 `vendor_mt6771.dts`（厂商 DTS 源码）里：
+
+```
+wifi-reserve-memory      出现 0 次
+consys-reserve-memory    出现 2 次
+```
+
+**厂商 A3 的 DTS 本身就没有 `mediatek,wifi-reserve-memory`。**
+
+所以 `gWifiRsvMemPhyBase[0x0]` 是这块板的**正常状态**，之前把它当成"WMT 下载失败
+的原因"是错的。`reserve_memory_wifi_fn()` 只是为那些确实定义了该节点的机型准备的。
+
+下载缓冲用的是 `consys-reserve-memory`（2 MB @ 0xbfc00000），这块已经正常工作。
+
+### 结论
+
+真正的缺口在 **WMT 控制通道与 gen3 驱动本身**，不在保留内存。参考仓库的建议
+（照抄厂商时序，不要自己写 WMT 协议）仍然成立。
