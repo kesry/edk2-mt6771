@@ -58,8 +58,10 @@ if [ ! -d "$WORK/.git" ]; then
       "$VENDOR_REL/btif" \
       "$VENDOR_REL/include" \
       "$VENDOR_REL/base/power/include" \
+      "$VENDOR_REL/base/power/clkbuf_v1" \
       "$VENDOR_REL/pmic/include" \
-      "$VENDOR_REL/freqhopping"
+      "$VENDOR_REL/freqhopping" \
+      "$VENDOR_REL/emi"
 fi
 if [ -n "$COMMIT" ]; then
   git -C "$WORK" checkout -q "$COMMIT" 2>/dev/null || echo "   note: staying on $BRANCH head"
@@ -117,6 +119,19 @@ if [ "${WIFI_SOURCE}" != "mt6771" ] && [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [
     echo "   WARNING: could not fetch the MT6771 wmt_drv, keeping the donor copy" >&2
   fi
 fi
+
+# emi and clkbuf headers: mt6771.c includes <mt_emi_api.h> and
+# <mtk_clkbuf_ctl.h>. CLK_BUF_CONN is defined in
+# base/power/include/clkbuf_v1/mt6771/mtk_clkbuf_hw.h, pulled in by
+# mtk_clkbuf_ctl.h only when CONFIG_MACH_MT6771 is defined. Bring both trees in
+# so those includes and the enum resolve from the real source.
+for d in emi base/power/clkbuf_v1; do
+  [ -d "$WORK/$VENDOR_REL/$d" ] || { echo "missing $d in vendor tree" >&2; exit 1; }
+  mkdir -p "$DST/$(dirname "$d")"
+  rm -rf "$DST/$d"
+  cp -a "$WORK/$VENDOR_REL/$d" "$DST/$d"
+  echo "   imported $d"
+done
 
 # mt6771 mode: overlay wlan_drv_gen4m from the donor tree and build it instead of
 # wlan_drv_gen3, which the MT6771 tree ships but 6.12 cannot take.
@@ -895,42 +910,50 @@ if [ -f "$WMT_MK_PLAT" ] && ! grep -q 'platform object pinned below' "$WMT_MK_PL
   fi
 fi
 
-# The MT6771 platform file pulls in PMIC and clock-buffer glue this board cannot use.
-#
-#   mt6771.c:405: error: 'CLK_BUF_CONN' undeclared
-#   mt6771.c:651: error: 'MT6358_LDO_VCN18_OP_EN' undeclared
-#   mt6771.c:662: error: 'MT6358_LDO_VCN33_OP_EN' undeclared
-#   mt6771.c:690: error: 'PMIC_RG_LDO_VCN28_HW0_OP_EN' undeclared
-#   mt6771.c:691: error: 'PMIC_RG_LDO_VCN28_HW0_OP_CFG' undeclared
-#
-# The PMIC ones only matter under CONSYS_PMIC_CTRL_ENABLE, and the A3 vendor DT declares
-# no regulators on the consys node at all, so that path could never have worked here.
-# The clock-buffer one needs a clkbuf driver this port does not carry. Compile both out
-# rather than inventing register constants.
+# PMIC control is compiled out: the A3 vendor DT declares no regulators on the
+# consys node, so CONSYS_PMIC_CTRL_ENABLE cannot work on this board. (Source:
+# vendor_mt6771.dts consys@18070000 has reg/interrupts/clocks but no regulators;
+# mt6771.c:51-53 includes upmu_common.h only under this macro.)
 PMIC_H="${DST}/connectivity/wmt_drv/common_main/platform/include/mt6771.h"
-if [ -f "$PMIC_H" ] && ! grep -q 'PMIC_CTRL disabled on this board' "$PMIC_H"; then
-  sed -i 's|^#define CONSYS_PMIC_CTRL_ENABLE[[:space:]]*1[[:space:]]*$|/* PMIC_CTRL disabled on this board: the vendor DT has no consys regulators */\n#define CONSYS_PMIC_CTRL_ENABLE\t\t0|' "$PMIC_H"
-  grep -q 'PMIC_CTRL disabled on this board' "$PMIC_H" && \
-    echo "   mt6771.h: CONSYS_PMIC_CTRL_ENABLE disabled"
+if [ -f "$PMIC_H" ] && grep -q '^#define CONSYS_PMIC_CTRL_ENABLE[[:space:]]*1[[:space:]]*$' "$PMIC_H"; then
+  sed -i 's|^#define CONSYS_PMIC_CTRL_ENABLE[[:space:]]*1[[:space:]]*$|/* disabled: A3 vendor DT has no consys regulators */\n#define CONSYS_PMIC_CTRL_ENABLE\t\t0|' "$PMIC_H"
+  echo "   mt6771.h: CONSYS_PMIC_CTRL_ENABLE disabled (no DT regulators)"
 fi
 
+# XO_WCN reference clock. The real clk_buf_ctrl() is in
+#   base/power/clkbuf_v1/mt6771/mtk_clkbuf_hw.c:718
+# and returns false unless the clkbuf driver was initialised with PMIC clock-buffer
+# support. Importing that whole driver needs a PMIC/pwrap init chain this port does not
+# have. Keep the call site and the symbol, but make it report that XO_WCN is left to
+# the bootloader instead of silently returning success.
 CB_C="${DST}/connectivity/wmt_drv/common_main/platform/mt6771.c"
-if [ -f "$CB_C" ] && ! grep -q 'clock buffer control disabled' "$CB_C"; then
+if [ -f "$CB_C" ] && ! grep -q 'XO_WCN left as configured by bootloader' "$CB_C"; then
   awk '
     /^static INT32 consys_clock_buffer_ctrl\(MTK_WCN_BOOL enable\)/ { infn = 1 }
     infn && /^\{/ && !done {
       print
-      print "\t/* clock buffer control disabled: no clkbuf driver on this port */"
+      print "\t/* XO_WCN left as configured by bootloader (no clkbuf driver in this port) */"
+      print "\tWMT_PLAT_PR_WARN(\"clkbuf unavailable: XO_WCN state unchanged\n\");"
       print "\t(void)enable;"
       print "\treturn 0;"
       done = 1
       next
     }
-    infn && done { if (/^\}/) { done = 0; infn = 0 } next }
+    infn && done { if (/^\}/) { done = 0; infn = 0; print } next }
     { print }
   ' "$CB_C" > "$CB_C.tmp" && mv "$CB_C.tmp" "$CB_C"
-  grep -q 'clock buffer control disabled' "$CB_C" && \
-    echo "   mt6771.c: clk buf control disabled"
+  grep -q 'XO_WCN left as configured by bootloader' "$CB_C" && \
+    echo "   mt6771.c: clkbuf call kept, stub reports XO_WCN untouched"
+fi
+
+# CONFIG_MACH_MT6771 makes mtk_clkbuf_ctl.h include mt6771/mtk_clkbuf_hw.h,
+# which defines CLK_BUF_CONN (enum at line 39 of that header). Define it in the
+# vendor-only flags; it is a vendor platform selector, not a mainline Kconfig.
+CONN_FLAGS="${DST}/connectivity/Makefile"
+if [ -f "$CONN_FLAGS" ] && ! grep -q 'CONFIG_MACH_MT6771' "$CONN_FLAGS"; then
+  sed -i 's|^    subdir-ccflags-y += -I$(srctree)/$|    subdir-ccflags-y += -DCONFIG_MACH_MT6771\n    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/emi/$(MTK_PLATFORM)\n    subdir-ccflags-y += -I$(srctree)/|' "$CONN_FLAGS"
+  grep -q 'CONFIG_MACH_MT6771' "$CONN_FLAGS" && \
+    echo "   connectivity/Makefile: CONFIG_MACH_MT6771 defined for the vendor build"
 fi
 
 # wmt_drv registers a debug syscore op for suspend/resume:
