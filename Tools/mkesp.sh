@@ -62,7 +62,7 @@ set default=0
 # see the panic itself, so the previous attempt leaves a marker in grubenv.
 # If the marker is still set when the menu comes up, that attempt did not
 # reach the ESP entry, which is the only one that clears it.
-if [ -f /boot/grub/grubenv ]; then load_env; fi
+if [ -f /boot/grub/grubenv ]; then load_env --file /boot/grub/grubenv; fi
 if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
@@ -117,7 +117,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
             devicetree $espdev/a3-otg.dtb
         fi
         if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
-        save_env a3_tries
+        save_env --file /boot/grub/grubenv a3_tries
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
@@ -226,7 +226,7 @@ menuentry "F) A3 kernel from ESP (known-good / rollback)" {
     insmod search
     if search --no-floppy --file --set=root /a3-Image; then
         set a3_tries=0
-        save_env a3_tries
+        save_env --file /boot/grub/grubenv a3_tries
         devicetree /a3.dtb
         linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
