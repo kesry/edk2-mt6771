@@ -429,13 +429,6 @@ A3KeysPoll (
       mStableKey   = Raw;
       mHoldSamples = 0;
       mRepeatArmed = TRUE;
-      /*
-        Print the raw levels on every new press. The console writes go straight to
-        ConOut, so they show up in a RELEASE build where DEBUG() is compiled out, and
-        they answer the only question that matters when a key does nothing: does the
-        driver see the level change at all?
-      */
-      A3KeysReportLevels ();
       Enqueue ((UINT8)Raw);
       return;
     }
@@ -504,6 +497,13 @@ A3KeysReadKeyStroke (
   }
   K          = mQueue[mQueueTail];
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
+  /*
+    Report here, not from the polling timer. EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL is a
+    boot-services console interface and may only be used at TPL_APPLICATION; the timer
+    runs at TPL_CALLBACK, and writing ConOut from there hung the firmware. This path is
+    called by the console consumer, so it is at TPL_APPLICATION.
+  */
+  A3KeysReportLevels ();
 
   A3KeyToInputKey (K, Key);
   if ((Key->ScanCode == SCAN_NULL) && (Key->UnicodeChar == CHAR_NULL)) {
@@ -548,6 +548,13 @@ A3KeysReadKeyStrokeEx (
 
   K          = mQueue[mQueueTail];
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
+  /*
+    Report here, not from the polling timer. EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL is a
+    boot-services console interface and may only be used at TPL_APPLICATION; the timer
+    runs at TPL_CALLBACK, and writing ConOut from there hung the firmware. This path is
+    called by the console consumer, so it is at TPL_APPLICATION.
+  */
+  A3KeysReportLevels ();
 
   ZeroMem (KeyData, sizeof (*KeyData));
   A3KeyToInputKey (K, &KeyData->Key);
