@@ -15,9 +15,26 @@
 set -eu
 
 SRC=${1:?kernel source directory}
-REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}
-BRANCH=${WIFI_BRANCH:-lineage-18.1}
-COMMIT=${WIFI_COMMIT:-05edffbaf5085d6ffe6e6ba0afdf3f12ff3ae036}
+# WIFI_SOURCE selects which vendor tree to import.
+#
+#   gen4m  kobe2 (MT6765). Has wlan_drv_gen4m and chips/connac, but its platform
+#          glue is mt6765, so its EMI MPU ranges are not this board's values.
+#   gen3   xinran_oppo_mt6771 (OPPO A9, MT6771). Has wlan_drv_gen3 with
+#          os/linux/plat/mt6771 and wmt_drv/common_main/platform/mt6771.c, i.e. the
+#          tree matching this SoC, and the same driver generation that vendor.img
+#          ships as wlan_drv_gen3.ko.
+WIFI_SOURCE=${WIFI_SOURCE:-gen4m}
+if [ "$WIFI_SOURCE" = "gen3" ]; then
+  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
+  BRANCH=${WIFI_BRANCH:-android11}
+  COMMIT=${WIFI_COMMIT:-}
+  WLAN_DIR=wlan_drv_gen3
+else
+  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}
+  BRANCH=${WIFI_BRANCH:-lineage-18.1}
+  COMMIT=${WIFI_COMMIT:-05edffbaf5085d6ffe6e6ba0afdf3f12ff3ae036}
+  WLAN_DIR=wlan_drv_gen4m
+fi
 WORK=${WORK:-$PWD/work/vendor-wireless}
 VENDOR_REL=drivers/misc/mediatek
 
@@ -35,7 +52,9 @@ if [ ! -d "$WORK/.git" ]; then
       "$VENDOR_REL/pmic/include" \
       "$VENDOR_REL/freqhopping"
 fi
-git -C "$WORK" checkout -q "$COMMIT" 2>/dev/null || echo "   note: staying on $BRANCH head"
+if [ -n "$COMMIT" ]; then
+  git -C "$WORK" checkout -q "$COMMIT" 2>/dev/null || echo "   note: staying on $BRANCH head"
+fi
 
 DST="$SRC/$VENDOR_REL"
 mkdir -p "$DST"
@@ -600,7 +619,7 @@ fi
 # The gen4m tree registers 30 + 6 commands with only .flags and .doit/dumpit, so
 # wiphy_register() returned -EINVAL and initWlan() never created wlan0. cfg80211
 # ships VENDOR_CMD_RAW_DATA for exactly this case; add it to every entry.
-for f in "${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_init.c" "${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_p2p.c"; do
+for f in "${DST}/connectivity/${WLAN_DIR}/os/linux/gl_init.c" "${DST}/connectivity/${WLAN_DIR}/os/linux/gl_p2p.c"; do
   [ -f "$f" ] || continue
   grep -q 'VENDOR_CMD_RAW_DATA' "$f" && continue
   sed -i -E 's/^([[:space:]]*)\.(doit|dumpit) = /\1.policy = VENDOR_CMD_RAW_DATA,\n\1.\2 = /' "$f"
@@ -612,7 +631,7 @@ done
 # drops -DKBUILD_MODFILE, which breaks module.h. ccflags-y is the supported hook
 # and is placed after KBUILD_CFLAGS, so it wins over -Werror=...
 for mkdir in connectivity connectivity/wmt_drv connectivity/wmt_chrdev_wifi \
-             connectivity/wlan_drv_gen4m connectivity/bt connectivity/common btif; do
+             connectivity/${WLAN_DIR} connectivity/bt connectivity/common btif; do
   MK="${DST}/${mkdir}/Makefile"
   [ -f "$MK" ] || continue
   grep -q 'ccflags-y += -Wno-error' "$MK" && continue
@@ -671,20 +690,20 @@ fi
 #   cfg80211_ch_switch_notify(dev, chandef)   gained a link id in 6.x
 #   cfg80211_roam_info.bss                    moved into links[] in 6.9
 #   PM_QOS_GPU_MEMORY_BANDWIDTH               class removed; drop the request
-P2P_FUNC="${DST}/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c"
+P2P_FUNC="${DST}/connectivity/${WLAN_DIR}/mgmt/p2p_func.c"
 if [ -f "$P2P_FUNC" ]; then
   sed -i 's/prGlueInfo->prP2PInfo\[role_idx\]->chandef);/prGlueInfo->prP2PInfo[role_idx]->chandef, 0);/' "$P2P_FUNC"
   echo "   cfg80211_ch_switch_notify: added link id"
 fi
-GL_KAL="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c"
+GL_KAL="${DST}/connectivity/${WLAN_DIR}/os/linux/gl_kal.c"
 if [ -f "$GL_KAL" ]; then
   sed -i 's/rRoamInfo\.bss = bss;/rRoamInfo.links[0].bss = bss;/' "$GL_KAL"
   echo "   cfg80211_roam_info: bss -> links[0].bss"
 fi
-GL_INIT="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_init.c"
+GL_INIT="${DST}/connectivity/${WLAN_DIR}/os/linux/gl_init.c"
 # The companion update_request call survived the add_request removal, and it
 # still passes the PM_QOS_GPU_MEMORY_BANDWIDTH class that no longer exists.
-GL_KAL_Q="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c"
+GL_KAL_Q="${DST}/connectivity/${WLAN_DIR}/os/linux/gl_kal.c"
 if [ -f "$GL_KAL_Q" ]; then
   sed -i "/pm_qos_update_request(&wifibw_qos_request,/,/);/d" "$GL_KAL_Q"
   echo "   dropped the pm_qos_update_request call"
@@ -700,7 +719,7 @@ fi
 # point those reads at inert stand-ins: the driver then advertises no rates and no
 # HT/VHT capability, which is acceptable for a bring-up build and keeps the code
 # paths alive instead of deleting them.
-STA="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_cfg80211.c"
+STA="${DST}/connectivity/${WLAN_DIR}/os/linux/gl_cfg80211.c"
 if [ -f "$STA" ] && ! grep -q a3_stub_ht_capa "$STA"; then
   awk 'BEGIN{ins=0}
        /^#include/ { last=NR }
@@ -744,7 +763,7 @@ echo "   dropped mm_segment_t/mgmt_frame_register, fixed wakeup_source_register 
 # iw_handler_def lost the private-handler fields in 6.11 (WEXT was trimmed).
 # gl_wext.c still initialises them; the whole handler table is unused on a
 # cfg80211-only build, so dropping the initialisers is enough.
-WEXT="${DST}/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c"
+WEXT="${DST}/connectivity/${WLAN_DIR}/os/linux/gl_wext.c"
 if [ -f "$WEXT" ]; then
   sed -i '/^[[:space:]]*\.\(private\|num_private\|private_args\|num_private_args\)[[:space:]]*=/d' "$WEXT"
   echo "   dropped removed iw_handler_def fields from gl_wext.c"

@@ -556,3 +556,31 @@ get_ds                    1
 2. `build-kernel.sh` 的 make 变量：`MTK_PLATFORM=mt6771`（现在该平台文件存在）、
    `WLAN_CHIP_ID` 由 gen3 的 Makefile 从 `CONFIG_MTK_COMBO_CHIP` 推导
 3. 先跑一次 `make -k`，用编译错误清单驱动后续修复
+
+### 迁移进度
+
+**已完成（Round 4）**
+
+`Tools/fetch-vendor-wireless.sh` 现在是双源：
+
+```sh
+WIFI_SOURCE=gen4m   # 默认，kobe2/MT6765，wlan_drv_gen4m
+WIFI_SOURCE=gen3    # xinran_oppo_mt6771/android11，wlan_drv_gen3
+```
+
+- `REPO` / `BRANCH` / `COMMIT` 按源切换；`COMMIT` 为空时停在分支头（gen3 用头，因为
+  该树已经内置移植过）
+- 新增 `WLAN_DIR`（`wlan_drv_gen4m` / `wlan_drv_gen3`），脚本里 7 处硬编码路径
+  和 `mkdir` 循环都改成 `${WLAN_DIR}`
+- `VENDOR_CMD_RAW_DATA` 补丁天然覆盖两个源（各自 `${WLAN_DIR}/os/linux/gl_init.c`）
+
+**待办（Round 5）**
+
+1. `build-kernel.sh` 按 `WIFI_SOURCE` 切 make 变量：
+   - gen3 需要 `CONFIG_MTK_PLATFORM="mt6771"`（`wlan_drv_gen3/Makefile` 第一行是
+     `MTK_PLATFORM := $(subst ",,$(CONFIG_MTK_PLATFORM))`，读的是 **Kconfig**，
+     不是命令行变量）
+   - `wmt_drv` 的 `$(MTK_PLATFORM).o` 仍走命令行变量，gen3 下应为 `mt6771`
+2. gen3 的 connectivity 子目录名与 donor 不同（`bt_drv`/`fmradio_drv`/`gps_drv`
+   而不是 `bt`/`fm`/`gps`），脚本里那几处 Makefile 补丁需要按源分支处理
+3. 先跑 `make -k`，用错误清单驱动修复
