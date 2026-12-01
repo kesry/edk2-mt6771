@@ -33,24 +33,52 @@ while getopts "o:c:s:" opt; do
 done
 
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd"
+# cdimage.debian.org answers with an error page often enough that a single
+# source is not good enough; walk a list and use the first one that answers.
+MIRRORS="
+https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd
+https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/arm64/iso-dvd
+https://mirrors.ustc.edu.cn/debian-cd/current/arm64/iso-dvd
+https://ftp.fau.de/cdimage/debian-cd/current/arm64/iso-dvd
+https://mirror.rackspace.com/debian-cd/current/arm64/iso-dvd
+"
+BASE=""
 mkdir -p "$CACHE"
 
 echo "== discovering current arm64 DVD-1 ISO =="
-NAME=$(curl -fsSL "$BASE/" | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1)
-[ -n "$NAME" ] || { echo "cannot discover ISO name at $BASE/" >&2; exit 1; }
-echo "   $NAME"
+NAME=""
+for m in $MIRRORS; do
+  n=$(curl -fsSL --max-time 90 "$m/" 2>/dev/null | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1)
+  if [ -n "$n" ]; then
+    NAME="$n"; BASE="$m"
+    echo "   $NAME (from $m)"
+    break
+  fi
+  echo "   no answer from $m"
+done
+[ -n "$NAME" ] || { echo "cannot discover the ISO on any mirror" >&2; exit 1; }
 
 ISO="$CACHE/$NAME"
 if [ ! -f "$ISO" ]; then
-  echo "== downloading $NAME (large; cached afterwards) =="
-  curl -fL --retry 3 -o "$ISO.part" "$BASE/$NAME"
-  mv "$ISO.part" "$ISO"
+  GOT_IT=0
+  for m in $MIRRORS; do
+    echo "== downloading $NAME from $m =="
+    if curl -fL --retry 3 --retry-all-errors --max-time 7200 -o "$ISO.part" "$m/$NAME"; then
+      mv "$ISO.part" "$ISO"
+      BASE="$m"
+      GOT_IT=1
+      break
+    fi
+    rm -f "$ISO.part"
+  done
+  [ "$GOT_IT" = 1 ] || { echo "download failed on every mirror" >&2; exit 1; }
 fi
 ls -lh "$ISO"
 
 echo "== verifying checksum =="
-curl -fsSL "$BASE/SHA256SUMS" -o "$CACHE/SHA256SUMS"
+for m in $BASE $MIRRORS; do
+  curl -fsSL --max-time 120 "$m/SHA256SUMS" -o "$CACHE/SHA256SUMS" && break
+done
 WANT=$(grep " $NAME\$" "$CACHE/SHA256SUMS" | awk '{print $1}')
 if [ -n "$WANT" ]; then
   GOT=$(sha256sum "$ISO" | awk '{print $1}')
