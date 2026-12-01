@@ -60,23 +60,7 @@ set default=0
 
 # Text terminal works with the firmware GOP; Debian kernels also have
 # CONFIG_FB_EFI=y and draw on the same framebuffer.
-# ---------------------------------------------------------------------------
-# 0) A3 kernel carried inside this ESP. The root filesystem /boot is not used,
-#    so a broken /boot/Image cannot stop the board from booting and a new
-#    kernel can be tested by flashing the ESP alone.
-# ---------------------------------------------------------------------------
-menuentry "0) A3 kernel from ESP (WiFi test)" {
-    insmod part_gpt
-    insmod fat
-    insmod search
-    if search --no-floppy --file --set=root /a3-Image; then
-        devicetree /a3.dtb
-        linux /a3-Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        echo "a3-Image not found on the ESP"
-        sleep 5
-    fi
-}
+
 
 terminal_output console
 
@@ -208,6 +192,33 @@ menuentry "D) UEFI Shell" {
     exit
 }
 GRUBCFG
+
+# The ESP only carries its own kernel when -A was given; without it the menu
+# starts with entry A and boots /boot/Image from the root filesystem.
+if [ -n "$A3KERNEL" ]; then
+  awk -v entry='# ---------------------------------------------------------------------------
+# 0) A3 kernel carried inside this ESP. The root filesystem /boot is not used,
+#    so a broken /boot/Image cannot stop the board from booting and a new
+#    kernel can be tested by flashing the ESP alone.
+# ---------------------------------------------------------------------------
+menuentry "0) A3 kernel from ESP (WiFi test)" {
+    insmod part_gpt
+    insmod fat
+    insmod search
+    if search --no-floppy --file --set=root /a3-Image; then
+        devicetree /a3.dtb
+        linux /a3-Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo "a3-Image not found on the ESP"
+        sleep 5
+    fi
+}
+' '
+    /^terminal_output console/ { print entry; print "" }
+    { print }
+  ' "$WORK/grub.cfg" > "$WORK/grub.cfg.new" && mv "$WORK/grub.cfg.new" "$WORK/grub.cfg"
+fi
+
 
 
 if [ -n "$GRUBEFI" ]; then

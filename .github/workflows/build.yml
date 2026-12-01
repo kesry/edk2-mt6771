@@ -19,6 +19,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      esp_embed_kernel:
+        description: "Pack the A3 kernel into the ESP (first menu entry boots it)"
+        type: boolean
+        default: false
+    inputs:
       build_kernel:
         description: "Build the A3 mainline kernel (slow, ~30 min)"
         type: boolean
@@ -215,6 +220,7 @@ jobs:
       # The ESP carries the A3 kernel itself, so fetch it before the cache is
       # consulted: the cache key has to change whenever the kernel does.
       - name: Fetch the A3 kernel for the ESP
+        if: inputs.esp_embed_kernel
         uses: actions/download-artifact@v4
         with:
           name: kernel-boot-${{ github.run_number }}
@@ -222,6 +228,7 @@ jobs:
 
       - name: Unpack the A3 kernel
         id: a3k
+        if: inputs.esp_embed_kernel
         run: |
           tar xzf kernel-bundle/a3-kernel-boot.tar.gz -C kernel-bundle
           ls -lh kernel-bundle/boot/Image kernel-bundle/boot/a3.dtb
@@ -240,8 +247,8 @@ jobs:
       - name: Build ESP image from Debian DVD ISO
         if: steps.espcache.outputs.cache-hit != 'true'
         env:
-          A3KERNEL: ${{ github.workspace }}/kernel-bundle/boot/Image
-          A3DTB: ${{ github.workspace }}/kernel-bundle/boot/a3.dtb
+          A3KERNEL: ${{ inputs.esp_embed_kernel && format('{0}/kernel-bundle/boot/Image', github.workspace) || '' }}
+          A3DTB: ${{ inputs.esp_embed_kernel && format('{0}/kernel-bundle/boot/a3.dtb', github.workspace) || '' }}
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
