@@ -73,10 +73,17 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # falls back to MT6632, whose source does not even match the shared chip_info
   # struct (u4ChipIPConfig vs u4ChipIpConfig), and axi.c ends up with an
   # unbalanced brace because both chip #ifdef blocks are skipped.
+  # WLAN_CHIP_ID picks the platform directory, os/linux/plat/mt<ID>/, and this
+  # vendor tree only ships os/linux/plat/mt6765. It was set to 6771, which has no
+  # directory, so plat_priv.c was never compiled - and the device log said so:
+  #   kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not defined
+  # plat_priv.c is what provides kalSetDrvEmiMpuProtection/kalSetEmiMpuProtection/
+  # kalBoostCpu. It is the SoC platform id, not the connectivity chip: the chip
+  # backend is MTK_COMBO_CHIP=CONNAC below, which is what MT6631 needs.
   WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
 MTK_COMBO_CHIP=CONNAC \
 MTK_PLATFORM=mt6765 \
-WLAN_CHIP_ID=6771 \
+WLAN_CHIP_ID=6765 \
 MTK_ANDROID_WMT=y \
 AUTOCONF_H=$SRC/include/generated/autoconf.h"
 fi
