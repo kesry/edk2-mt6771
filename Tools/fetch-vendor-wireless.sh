@@ -23,7 +23,7 @@ SRC=${1:?kernel source directory}
 #          os/linux/plat/mt6771 and wmt_drv/common_main/platform/mt6771.c, i.e. the
 #          tree matching this SoC, and the same driver generation that vendor.img
 #          ships as wlan_drv_gen3.ko.
-WIFI_SOURCE=${WIFI_SOURCE:-mt6771}
+WIFI_SOURCE=${WIFI_SOURCE:-gen3}
 if [ "$WIFI_SOURCE" = "gen3" ]; then
   REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
   BRANCH=${WIFI_BRANCH:-android11}

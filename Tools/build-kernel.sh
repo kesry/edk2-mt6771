@@ -31,7 +31,7 @@ KCC=${KCC:-${CROSS_COMPILE}gcc}
 # WIFI_SOURCE picks the vendor tree and with it the MTK platform id:
 #   gen3  wlan_drv_gen3 + wmt_drv/common_main/platform/mt6771.c  (this SoC)
 #   gen4m wlan_drv_gen4m + mt6765 glue                           (fallback)
-WIFI_SOURCE=${WIFI_SOURCE:-mt6771}
+WIFI_SOURCE=${WIFI_SOURCE:-gen3}
 # MTK_PLATFORM is always mt6771: it selects wmt_drv/common_main/platform/<id>.c
 # and include/mt-plat/<id>, and that file decides the SoC identity through
 # PLATFORM_SOC_CHIP (0x6771 vs 0x6765). The gen4m path imports mt6771.c from the
