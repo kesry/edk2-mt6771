@@ -67,6 +67,36 @@ for d in connectivity btif include; do
   echo "   imported $d"
 done
 
+# wmt_drv is taken wholesale from the MT6771 tree.
+#
+# consys_soc_chipid_get() returns PLATFORM_SOC_CHIP, a compile-time constant from the
+# platform header (mt6765.h 0x6765, mt6771.h 0x6771), and the whole of wmt_drv -
+# power sequencing, register offsets, firmware control - is written around the SoC it
+# was built for. The donor tree only ships mt6765, so on this board every decision
+# downstream sees 0x6765.
+#
+# Winkmoon/android_kernel_xinran_oppo_mt6771 (android11, MT6771) carries the same
+# component built for this SoC, mt6771.c included. Replace wmt_drv with that copy and
+# keep wlan_drv_gen4m from the donor tree, since gen4m is the generation already
+# proven to compile and probe on 6.12.
+if [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ]; then
+  WMT_GEN3_WORK="${WORK}-gen3-wmt"
+  WMT_GEN3_REPO="${WIFI_GEN3_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}"
+  WMT_GEN3_BRANCH="${WIFI_GEN3_BRANCH:-android11}"
+  if [ ! -d "$WMT_GEN3_WORK/.git" ]; then
+    rm -rf "$WMT_GEN3_WORK"
+    git clone --depth 1 --filter=blob:none --sparse --branch "$WMT_GEN3_BRANCH" "$WMT_GEN3_REPO" "$WMT_GEN3_WORK" >/dev/null 2>&1
+    git -C "$WMT_GEN3_WORK" sparse-checkout set "${VENDOR_REL}/connectivity/wmt_drv" >/dev/null 2>&1
+  fi
+  if [ -d "$WMT_GEN3_WORK/${VENDOR_REL}/connectivity/wmt_drv" ]; then
+    rm -rf "${DST}/connectivity/wmt_drv"
+    cp -a "$WMT_GEN3_WORK/${VENDOR_REL}/connectivity/wmt_drv" "${DST}/connectivity/"
+    echo "   wmt_drv replaced with the MT6771 copy (platform mt6771, SoC id 0x6771)"
+  else
+    echo "   WARNING: could not fetch the MT6771 wmt_drv, keeping the donor copy" >&2
+  fi
+fi
+
 # A few headers the connectivity code includes live outside mt-plat; place copies
 # next to the mt-plat headers because that directory is already on -I.
 PLAT="$DST/include/mt-plat"
@@ -667,31 +697,6 @@ ADPH="${DST}/connectivity/common/connectivity_build_in_adapter.h"
 if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
   printf '\n/* provided by a3_compat_stubs.c */\nint gpio_get_tristate_input(unsigned int pin);\n' >> "$ADPH"
   echo "   declared gpio_get_tristate_input()"
-fi
-
-# wmt_drv must run the MT6771 platform file.
-#
-# consys_soc_chipid_get() returns PLATFORM_SOC_CHIP, which is a compile-time
-# constant in the platform header: mt6765.h says 0x6765, mt6771.h says 0x6771. The
-# donor tree only ships mt6765.c, so on this board every timing table, register
-# offset and firmware decision downstream sees 0x6765.
-#
-# The gen3 tree (MT6771, OPPO A9) ships mt6771.c and include/mt6771.h. wmt_drv is the
-# same vendor component in both trees, so take the two files from there and build the
-# platform object as mt6771. Whether it compiles against the donor's wmt_drv is
-# settled by the compiler, not by reading includes.
-if [ "${WIFI_MT6771_FROM_GEN3:-1}" = "1" ]; then
-  GEN3_RAW="${GEN3_RAW:-https://gh-proxy.com/https://raw.githubusercontent.com/Winkmoon/android_kernel_xinran_oppo_mt6771/android11}"
-  WMT_PLAT="${DST}/connectivity/wmt_drv/common_main/platform"
-  if [ -d "$WMT_PLAT" ] && [ ! -f "$WMT_PLAT/mt6771.c" ]; then
-    if curl -fsSL --max-time 60 "$GEN3_RAW/drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/mt6771.c" -o "$WMT_PLAT/mt6771.c" &&
-       curl -fsSL --max-time 60 "$GEN3_RAW/drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/include/mt6771.h" -o "$WMT_PLAT/include/mt6771.h"; then
-      echo "   imported mt6771.c into the donor tree (so the SoC id is 0x6771, not 0x6765)"
-    else
-      rm -f "$WMT_PLAT/mt6771.c" "$WMT_PLAT/include/mt6771.h"
-      echo "   WARNING: could not fetch mt6771.c, the SoC will identify as mt6765" >&2
-    fi
-  fi
 fi
 
 # The EMI MPU region number is an SoC property, not a driver-generation one.
