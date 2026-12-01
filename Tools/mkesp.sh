@@ -69,26 +69,28 @@ set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
 # so a counter save after a search would target a path that does not exist.
 set a3esp=$root
 
-# load_env/save_env here take no -f option, and their default path is
-# $root/boot/grub/grubenv. Pin $root to the ESP around them instead of passing -f.
+# load_env/save_env default to $prefix/grubenv (loadenv.c:56-73), and $prefix is
+# Debian's /EFI/debian here, not where the counter lives. Pass -f explicitly and pin
 set a3prev=$root
 set root=$a3esp
-if [ -f /boot/grub/grubenv ]; then load_env; fi
+if [ -f /boot/grub/grubenv ]; then load_env -f /boot/grub/grubenv; fi
 set root=$a3prev
 
 if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
-if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
-    set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
-    # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
-    # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
-    # would otherwise boot the fallback forever.
-    set a3_tries=0
-    set a3prev=$root
-    set root=$a3esp
-    save_env a3_tries
-    set root=$a3prev
+if [ "$a3_tries" -ge 2 ]; then
+    if [ -f /a3-Image ]; then
+        set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
+        # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
+        # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
+        # would otherwise boot the fallback forever.
+        set a3_tries=0
+        set a3prev=$root
+        set root=$a3esp
+        save_env -f /boot/grub/grubenv a3_tries
+        set root=$a3prev
+    fi
 fi
 
 
@@ -137,7 +139,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
         set a3prev=$root
         set root=$a3esp
-        save_env a3_tries
+        save_env -f /boot/grub/grubenv a3_tries
         set root=$a3prev
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
@@ -249,11 +251,19 @@ menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
     insmod fat
     insmod search
     set espdev=$root
-    if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
+    # GRUB's script grammar has no and-and operator (parser.y declares the token
+    # but never uses it), so the two conditions become a flag instead.
+    set a3rollback=0
+    if [ "$a3_tries" -ge 2 ]; then
+        if [ -f /a3-Image ]; then
+            set a3rollback=1
+        fi
+    fi
+    if [ "$a3rollback" = "1" ]; then
         set a3_tries=0
         set a3prev=$root
         set root=$a3esp
-        save_env a3_tries
+        save_env -f /boot/grub/grubenv a3_tries
         set root=$a3prev
         echo "A3: two attempts failed, booting the ESP kernel"
         devicetree /a3.dtb
@@ -262,7 +272,7 @@ menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
         if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
         set a3prev=$root
         set root=$a3esp
-        save_env a3_tries
+        save_env -f /boot/grub/grubenv a3_tries
         set root=$a3prev
         if search --no-floppy --file --set=root /boot/Image; then
             if [ -f /boot/a3.dtb ]; then
@@ -324,6 +334,11 @@ ENVWORK="$WORK/grubenv"
 envsize=$(wc -c < "$ENVWORK")
 while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; envsize=$((envsize + 1)); done
 mcopy -o -i "$OUT" "$ENVWORK" ::/boot/grub/grubenv
+# A second copy where Debian's grubaa64.efi has its prefix (/EFI/debian). GRUB does
+# not read grubenv on its own, so this is never consulted unless something falls back
+# to a prefix-relative path; save_env cannot create a missing file, so seeding it
+# costs 1 KB and removes that failure mode.
+mcopy -o -i "$OUT" "$ENVWORK" ::/EFI/debian/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg

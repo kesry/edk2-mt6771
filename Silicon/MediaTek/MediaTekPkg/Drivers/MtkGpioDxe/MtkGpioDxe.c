@@ -8,7 +8,15 @@
 /* Offset for Set|Get values */
 #define PIN_SG_OFFSET(P)   ((P / 32) * 0x10)
 #define PIN_MODE_OFFSET(P) ((P / 8) * 0x10)
-#define PIN_MODE_BIT(P)    ((P > 8) ? (P % 8) * 4 : P * 4)
+/*
+  MODE packs 8 pins per 32-bit register, 4 bits each, so the shift is always
+  (P % 8) * 4.  The previous expression special-cased P <= 8 as P * 4, which is
+  only right for P < 8 and makes P == 8 shift by 32 (undefined on a 32-bit
+  value).  Cross-checked against the vendor pin table generated for this SoC:
+  mode_bit[8] = 0, mode_bit[20] = 16, mode_bit[94] = 24, mode_addr[i] =
+  0x300 + (i / 8) * 0x10.
+*/
+#define PIN_MODE_BIT(P)    (((P) % 8) * 4)
 
 VOID
 GpioWrite (
@@ -74,6 +82,18 @@ GpioSetDir (
   GpioWrite (Offset, GpioReg | (1 << (Pin % 32)));
 }
 
+/*
+  Read the direction bit, not the pin level.
+
+  This used to read DataInOffset and invert the result, so it reported "input"
+  whenever the line happened to be low and "output" whenever it was high.  That
+  broke GpioGet() below for every caller: for a pin configured as input and
+  sitting high (key released, external pull-up) it took the output branch and
+  returned the DOUT bit, which is 0 for a pin that is not driven.
+
+  DirOffset + (Pin / 32) * 0x10, bit Pin % 32 is the vendor layout (pin 20 ->
+  0x000 bit 20, pin 41 -> 0x010 bit 9, pin 94 -> 0x020 bit 30).
+*/
 VOID
 GpioGetDir (
   UINT32   Pin,
@@ -82,10 +102,10 @@ GpioGetDir (
 {
   UINT32 Offset, GpioReg;
 
-  Offset = PlatformInfo.DataInOffset + PIN_SG_OFFSET (Pin);
+  Offset = PlatformInfo.DirOffset + PIN_SG_OFFSET (Pin);
 
   GpioRead (Offset, &GpioReg);
-  *Direction = (GpioReg & (1 << (Pin % 32))) ? 0 : 1;
+  *Direction = (GpioReg & (1 << (Pin % 32))) ? 1 : 0;
 }
 
 VOID
@@ -231,12 +251,25 @@ GpioSetPupd (
 {
   struct MTK_GPIO_PUPD_TABLE PinInfo;
   UINT32 Reg;
+  BOOLEAN Found;
 
+  /*
+    This SoC's pin table has no PUPD entries at all (MtkGpioImplLib.c:19,
+    PupdTable[] is empty), so the search never matches.  PinInfo is then
+    uninitialised and the code below would read and write MmioRead32/MmioWrite32
+    at a stack garbage address.  A3KeysDxe called this on every pin re-assert,
+    once a second, so bail out instead of poking a random register.
+  */
+  Found = FALSE;
   for (UINT32 i = 0; i <= PlatformInfo.MaxPin; i++) {
     if (PupdTable[i].Pin == Pin) {
       PinInfo = PupdTable[i];
+      Found = TRUE;
       break;
     }
+  }
+  if (!Found) {
+    return;
   }
 
   Reg = MmioRead32 (PinInfo.Base);

@@ -44,6 +44,7 @@
 #include <Protocol/MT6357Pmic.h>
 #include <Protocol/MT6358Pmic.h>
 #include <Protocol/SimpleTextIn.h>
+#include <Protocol/SimpleTextInputEx.h>
 
 #define A3_GPIO_BASE  0x10005000u
 
@@ -90,6 +91,26 @@
 #define A3_QUEUE_LEN  16
 
 //
+// GRUB 2.12 does not read the console through SimpleTextInput. Its EFI terminal
+// opens EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL on the console-in handle
+// (grub-core/term/efi/console.c, grub_efi_console_input_init) and only falls
+// back to ConIn->ReadKeyStroke when that open fails. ConSplitterDxe keeps two
+// separate lists: a device that exposes only SimpleTextInput goes into
+// TextInList, and ConSplitterTextInExReadKeyStrokeEx walks TextInExList only
+// (MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitter.c,
+// ConSplitterConInDriverBindingStart / ConSplitterTextInExReadKeyStrokeEx).
+// So a SimpleTextInput-only instance is invisible to GRUB. Install both.
+//
+#define A3_MAX_KEY_NOTIFY  8
+
+typedef struct {
+  BOOLEAN                   Used;
+  EFI_KEY_DATA              KeyData;
+  EFI_KEY_NOTIFY_FUNCTION   Function;
+  VOID                      *Handle;
+} A3_KEY_NOTIFY;
+
+//
 // The pins are driven through the platform GPIO protocol rather than raw MMIO.
 // The offsets here are only DIR/DOUT/DIN/MODE; the input-enable and pull
 // registers are not described anywhere in this tree, and the previous raw access
@@ -100,7 +121,10 @@
 STATIC MTK_GPIO                         *mGpio;
 STATIC EFI_EVENT                        mTimer;
 STATIC EFI_EVENT                        mWaitForKey;
+STATIC EFI_EVENT                        mWaitForKeyEx;
 STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL   mTextIn;
+STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL mTextInEx;
+STATIC A3_KEY_NOTIFY                    mKeyNotify[A3_MAX_KEY_NOTIFY];
 typedef
 VOID
 (EFIAPI *A3_POWER_DEBOUNCE)(
@@ -218,6 +242,69 @@ SampleKeys (
 
 STATIC
 VOID
+A3KeyToInputKey (
+  IN  UINT8          Key,
+  OUT EFI_INPUT_KEY  *InputKey
+  )
+{
+  InputKey->UnicodeChar = CHAR_NULL;
+  InputKey->ScanCode    = SCAN_NULL;
+
+  switch (Key) {
+    case A3_KEY_VOLUP:
+      InputKey->ScanCode = SCAN_UP;
+      break;
+    case A3_KEY_VOLDN:
+      InputKey->ScanCode = SCAN_DOWN;
+      break;
+    case A3_KEY_POWER:
+      //
+      // Enter: GRUB accepts either the scan code or the carriage return.
+      //
+      InputKey->ScanCode    = SCAN_NULL;
+      InputKey->UnicodeChar = CHAR_CARRIAGE_RETURN;
+      break;
+    default:
+      break;
+  }
+}
+
+STATIC
+VOID
+A3KeysDispatchNotify (
+  IN UINT8  Key
+  )
+{
+  EFI_KEY_DATA  Data;
+  UINTN         Index;
+
+  ZeroMem (&Data, sizeof (Data));
+  A3KeyToInputKey (Key, &Data.Key);
+
+  for (Index = 0; Index < A3_MAX_KEY_NOTIFY; Index++) {
+    if (!mKeyNotify[Index].Used) {
+      continue;
+    }
+    //
+    // A zero ScanCode or UnicodeChar in the registration means "any", which is
+    // how the UEFI spec defines a wildcard registration.
+    //
+    if ((mKeyNotify[Index].KeyData.Key.ScanCode != SCAN_NULL) &&
+        (mKeyNotify[Index].KeyData.Key.ScanCode != Data.Key.ScanCode))
+    {
+      continue;
+    }
+    if ((mKeyNotify[Index].KeyData.Key.UnicodeChar != CHAR_NULL) &&
+        (mKeyNotify[Index].KeyData.Key.UnicodeChar != Data.Key.UnicodeChar))
+    {
+      continue;
+    }
+    mKeyNotify[Index].Function (&Data, mKeyNotify[Index].Handle);
+  }
+}
+
+STATIC
+VOID
 Enqueue (
   IN UINT8  Key
   )
@@ -232,6 +319,10 @@ Enqueue (
   if (mWaitForKey != NULL) {
     gBS->SignalEvent (mWaitForKey);
   }
+  if (mWaitForKeyEx != NULL) {
+    gBS->SignalEvent (mWaitForKeyEx);
+  }
+  A3KeysDispatchNotify (Key);
 }
 
 STATIC
@@ -339,27 +430,133 @@ A3KeysReadKeyStroke (
   K          = mQueue[mQueueTail];
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
 
-  Key->UnicodeChar = 0;
-  Key->ScanCode    = 0;
-
-  switch (K) {
-    case A3_KEY_VOLUP:
-      Key->ScanCode = SCAN_UP;
-      break;
-    case A3_KEY_VOLDN:
-      Key->ScanCode = SCAN_DOWN;
-      break;
-    case A3_KEY_POWER:
-      //
-      // Enter: GRUB accepts either the scan code or the carriage return.
-      //
-      Key->ScanCode    = SCAN_NULL;
-      Key->UnicodeChar = CHAR_CARRIAGE_RETURN;
-      break;
-    default:
-      return EFI_NOT_READY;
+  A3KeyToInputKey (K, Key);
+  if ((Key->ScanCode == SCAN_NULL) && (Key->UnicodeChar == CHAR_NULL)) {
+    return EFI_NOT_READY;
   }
   return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysResetEx (
+  IN EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *This,
+  IN BOOLEAN                            ExtendedVerification
+  )
+{
+  return A3KeysReset ((EFI_SIMPLE_TEXT_INPUT_PROTOCOL *)This, ExtendedVerification);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysReadKeyStrokeEx (
+  IN  EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *This,
+  OUT EFI_KEY_DATA                       *KeyData
+  )
+{
+  UINT8  K;
+
+  if (KeyData == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (mQueueTail == mQueueHead) {
+    if (mWaitForKeyEx != NULL) {
+      gBS->CheckEvent (mWaitForKeyEx);
+    }
+    ZeroMem (KeyData, sizeof (*KeyData));
+    return EFI_NOT_READY;
+  }
+
+  K          = mQueue[mQueueTail];
+  mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
+
+  ZeroMem (KeyData, sizeof (*KeyData));
+  A3KeyToKeyData (K, KeyData);
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysSetState (
+  IN EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *This,
+  IN EFI_KEY_TOGGLE_STATE               *KeyToggleState
+  )
+{
+  if (KeyToggleState == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  //
+  // There are no LEDs or toggle keys to drive. Report success rather than
+  // EFI_UNSUPPORTED: ConSplitterTextInSetState returns the first child error it
+  // sees, so failing here would make the whole console report a failure.
+  //
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysRegisterKeyNotify (
+  IN  EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *This,
+  IN  EFI_KEY_DATA                       *KeyData,
+  IN  EFI_KEY_NOTIFY_FUNCTION            KeyNotificationFunction,
+  OUT VOID                               **NotifyHandle
+  )
+{
+  UINTN  Index;
+
+  if ((KeyData == NULL) || (KeyNotificationFunction == NULL) || (NotifyHandle == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  for (Index = 0; Index < A3_MAX_KEY_NOTIFY; Index++) {
+    if (!mKeyNotify[Index].Used) {
+      mKeyNotify[Index].Used     = TRUE;
+      mKeyNotify[Index].Function = KeyNotificationFunction;
+      mKeyNotify[Index].Handle   = &mKeyNotify[Index];
+      CopyMem (&mKeyNotify[Index].KeyData, KeyData, sizeof (*KeyData));
+      *NotifyHandle = &mKeyNotify[Index];
+      return EFI_SUCCESS;
+    }
+  }
+
+  //
+  // ConSplitterTextInExAddDevice re-registers every aggregate notification on a
+  // newly arrived device and drops the device if one of them fails, so running
+  // out of slots here would silently hide the keys. Eight is well above the
+  // number of hotkeys this firmware registers.
+  //
+  return EFI_OUT_OF_RESOURCES;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysUnregisterKeyNotify (
+  IN EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *This,
+  IN VOID                               *NotificationHandle
+  )
+{
+  UINTN  Index;
+
+  if (NotificationHandle == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  for (Index = 0; Index < A3_MAX_KEY_NOTIFY; Index++) {
+    if (mKeyNotify[Index].Used && (&mKeyNotify[Index] == NotificationHandle)) {
+      mKeyNotify[Index].Used     = FALSE;
+      mKeyNotify[Index].Function = NULL;
+      mKeyNotify[Index].Handle   = NULL;
+      return EFI_SUCCESS;
+    }
+  }
+
+  return EFI_INVALID_PARAMETER;
 }
 
 /**
