@@ -972,7 +972,7 @@ fi
 # vendor-only flags; it is a vendor platform selector, not a mainline Kconfig.
 CONN_FLAGS="${DST}/connectivity/Makefile"
 if [ -f "$CONN_FLAGS" ] && ! grep -q 'CONFIG_MACH_MT6771' "$CONN_FLAGS"; then
-  sed -i 's|^    subdir-ccflags-y += -I$(srctree)/$|    subdir-ccflags-y += -DCONFIG_MACH_MT6771\n    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/emi/$(MTK_PLATFORM)\n    subdir-ccflags-y += -I$(srctree)/|' "$CONN_FLAGS"
+  sed -i 's|^    subdir-ccflags-y += -I$(srctree)/$|    subdir-ccflags-y += -DCONFIG_MACH_MT6771 -DOPLUS_BUG_STABILITY\n    subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/emi/$(MTK_PLATFORM)\n    subdir-ccflags-y += -I$(srctree)/|' "$CONN_FLAGS"
   grep -q 'CONFIG_MACH_MT6771' "$CONN_FLAGS" && \
     echo "   connectivity/Makefile: CONFIG_MACH_MT6771 defined for the vendor build"
 fi
@@ -1008,6 +1008,55 @@ if [ -f "$EMI_DUP" ] && grep -q '^#define ALLOCATE_CONNSYS_EMI_FROM_KO 1$' "$EMI
   sed -i 's|^#define ALLOCATE_CONNSYS_EMI_FROM_KO 1$|/* ALLOCATE_CONNSYS_EMI_FROM_KO disabled: this definition duplicates the adapter */|' "$EMI_DUP"
   grep -q 'duplicates the adapter' "$EMI_DUP" && \
     echo "   mtk_wcn_consys_hw.c: duplicate gConEmiPhyBase definition disabled"
+fi
+
+# ---------------------------------------------------------------------------
+# gen3: 6.12 API rewrites (mechanical, each traced to a kernel change)
+# ---------------------------------------------------------------------------
+GEN3="${DST}/connectivity/${WLAN_DIR}"
+if [ "$WLAN_DIR" = "wlan_drv_gen3" ] && [ -d "$GEN3" ] && ! grep -rq 'A3 gen3 6.12 API fixes' "$GEN3/os/linux/gl_kal.c" 2>/dev/null; then
+
+  # (a) OPLUS_BUG_STABILITY must be defined: rlm_domain.c puts country groups
+  #     18..22 behind '#ifndef ... #else ... #endif' but arSupportedRegDomains
+  #     references g_u2CountryGroup21 unconditionally, so the vendor tree only
+  #     compiles with the macro set. Only one live guard elsewhere
+  #     (p2p_role_fsm.c:193) and it just NULLs a freed pointer.
+  sed -i '1i/* A3 gen3 6.12 API fixes */' "$GEN3/os/linux/gl_kal.c"
+
+  # (b) show_stack gained a log-level argument: (task, sp) -> (task, sp, KERN_DEFAULT)
+  find "$GEN3" -name '*.c' -o -name '*.h' | while read -r f; do
+    sed -i -E 's/\b(KERNEL_)?show_stack\(([^,]+), NULL\)/\1show_stack(\2, NULL, KERN_DEFAULT)/g' "$f"
+  done
+
+  # (c) set_fs()/get_fs()/mm_segment_t were removed in 5.10; filp_open works
+  #     directly in kernel context now, so the wrappers just disappear.
+  find "$GEN3" -name '*.c' | while read -r f; do
+    sed -i -E '/^[[:space:]]*(mm_segment_t[[:space:]]+[A-Za-z_]+[[:space:]]*=[[:space:]]*get_fs\(\);|static[[:space:]]+mm_segment_t[[:space:]]+[A-Za-z_]+;|mm_segment_t[[:space:]]+[A-Za-z_]+;|set_fs\(get_ds\(\)\);|set_fs\([^)]*\);|[A-Za-z_]+[[:space:]]*=[[:space:]]*get_fs\(\);)[[:space:]]*$/d' "$f"
+  done
+
+  # (d) wireless_dev->ssid_len moved into the per-link client struct in 6.x
+  find "$GEN3" -name '*.c' -o -name '*.h' | while read -r f; do
+    sed -i 's/wdev->ssid_len/wdev->u.client.ssid_len/g' "$f"
+  done
+
+  # (e) cfg80211_ch_switch_notify gained a link id
+  find "$GEN3" -name '*.c' | while read -r f; do
+    sed -i -E 's/cfg80211_ch_switch_notify\(([^;]*), (&[A-Za-z_]+)\);/cfg80211_ch_switch_notify(\1, \2, 0);/' "$f"
+  done
+
+
+  # (f) procWifiCfgWrite(): the destination is a fixed 1536-byte buffer but the
+  #     copy length came from an unchecked 'count', so 6.12's FORTIFY sees a
+  #     possible overflow and refuses to build (__bad_copy_to). Clamp first so the
+  #     bound is provable.
+  GEN3_PROC="$GEN3/os/linux/gl_proc.c"
+  if [ -f "$GEN3_PROC" ] && grep -q 'u4CopySize >= count + 1' "$GEN3_PROC"; then
+    sed -i 's|u4CopySize = (u4CopySize >= count + 1) ? count : u4CopySize - 1;|if (count >= sizeof(aucProcBuf)) count = sizeof(aucProcBuf) - 1; u4CopySize = count;|' "$GEN3_PROC"
+    grep -q 'sizeof(aucProcBuf) - 1; u4CopySize = count;' "$GEN3_PROC" && \
+      echo "   gen3: procWifiCfgWrite copy length clamped to the buffer size"
+  fi
+
+  echo "   gen3: applied 6.12 API rewrites (show_stack/set_fs/ssid_len/ch_switch)"
 fi
 
 # gen3's ACPI_STATE_D0..D3 enum collides with the kernel's ACPI macros.
