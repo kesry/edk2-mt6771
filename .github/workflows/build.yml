@@ -37,9 +37,10 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Keep a running build alive: pushing a fix used to cancel a build that was
-  # minutes from finishing. New pushes now queue behind the running one.
-  cancel-in-progress: false
+  # A new push supersedes the previous run. We are iterating on the 6.18
+  # migration and do not want a stale run occupying the runner while a newer
+  # commit waits in the queue.
+  cancel-in-progress: true
 
 env:
   TARGET: RELEASE
@@ -337,7 +338,7 @@ jobs:
       - name: Cache upstream kernel tarball
         uses: actions/cache@v4
         with:
-          path: work/linux-6.12.115.tar.xz
+          path: work/linux-6.18.58.tar.xz
           key: linux-6.12.115-src
 
       # The bundle only changes when the patches or the build script do, so key
@@ -348,7 +349,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-${{ vars.WIFI_SOURCE || 'gen3' }}-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/fetch-vendor-wireless.sh') }}
+          key: kernel-bundle-6.18.58-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh') }}
 
       # ccache keeps object files between runs, so a config change or a small
       # patch costs a partial rebuild instead of the full 35 minutes.
@@ -357,7 +358,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ hashFiles('kernel/**', 'Tools/build-kernel.sh') }}-v1
+          key: ccache-6.18.58-${{ hashFiles('kernel/**', 'Tools/build-kernel.sh') }}-v1
           restore-keys: |
             ccache-
 
@@ -385,10 +386,7 @@ jobs:
           CCACHE_COMPRESS: 1
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           KCC: ccache aarch64-linux-gnu-gcc
-          WIFI_VENDOR: 1
-          # gen3 = MT6771-native vendor tree (wlan_drv_gen3 for MT6631);
-          # gen4m = the MT6765 donor tree kept as a fallback.
-          WIFI_SOURCE: ${{ vars.WIFI_SOURCE || 'gen3' }}
+          KVER: 6.18.58
         run: |
           set -o pipefail
           df -h "$GITHUB_WORKSPACE" || true
@@ -431,7 +429,9 @@ jobs:
     # Off by default while the WiFi port is being debugged: set the repository
     # variable BUILD_ROOTFS=1 to build it again. The kernel bundle alone is enough
     # to test the driver.
-    if: needs.kernel.result == 'success' && vars.BUILD_ROOTFS == '1'
+    # Rootfs is required while migrating to 6.18: the modules and firmware must
+    # land in a flashable image, not just in the kernel bundle.
+    if: needs.kernel.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:

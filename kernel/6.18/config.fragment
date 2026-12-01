@@ -1,0 +1,77 @@
+# Extra kernel options for OPPO A3 (MT6771) on fnOS.
+#
+# Appended to arch/arm64/configs/a3_defconfig before the build. Everything here
+# is additive: nothing is disabled, so the boot path (eMMC, clocks, display)
+# stays on the configuration that is known to run on this board.
+#
+# Kept in the repository (kernel/<version>/config.fragment) rather than inline in
+# Tools/build-kernel.sh so the kernel inputs live together and cannot be
+# overwritten by an upstream change.
+
+# pstore/ramoops: the console is a USB gadget that dies with the kernel, so this
+# is the only way to keep an oops across a reboot.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+
+# Per-task I/O accounting for fnOS monitoring.
+# init/Kconfig chain: TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING; without the
+# middle symbol the last one is dropped silently.
+CONFIG_TASKSTATS=y
+CONFIG_TASK_XACCT=y
+CONFIG_TASK_IO_ACCOUNTING=y
+
+# LZ4: fnOS compresses with lz4 by default (zram, squashfs images). The board
+# defconfig only carries XZ and ZSTD, so zram came up with
+#   "zramswap: Error: setting compression algo to lz4"
+# and never initialised.
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_CRYPTO_LZ4HC=y
+CONFIG_SQUASHFS_LZ4=y
+
+# zram switched to per-backend symbols in 6.12: without ZRAM_BACKEND_LZ4 the
+# compressor is not even offered, and the defconfig default stays lzo-rle.
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+
+# Generic MTK power-domain driver: MT6771 has no upstream description yet, so
+# kernel/6.12.115/patches/0008 added one (DIS + VDEC); the board patch
+# carries it forward to 6.18. Without it the VDEC
+# registers read back as zero because the MTCMOS domain stays off.
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+CONFIG_MTK_SCPSYS=y
+
+# 6.18 connectivity stack (cosmo-linux618) Kconfig symbols; source in
+# kernel/6.18/connectivity/. CFG80211 / NL80211_TESTMODE / BT / BT_LE and the
+# absence of CFG80211_WEXT are set in a3_defconfig by the board patch.
+# The board patch sets these symbols in a3_defconfig already; repeat them here
+# as the single source of truth for the 6.18 connectivity configuration.
+CONFIG_MTK_WCN_CONSYS=m
+CONFIG_MTK_WCN_GEN3=m
+CONFIG_MTK_WCN_BT_HCI=m
+
+# The bring-up defconfig enables DWARF debug info, which makes vmlinux hundreds of
+# megabytes. objcopy then fails to lay out arch/arm64/boot/Image ("file truncated"
+# with negative section offsets). Debug info is not needed to bring WiFi up, and
+# turning it off also cuts the build time.
+# The board defconfig enables two other debug-info choices; unset them first
+# so the single "None" choice survives Kconfig's choice resolution.
+# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
+# CONFIG_DEBUG_INFO_REDUCED is not set
+CONFIG_DEBUG_INFO_NONE=y
+
+# The ESP is a FAT32 partition and the rootfs has to mount it: a3-boot-ok clears
+# the GRUB boot-attempt marker there, which is what keeps the automatic fallback
+# from latching on the recovery kernel after two boots.
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_MSDOS_FS=y
+
+# FAT cannot be mounted without a codepage: vfat calls
+# nls_load_charset(NLS_DEFAULT_CHARSET) and fails with "bad superblock" when the
+# codepage is missing. NLS_DEFAULT is iso8859-1 and FAT files carry a 437 codepage.
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+

@@ -4,7 +4,7 @@
 # over to a UEFI/GRUB boot without repacking boot.img.
 #
 # Inputs (env):
-#   KVER      upstream version to build against        (default 6.12.115)
+#   KVER      upstream version to build against        (default 6.18.58)
 #   REPO      mainline patch repository                (default kesry/mainline-linux-mt6771)
 #   OUT       output directory                          (default ./out-kernel)
 #   JOBS      make parallelism                          (default nproc)
@@ -20,7 +20,7 @@
 set -eu
 
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KVER=${KVER:-6.12.115}
+KVER=${KVER:-6.18.58}
 REPO=${REPO:-kesry/mainline-linux-mt6771}
 OUT=${OUT:-$PWD/out-kernel}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -28,40 +28,6 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # reuse object files instead of recompiling the whole kernel.
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 KCC=${KCC:-${CROSS_COMPILE}gcc}
-# WIFI_SOURCE picks the vendor tree and with it the MTK platform id:
-#   gen3  wlan_drv_gen3 + wmt_drv/common_main/platform/mt6771.c  (this SoC)
-#   gen4m wlan_drv_gen4m + mt6765 glue                           (fallback)
-WIFI_SOURCE=${WIFI_SOURCE:-gen3}
-# MTK_PLATFORM is always mt6771: it selects wmt_drv/common_main/platform/<id>.c
-# and include/mt-plat/<id>, and that file decides the SoC identity through
-# PLATFORM_SOC_CHIP (0x6771 vs 0x6765). The gen4m path imports mt6771.c from the
-# gen3 tree for exactly this reason.
-#
-# WLAN_CHIP_ID is a different thing: it selects wlan_drv_*/os/linux/plat/mt<id>/,
-# and the donor tree only ships plat/mt6765, so it stays 6765 there.
-WIFI_MTK_PLATFORM=mt6771
-export WIFI_SOURCE
-# Vendor code is not ours to clean up and 6.12 promotes several warnings to
-# errors. KCFLAGS is appended last on the compile line, so it overrides the
-# per-warning -Werror=... that the kernel sets. Only applied when the vendor
-# stack is being built, so our own code keeps the strict settings.
-WIFI_CFLAGS=""
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  # The vendor tree trips a long tail of warnings that 6.12 promotes to errors
-  # (missing prototypes, enum/int mismatches, undeclared struct pointers in
-  # prototypes...). Cleaning them up is not this port's job.
-  #
-  # KCFLAGS does not help: the kernel places it *before* KBUILD_CFLAGS, so the
-  # -Werror=... flags that follow re-enable what we just relaxed. KBUILD_CFLAGS_KERNEL
-  # is appended after KBUILD_CFLAGS, which is the slot that actually wins.
-  # -Wno-error only downgrades warnings; real errors still fail.
-  # clang 16+ makes implicit-function-declaration and incompatible-pointer-types
-  # errors by default, not just under -Werror, so they need their own override.
-  # NOTE: assigning KBUILD_CFLAGS_KERNEL on the make command line *replaces*
-  # whatever the kernel puts there, which dropped -fno-pic and made the final
-  # vmlinux link fail with "Unexpected GOT/PLT entries". Keep those flags.
-  WIFI_CFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -fno-pic -fno-PIE -mno-outline-atomics"
-fi
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.
 case "$KCC" in
@@ -72,70 +38,6 @@ case "$KCC" in
     fi
     ;;
 esac
-
-SRC=$PWD/work/linux-$KVER
-# The vendor Makefiles need two variables that the built-in path used to supply
-# itself: the HIF type (exported inside the CONFIG_WLAN_DRV_BUILD_IN branch of
-# connectivity/Makefile) and AUTOCONF_H (module builds are expected to get it from
-# the Android build system). Passing them on the make command line beats the
-# $(error) checks in those Makefiles.
-WIFI_MAKE_VARS=""
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  # Everything the built-in path used to export from connectivity/Makefile.
-  # MTK_COMBO_CHIP in particular selects the chip backend: without it the tree
-  # falls back to MT6632, whose source does not even match the shared chip_info
-  # struct (u4ChipIPConfig vs u4ChipIpConfig), and axi.c ends up with an
-  # unbalanced brace because both chip #ifdef blocks are skipped.
-  # WLAN_CHIP_ID picks the platform directory, os/linux/plat/mt<ID>/, and this
-  # vendor tree only ships os/linux/plat/mt6765. It was set to 6771, which has no
-  # directory, so plat_priv.c was never compiled - and the device log said so:
-  #   kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not defined
-  # plat_priv.c is what provides kalSetDrvEmiMpuProtection/kalSetEmiMpuProtection/
-  # kalBoostCpu. It is the SoC platform id, not the connectivity chip: the chip
-  # backend is MTK_COMBO_CHIP=CONNAC below, which is what MT6631 needs.
-  # gen4m picks os/linux/plat/mt<ID>/, so it needs WLAN_CHIP_ID=6765.
-  # gen3 derives the chip itself from CONFIG_MTK_COMBO_CHIP (MT6631), and passing
-  # WLAN_CHIP_ID here would override that with the wrong value.
-  if [ "$WIFI_SOURCE" = "gen3" ]; then
-    # wlan_drv_gen3/Makefile picks the host interface from the chip id:
-    #
-    #   ifeq ($(WLAN_CHIP_ID), MT6631)
-    #   HIF_DIR  := os/linux/hif/ahb_sdioLike/     <- AXI/AHB, what MT6771 uses
-    #   PLAT_DIR := os/linux/plat/$(MTK_PLATFORM)/
-    #   else
-    #   HIF_DIR  := os/linux/hif/sdio/
-    #
-    # Its own default (a filter on CONFIG_MTK_COMBO_CHIP) did not take effect in this
-    # build: the driver registered an SDIO client and waited for an SDIO device this
-    # board does not have, so wlan0 never appeared:
-    #
-    #   [wlan]glRegisterBus:(INIT INFO) mtk_sdio: MediaTek SDIO WLAN driver
-    #   [WLAN-MOD-INIT][I]do_wlan_drv_init:WLAN-GEN3 driver init, ret:0
-    #
-    # Pass it explicitly - a command-line variable wins over the Makefile default.
-    # It also emits -DMT6631, which is what the C code tests with #if defined(MT6631),
-    # and it is the right chip: MT6771 pairs with MT6631.
-    #
-    # The AHB HIF registers a platform driver matching "mediatek,wifi", and the DT
-    # already has wifi@180f0000 with exactly that compatible.
-    WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=MT6631"
-  else
-    WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=6765"
-  fi
-  # wmt_drv/Makefile guards the platform object with
-#   ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
-#       $(MODULE_NAME)-objs += common_main/platform/$(MTK_PLATFORM).o
-# and that variable never reached the vendor pre-compile, so no platform/mt*.o was
-# ever built and mtk_wcn_get_consys_ic_ops() stayed the weak NULL stub. The pattern
-# carries literal quotes because Kconfig string values keep them.
-WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
-MTK_COMBO_CHIP=CONNAC \
-MTK_PLATFORM=$WIFI_MTK_PLATFORM \
-$WIFI_CHIP_ID_VAR \
-CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"' \
-MTK_ANDROID_WMT=y \
-AUTOCONF_H=$SRC/include/generated/autoconf.h"
-fi
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
@@ -195,65 +97,16 @@ done
 #    references it cannot be built from the upstream tarball alone.
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# Optional: vendor connectivity stack (WMT + gen4m WLAN + BTIF).
-#
-# The vendor code is fetched by Tools/fetch-vendor-wireless.sh because it is
-# ~13 MB and carries MediaTek's copyright. Wiring is done here rather than in a
-# patch: the vendor tree needs three edits (Kconfig/Makefile hooks plus a gate
-# that only names CONSYS_6765 even though the Kconfig also offers CONSYS_6771),
-# and appending is far less brittle than carrying patch context for files that
-# only exist after the import.
+# Connectivity stack (cosmo-linux618, stock MediaTek CONSYS/WMT/STP/BTIF/
+# ROM patch/EMI/MT6631 WLAN/BT/GPS). The source is vendored in the repository
+# under kernel/6.18/connectivity/; the Kconfig/Makefile hooks are part of the
+# board patch in kernel/6.18/patches/.
 # ---------------------------------------------------------------------------
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  echo "== importing the vendor connectivity stack =="
-  sh "$SELF_ROOT/Tools/fetch-vendor-wireless.sh" "$SRC"
-
-  MISC_KCONFIG="$SRC/drivers/misc/Kconfig"
-  MISC_MAKEFILE="$SRC/drivers/misc/Makefile"
-  grep -q 'mediatek/connectivity/Kconfig' "$MISC_KCONFIG" || \
-    printf '\nsource "drivers/misc/mediatek/connectivity/Kconfig"\nsource "drivers/misc/mediatek/btif/Kconfig"\n' >> "$MISC_KCONFIG"
-  grep -q 'mediatek/connectivity/' "$MISC_MAKEFILE" || \
-    printf '\nobj-$(CONFIG_MTK_COMBO)\t+= mediatek/connectivity/\nobj-$(CONFIG_MTK_BTIF)\t+= mediatek/btif/\n' >> "$MISC_MAKEFILE"
-
-  # The vendor Makefile builds gen4m only when CONSYS_6765 is selected, while
-  # its own Kconfig also offers CONSYS_6771 - the option this board needs.
-  CONN_MAKEFILE="$SRC/drivers/misc/mediatek/connectivity/Makefile"
-  if [ -f "$CONN_MAKEFILE" ]; then
-    sed -i 's|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/|obj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6765) += wlan_drv_gen4m/\nobj-$(CONFIG_MTK_COMBO_CHIP_CONSYS_6771) += wlan_drv_gen4m/|' "$CONN_MAKEFILE"
-    grep -q 'CONSYS_6771) += wlan_drv_gen4m' "$CONN_MAKEFILE" && echo "   gen4m gate extended to MT6771"
-  fi
-
-  # The vendor Kconfig defines "menuconfig GPS", a symbol mainline already owns
-  # in drivers/gnss. A duplicate definition is a hard Kconfig syntax error, so
-  # rename the vendor one; nothing in the imported tree depends on it.
-  CONN_KCONFIG="$SRC/drivers/misc/mediatek/connectivity/Kconfig"
-  if grep -q '^menuconfig GPS$' "$CONN_KCONFIG"; then
-    sed -i 's/^menuconfig GPS$/menuconfig MTK_GPS/' "$CONN_KCONFIG"
-    echo "   renamed vendor menuconfig GPS -> MTK_GPS (collides with drivers/gnss)"
-  fi
-
-  # '---help---' was removed from Kconfig long ago; the GPS block still uses it.
-  # Without this the parser stops at that line with
-  #   "unknown statement \"---help---\"".
-  if grep -rq -- '---help---' "$SRC/drivers/misc/mediatek/connectivity" 2>/dev/null; then
-    find "$SRC/drivers/misc/mediatek/connectivity" -name Kconfig -exec \
-      sed -i 's/^[[:space:]]*---help---[[:space:]]*$/help/' {} +
-    echo "   replaced the legacy help marker with 'help'"
-  fi
-
-  # Vendor code is not ours to clean up: 6.12 turns several warnings into errors
-  # (missing-prototypes alone fires on every non-static helper in the tree), so
-  # build the imported subtrees with -Wno-error. Their warnings still show up in
-  # the log, they just do not stop the build.
-  for mk in connectivity btif; do
-    MAKEFILE_V="$SRC/drivers/misc/mediatek/$mk/Makefile"
-    [ -f "$MAKEFILE_V" ] || continue
-    grep -q 'Wno-error' "$MAKEFILE_V" || \
-      printf '\n# imported vendor code: keep warnings, do not fail the build\nsubdir-ccflags-y += -Wno-error\n' >> "$MAKEFILE_V"
-  done
-  echo "   vendor subtrees build with -Wno-error"
+if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/connectivity" ]; then
+  echo "== importing 6.18 connectivity stack from kernel/$KVER/connectivity =="
+  mkdir -p "$SRC/drivers/misc/mediatek-connectivity"
+  cp -a "$VENDOR/connectivity/." "$SRC/drivers/misc/mediatek-connectivity/"
 fi
-
 
 DEFCFG="$SRC/arch/arm64/configs/a3_defconfig"
 if [ -f "$DEFCFG" ]; then
@@ -277,19 +130,17 @@ if [ -f "$DEFCFG" ]; then
   # Extra options live in kernel/<version>/config.fragment so the kernel inputs
   # stay together and cannot be overwritten upstream.
   if [ -f "$VENDOR/config.fragment" ]; then
-    grep -E '^CONFIG_[A-Z0-9_]+=' "$VENDOR/config.fragment" >> "$DEFCFG"
+    # Drop symbols that the fragment sets or disables so duplicate defconfig
+    # entries cannot fight during Kconfig's choice resolution. This matters for
+    # DEBUG_INFO_NONE vs the board patch's DWARF choices.
+    grep -E '^(CONFIG_|# CONFIG_)' "$VENDOR/config.fragment" |
+      sed -E 's/^# (CONFIG_[A-Z0-9_]+) is not set$/\1/; s/^(CONFIG_[A-Z0-9_]+)=.*/\1/' |
+      sort -u | while IFS= read -r sym; do
+        sed -i -E "/^(# )?$sym(=| is not set)/d" "$DEFCFG"
+      done
+    printf '\n# --- kernel/%s/config.fragment ---\n' "$KVER" >> "$DEFCFG"
+    cat "$VENDOR/config.fragment" >> "$DEFCFG"
     echo "== appended $(grep -cE '^CONFIG_' "$VENDOR/config.fragment") options from kernel/$KVER/config.fragment =="
-    # wlan_drv_gen3/Makefile starts with
-    #   MTK_PLATFORM := $(subst ",,$(CONFIG_MTK_PLATFORM))
-    # so it needs the Kconfig string, which the make variable above does not set.
-    echo "CONFIG_MTK_PLATFORM=\"$WIFI_MTK_PLATFORM\"" >> "$DEFCFG"
-    # wmt_drv/Makefile guards the platform SoC object with
-    #   ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
-    # so the variable has to be visible to Kbuild, not only to the vendor
-    # pre-compile make. Writing it into the defconfig makes it part of .config and
-    # therefore a make variable for every subdirectory. The Kconfig string keeps its
-    # quotes, which is why the value below is quoted twice.
-    echo "CONFIG_MTK_COMBO_CHIP=\"CONSYS_6771\"" >> "$DEFCFG"
   else
     echo "WARNING: $VENDOR/config.fragment missing, no extra options" >&2
   fi
@@ -306,56 +157,6 @@ fi
 # ---------------------------------------------------------------------------
 cd "$SRC"
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
-# Vendor pre-compile: build just the imported subtrees first. They are the only
-# part of this kernel that is still being ported, so failing there after two
-# minutes beats failing after twenty. Objects produced here are reused by the
-# full build below, so this costs nothing when it succeeds.
-# The arm64 linker script asserts that vmlinux contains no .got/.plt sections.
-# Some vendor object trips that check, and we cannot yet tell which one, so turn
-# the two assertions into comments to get a linkable kernel. If the offending code
-# is never called the image behaves normally; if it is, we will see it at runtime
-# and the diagnostic scan below names the object.
-LDS="$SRC/arch/arm64/kernel/vmlinux.lds.S"
-if [ -f "$LDS" ] && grep -q 'Unexpected GOT/PLT entries detected' "$LDS"; then
-  # The assertions span two lines and target .got.plt, not .got, so match the
-  # whole statement instead of one line: drop from the ASSERT line through the
-  # line carrying the message.
-  awk '
-    /ASSERT\(SIZEOF\(\.got\.plt\)/ { skip = 1 }
-    skip && /Unexpected GOT\/PLT entries detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
-    /ASSERT\(SIZEOF\(\.plt\) == 0/ { skip = 1 }
-    skip && /Unexpected run-time procedure linkages detected/ { skip = 0; print "\t/* ASSERT relaxed: vendor WiFi port */"; next }
-    !skip { print }
-  ' "$LDS" > "$LDS.new" && mv "$LDS.new" "$LDS"
-  echo "   relaxed the GOT/PLT assertions in vmlinux.lds.S"
-fi
-
-# When the final link refuses .plt/.got entries, the useful question is which
-# object produced them. Scan the vendor objects and print the offenders.
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  echo "== scanning vendor objects for PLT/GOT sections =="
-  find "$SRC/drivers/misc/mediatek/connectivity" "$SRC/drivers/misc/mediatek/btif" \
-       -name '*.o' 2>/dev/null | while read -r o; do
-    if ${CROSS_COMPILE:-aarch64-linux-gnu-}readelf -S "$o" 2>/dev/null \
-         | grep -qE '\.(plt|got)\b'; then
-      echo "   PLT/GOT: ${o#$SRC/}"
-    fi
-  done
-  echo "== scan done =="
-fi
-
-if [ "${WIFI_VENDOR:-0}" = "1" ]; then
-  echo "== vendor pre-compile (connectivity + btif) =="
-  # -k: keep going after an error so one run reports every remaining breakage
-  # instead of only the first one.
-  make -k ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $WIFI_MAKE_VARS \
-       -j"$JOBS" drivers/misc/mediatek/connectivity/ drivers/misc/mediatek/btif/ || {
-    echo "ERROR: vendor connectivity stack does not compile; stopping before the full build" >&2
-    exit 1
-  }
-  echo "== vendor pre-compile OK =="
-fi
-
 # objcopy computes the image base from the lowest section address, and an empty
 # but allocatable .plt ends up at address 0, which makes every real section look
 # like a huge negative offset - that is what truncates Image. Dropping the section
@@ -379,7 +180,7 @@ if [ "$AVAIL_KB" -lt 4194304 ]; then
   df -h "$PWD" | tail -1
 fi
 
-if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $WIFI_MAKE_VARS -j"$JOBS" Image; then
+if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" Image; then
   # Image-link diagnostics: objcopy reports "file truncated" when vmlinux
   # carries sections it cannot lay out (a .got.plt/.rela.dyn pair means some
   # object was built position independent). Print what is actually there and
@@ -397,7 +198,7 @@ if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $WIFI_MAKE_VARS -j
   ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | head -40 || true
   exit 1
 fi
-make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" $WIFI_MAKE_VARS -j"$JOBS" modules
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" modules
 
 
 # ---------------------------------------------------------------------------
