@@ -669,6 +669,31 @@ if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
   echo "   declared gpio_get_tristate_input()"
 fi
 
+# wmt_drv must run the MT6771 platform file.
+#
+# consys_soc_chipid_get() returns PLATFORM_SOC_CHIP, which is a compile-time
+# constant in the platform header: mt6765.h says 0x6765, mt6771.h says 0x6771. The
+# donor tree only ships mt6765.c, so on this board every timing table, register
+# offset and firmware decision downstream sees 0x6765.
+#
+# The gen3 tree (MT6771, OPPO A9) ships mt6771.c and include/mt6771.h. wmt_drv is the
+# same vendor component in both trees, so take the two files from there and build the
+# platform object as mt6771. Whether it compiles against the donor's wmt_drv is
+# settled by the compiler, not by reading includes.
+if [ "${WIFI_MT6771_FROM_GEN3:-1}" = "1" ]; then
+  GEN3_RAW="${GEN3_RAW:-https://gh-proxy.com/https://raw.githubusercontent.com/Winkmoon/android_kernel_xinran_oppo_mt6771/android11}"
+  WMT_PLAT="${DST}/connectivity/wmt_drv/common_main/platform"
+  if [ -d "$WMT_PLAT" ] && [ ! -f "$WMT_PLAT/mt6771.c" ]; then
+    if curl -fsSL --max-time 60 "$GEN3_RAW/drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/mt6771.c" -o "$WMT_PLAT/mt6771.c" &&
+       curl -fsSL --max-time 60 "$GEN3_RAW/drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/include/mt6771.h" -o "$WMT_PLAT/include/mt6771.h"; then
+      echo "   imported mt6771.c into the donor tree (so the SoC id is 0x6771, not 0x6765)"
+    else
+      rm -f "$WMT_PLAT/mt6771.c" "$WMT_PLAT/include/mt6771.h"
+      echo "   WARNING: could not fetch mt6771.c, the SoC will identify as mt6765" >&2
+    fi
+  fi
+fi
+
 # The EMI MPU region number is an SoC property, not a driver-generation one.
 #
 # wlan_drv_gen4m/os/linux/plat/mt6765/plat_priv.c protects region 24, which is what

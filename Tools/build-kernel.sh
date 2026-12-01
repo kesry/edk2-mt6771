@@ -32,11 +32,14 @@ KCC=${KCC:-${CROSS_COMPILE}gcc}
 #   gen3  wlan_drv_gen3 + wmt_drv/common_main/platform/mt6771.c  (this SoC)
 #   gen4m wlan_drv_gen4m + mt6765 glue                           (fallback)
 WIFI_SOURCE=${WIFI_SOURCE:-gen4m}
-if [ "$WIFI_SOURCE" = "gen3" ]; then
-  WIFI_MTK_PLATFORM=mt6771
-else
-  WIFI_MTK_PLATFORM=mt6765
-fi
+# MTK_PLATFORM is always mt6771: it selects wmt_drv/common_main/platform/<id>.c
+# and include/mt-plat/<id>, and that file decides the SoC identity through
+# PLATFORM_SOC_CHIP (0x6771 vs 0x6765). The gen4m path imports mt6771.c from the
+# gen3 tree for exactly this reason.
+#
+# WLAN_CHIP_ID is a different thing: it selects wlan_drv_*/os/linux/plat/mt<id>/,
+# and the donor tree only ships plat/mt6765, so it stays 6765 there.
+WIFI_MTK_PLATFORM=mt6771
 export WIFI_SOURCE
 # Vendor code is not ours to clean up and 6.12 promotes several warnings to
 # errors. KCFLAGS is appended last on the compile line, so it overrides the
