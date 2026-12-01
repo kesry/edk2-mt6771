@@ -127,7 +127,9 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
     git clone --depth 1 --filter=blob:none --sparse --branch lineage-18.1 \
       "${WIFI_GEN4M_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}" \
       "$GEN4M_WORK" >/dev/null 2>&1
-    git -C "$GEN4M_WORK" sparse-checkout set "${VENDOR_REL}/connectivity/wlan_drv_gen4m" >/dev/null 2>&1
+    git -C "$GEN4M_WORK" sparse-checkout set "\
+      ${VENDOR_REL}/connectivity/wlan_drv_gen4m \
+      ${VENDOR_REL}/connectivity/common" >/dev/null 2>&1
   fi
   if [ -d "$GEN4M_WORK/${VENDOR_REL}/connectivity/wlan_drv_gen4m" ]; then
     rm -rf "${DST}/connectivity/wlan_drv_gen4m"
@@ -841,6 +843,21 @@ if [ "${MTK_PLATFORM_GLUE:-mt6765}" = "mt6765" ] && [ -f "$PLAT_PRIV" ]; then
     sed -i 's/region_info\.region = 24;/region_info.region = 25; \/* EMI MPU region 25 = WiFi on MT6771 *\//' "$PLAT_PRIV"
     echo "   plat_priv.c: EMI MPU region 24 -> 25 (MT6771, from the gen3/mt6771 source)"
   fi
+fi
+
+# wmt_drv registers a debug syscore op for suspend/resume:
+#
+#   undefined reference to 'register_syscore_ops'
+#   undefined reference to 'unregister_syscore_ops'
+#
+# kernel/syscore.c is not built for this configuration (suspend is not supported on
+# this port yet), and the only thing behind the calls is wmt_dbg_syscore_ops, a debug
+# dump on suspend. Comment both calls out rather than pulling PM_SLEEP in.
+SYS_C="${DST}/connectivity/wmt_drv/common_main/platform/mtk_wcn_consys_hw.c"
+if [ -f "$SYS_C" ] && grep -q '^[[:space:]]*register_syscore_ops(&wmt_dbg_syscore_ops);' "$SYS_C"; then
+  sed -i 's|^[[:space:]]*register_syscore_ops(&wmt_dbg_syscore_ops);|\t\t/* no syscore ops on this port: suspend is unsupported */|' "$SYS_C"
+  sed -i 's|^[[:space:]]*unregister_syscore_ops(&wmt_dbg_syscore_ops);|\t/* no syscore ops on this port */|' "$SYS_C"
+  echo "   mtk_wcn_consys_hw.c: syscore registration disabled"
 fi
 
 # gConEmiPhyBase / gConEmiSize are defined twice when building in-tree.

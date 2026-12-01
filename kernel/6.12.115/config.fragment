@@ -80,6 +80,3 @@ CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 CONFIG_NLS_UTF8=y
 
-# wmt_drv registers a syscore op for suspend/resume:
-#   undefined reference to 'register_syscore_ops'
-CONFIG_SYSCORE=y
