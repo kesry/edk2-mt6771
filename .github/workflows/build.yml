@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       esp_embed_kernel:
-        description: "Pack the A3 kernel into the ESP (first menu entry boots it)"
+        description: "Pack the A3 kernel into the ESP as a rollback entry"
         type: boolean
-        default: false
+        default: true
       build_kernel:
         description: "Build the A3 mainline kernel (slow, ~30 min)"
         type: boolean

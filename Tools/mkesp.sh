@@ -64,7 +64,7 @@ set default=0
 # reach the ESP entry, which is the only one that clears it.
 if [ -f /boot/grub/grubenv ]; then load_env; fi
 if [ "$a3_tries" = "1" ] && [ -f /a3-Image ]; then
-    set default=0
+    set default=6
 fi
 
 # Text terminal works with the firmware GOP; Debian kernels also have
@@ -207,12 +207,13 @@ GRUBCFG
 # The ESP only carries its own kernel when -A was given; without it the menu
 # starts with entry A and boots /boot/Image from the root filesystem.
 if [ -n "$A3KERNEL" ]; then
-  awk -v entry='# ---------------------------------------------------------------------------
-# 0) A3 kernel carried inside this ESP. The root filesystem /boot is not used,
-#    so a broken /boot/Image cannot stop the board from booting and a new
-#    kernel can be tested by flashing the ESP alone.
+  cat >> "$WORK/grub.cfg" <<'A3ENTRY'
 # ---------------------------------------------------------------------------
-menuentry "0) A3 kernel from ESP (WiFi test)" {
+# F) Known-good kernel carried inside this ESP. Nothing in the root filesystem
+#    /boot is used, so a broken /boot/Image cannot stop the board from booting.
+#    The menu selects this entry automatically after a failed boot attempt.
+# ---------------------------------------------------------------------------
+menuentry "F) A3 kernel from ESP (known-good / rollback)" {
     insmod part_gpt
     insmod fat
     insmod search
@@ -226,10 +227,7 @@ menuentry "0) A3 kernel from ESP (WiFi test)" {
         sleep 5
     fi
 }
-' '
-    /^terminal_output console/ { print entry; print "" }
-    { print }
-  ' "$WORK/grub.cfg" > "$WORK/grub.cfg.new" && mv "$WORK/grub.cfg.new" "$WORK/grub.cfg"
+A3ENTRY
 fi
 
 
