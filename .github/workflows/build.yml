@@ -69,15 +69,26 @@ jobs:
           # arm64 GRUB package is needed (grub-efi-arm64-bin is not installable
           # on an x86_64 runner). mtools/dosfstools build the FAT image, p7zip
           # reads the ISO.
-          # Acquire::Retries matters here: the Ubuntu mirrors return 503 under load
-          # (run 443 died on android-libsparse before the EDK2 build even started),
-          # and a failed apt step also skips the pip install that follows.
-          sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
-            mtools dosfstools p7zip-full android-sdk-libsparse-utils device-tree-compiler \
+          # Two things used to make this step hang or die:
+          #
+          #  - the package list carried mono-complete and nasm. BaseTools on Linux are
+          #    Python, and nasm is an x86 assembler, so neither is used by build.sh -
+          #    they were ~250 MB of downloads on a mirror that already returns 503.
+          #  - Acquire::Retries=5 turns a flaky mirror into a long stall. Use a short
+          #    http timeout and let "timeout" bound the whole step instead.
+          #
+          # android-sdk-libsparse-utils only provides img2simg, which the workflow
+          # already treats as optional, so it gets its own tolerant install.
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          timeout 300 sudo apt-get update $APT_OPTS
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            mtools dosfstools p7zip-full device-tree-compiler \
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             python3 python3-pip make git curl ca-certificates \
-            uuid-dev libssl-dev nasm mono-complete llvm clang iasl
+            uuid-dev libssl-dev llvm clang iasl
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
       - name: Verify pinned EDK2 submodules
         run: |
@@ -191,9 +202,15 @@ jobs:
 
       - name: Install ESP tools
         run: |
-          sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
-            mtools dosfstools p7zip-full android-sdk-libsparse-utils device-tree-compiler
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          timeout 300 sudo apt-get update $APT_OPTS
+          timeout 600 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            mtools dosfstools p7zip-full device-tree-compiler
+          # img2simg only matters for the .simg upload, which already falls back to
+          # the raw image, so do not fail the job over it.
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
       - name: Discover current Debian arm64 DVD-1
         id: iso
