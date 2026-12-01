@@ -833,6 +833,47 @@ if [ "${MTK_PLATFORM_GLUE:-mt6765}" = "mt6765" ] && [ -f "$PLAT_PRIV" ]; then
   fi
 fi
 
+# Two more 6.12 removals in the MT6771 wmt_drv.
+#
+# 1. thermal_zone_of_device_ops was removed in 5.15 and its registration helper
+#    devm_thermal_zone_of_sensor_register along with it, so both the ops struct and
+#    the call fail to compile:
+#      error: variable 'tz_wmt_thermal_ops' has initializer but incomplete type
+#      error: 'const struct thermal_zone_of_device_ops' has no member named 'get_temp'
+#    WiFi does not need a thermal zone to work, so drop the struct and turn
+#    wmt_thermal_register() into a no-op.
+#
+# 2. vm_flags became const in 6.3:
+#      error: assignment of read-only member 'vm_flags'
+#    pVma->vm_flags &= ~(A | B) becomes vm_flags_clear(pVma, A | B).
+THERMAL_C="${DST}/connectivity/wmt_drv/common_main/platform/mtk_wcn_consys_hw.c"
+if [ -f "$THERMAL_C" ] && ! grep -q 'thermal_zone_of_device_ops was removed' "$THERMAL_C"; then
+  awk '
+    /^static const struct thermal_zone_of_device_ops tz_wmt_thermal_ops = \{/ {
+      print "/* thermal_zone_of_device_ops was removed in 5.15; WiFi needs no thermal zone */"
+      skip = 1
+    }
+    skip { if (/^\};/) { skip = 0 } next }
+    /^static INT32 wmt_thermal_register\(struct platform_device \*pdev\)/ { fn = 1 }
+    fn && /^\{/ && !done {
+      print
+      print "\t/* devm_thermal_zone_of_sensor_register() is gone since 5.15 */"
+      print "\treturn 0;"
+      done = 1; next
+    }
+    { print }
+  ' "$THERMAL_C" > "$THERMAL_C.tmp" && mv "$THERMAL_C.tmp" "$THERMAL_C"
+  grep -q 'thermal_zone_of_device_ops was removed' "$THERMAL_C" && \
+    echo "   mtk_wcn_consys_hw.c: thermal zone registration disabled for 6.12"
+fi
+
+VM_C="${DST}/connectivity/wmt_drv/common_main/linux/wmt_dev.c"
+if [ -f "$VM_C" ] && grep -q 'pVma->vm_flags &=' "$VM_C"; then
+  sed -i -E 's/pVma->vm_flags &= ~\(([^)]*)\);/vm_flags_clear(pVma, \1);/' "$VM_C"
+  grep -q 'vm_flags_clear(pVma' "$VM_C" && \
+    echo "   wmt_dev.c: vm_flags_clear() instead of clearing the const member"
+fi
+
 # Build the vendor stack as modules instead of built-in.
 #
 # Reasons: Android ships wmt_drv/wlan_drv_gen4m as .ko, modules keep the vmlinux
