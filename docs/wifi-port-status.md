@@ -584,3 +584,36 @@ WIFI_SOURCE=gen3    # xinran_oppo_mt6771/android11，wlan_drv_gen3
 2. gen3 的 connectivity 子目录名与 donor 不同（`bt_drv`/`fmradio_drv`/`gps_drv`
    而不是 `bt`/`fm`/`gps`），脚本里那几处 Makefile 补丁需要按源分支处理
 3. 先跑 `make -k`，用错误清单驱动修复
+
+## 决定：不换驱动代，只从 gen3 树取 MT6771 的值
+
+用户提醒 6.12 上 gen3 不可行，而设备日志证明 gen4m **已经能在 6.12 上跑起来**：
+
+```
+wlanCreateWirelessDevice: Create wireless device success
+mtk_axi_probe() done
+```
+
+所以维持 gen4m。`WIFI_SOURCE=gen3` 保留为可选实验路径（默认 gen4m），
+主要价值是**从 MT6771 原生树里取真实常量**。
+
+### 第一个取到的值：EMI MPU region
+
+| | gen3 / MT6771 | donor / MT6765 |
+|---|---|---|
+| `region_info.region` | **25** | **24** |
+| 偏移 | 无（直接 base + size） | `WIFI_EMI_MEM_OFFSET 0x177000` |
+| 大小 | 参数传入 | `WIFI_EMI_MEM_SIZE 0xBD000` |
+| `kalSetEmiMpuProtection` 签名 | `(base, size, enable)` | `(base, enable)` |
+
+EMI MPU region 编号是 **SoC 属性**，与驱动代无关。我们在 MT6771 上编 mt6765 的
+`plat_priv.c`，保护的是 region 24 —— 错的位置。
+
+已在 `fetch-vendor-wireless.sh` 里补：当用 mt6765 胶水时把 `region = 24` 改为 `25`，
+并注释来源（`wlan_drv_gen3/os/linux/plat/mt6771/plat_priv.c`）。
+
+### 尚未核实的 MT6765 专属常量
+
+`WIFI_EMI_MEM_OFFSET 0x177000` / `WIFI_EMI_MEM_SIZE 0xBD000` 来自 mt6765 代码，
+gen3/mt6771 版本没有这两个宏（改为由调用者传 size）。这两个值是否适用于 MT6771
+**尚未核实**，需要用 MT6771 的 EMI 分区表确认。

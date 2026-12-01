@@ -669,6 +669,20 @@ if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
   echo "   declared gpio_get_tristate_input()"
 fi
 
+# The EMI MPU region number is an SoC property, not a driver-generation one.
+#
+# wlan_drv_gen4m/os/linux/plat/mt6765/plat_priv.c protects region 24, which is what
+# MT6765 uses. The MT6771 vendor source
+# (wlan_drv_gen3/os/linux/plat/mt6771/plat_priv.c) uses region 25 for WiFi, so
+# building the mt6765 file for this board protects the wrong region.
+PLAT_PRIV="${DST}/connectivity/${WLAN_DIR}/os/linux/plat/${MTK_PLATFORM_GLUE:-mt6765}/plat_priv.c"
+if [ "${MTK_PLATFORM_GLUE:-mt6765}" = "mt6765" ] && [ -f "$PLAT_PRIV" ]; then
+  if grep -q 'region_info.region = 24;' "$PLAT_PRIV"; then
+    sed -i 's/region_info\.region = 24;/region_info.region = 25; \/* EMI MPU region 25 = WiFi on MT6771 *\//' "$PLAT_PRIV"
+    echo "   plat_priv.c: EMI MPU region 24 -> 25 (MT6771, from the gen3/mt6771 source)"
+  fi
+fi
+
 # Build the vendor stack as modules instead of built-in.
 #
 # Reasons: Android ships wmt_drv/wlan_drv_gen4m as .ko, modules keep the vmlinux
