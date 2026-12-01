@@ -1,0 +1,96 @@
+# WiFi 移植清单（MT6631 / MT6771 / 主线 6.12）
+
+逐个环节核对，每项都有源码依据。✅ 已完成 / ⬜ 待办 / ⚠️ 需注意
+
+## 1. 组件来源
+
+| 组件 | 来源 | 状态 |
+|---|---|---|
+| `wmt_drv` | Winkmoon/android_kernel_xinran_oppo_mt6771 @ android11 | ✅ 整份导入 |
+| `include/mt-plat/mt6771` | 同上 | ✅ |
+| `connectivity` 其余（common/bt_drv/gps_drv/fmradio_drv/wmt_chrdev_wifi） | 同上 | ✅ |
+| `wlan_drv_gen4m` | kobe2 @ lineage-18.1（6.12 已验证可 probe） | ✅ 覆盖导入 |
+| `connectivity/Makefile` | MT6771 树，`wlan_drv_gen3/` → `wlan_drv_gen4m/` | ✅ sed 改指向 |
+
+## 2. 构建变量
+
+```
+MTK_PLATFORM=mt6771                       ✅ 决定 wmt 平台文件与 SoC 身份
+WLAN_CHIP_ID=6765                         ✅ gen4m 只有 os/linux/plat/mt6765
+MTK_COMBO_CHIP=CONNAC                     ✅ 选 chips/connac
+CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"'     ✅ 让平台对象进编译列表（引号必须带）
+CONFIG_MTK_COMBO_WIFI_HIF=axi             ✅
+AUTOCONF_H=$SRC/include/generated/autoconf.h  ✅
+```
+
+**验收**：内核日志出现
+`CC .../wmt_drv/common_main/platform/mt6771.o`
+
+## 3. DTS（consys 节点）
+
+我们的主线 DTS 与厂商 `vendor_mt6771.dts` 逐项一致：
+
+```
+reg        4 段：0x18070000/0x10007000/0x10001000/0x10006000  ✅
+interrupts 0x121(289 BGF_EINT) + 0x123(291 WDT_EINT)          ✅
+clocks     <&scpsys SCP_SYS_CONN>, clock-names="conn"          ✅
+wifi_ant_swap_gpio                                              ✅
+```
+
+对应驱动侧：`consys_read_reg_from_dts` / `consys_read_irq_info_from_dts` /
+`consys_clk_get_from_dts` 都有数据可用。
+
+## 4. PMIC 稳压器 ⚠️
+
+`CONSYS_PMIC_CTRL_ENABLE = 1`（两棵树都是），所以会执行：
+
+```c
+reg_VCN18      = regulator_get(&pdev->dev, "vcn18");
+reg_VCN28      = regulator_get(&pdev->dev, "vcn28");
+reg_VCN33_BT   = regulator_get(&pdev->dev, "vcn33_bt");
+reg_VCN33_WIFI = regulator_get(&pdev->dev, "vcn33_wifi");
+if (!reg_XXX) WMT_PLAT_PR_ERR(...);      /* 只打日志，不返回错误 */
+return 0;                                 /* 恒返回 0 */
+```
+
+**厂商 DTS 的 consys 节点里没有任何 regulator**，所以这四项在真机上本来也会失败。
+即：**不是我们的移植缺陷**，预期会看到四条 `Regulator_get ... fail`。
+
+注意 6.12 上 `regulator_get()` 失败返回 `ERR_PTR` 而不是 NULL，`if (!reg)` 抓不住；
+但后续 `regulator_enable(ERR_PTR)` 内部有 `IS_ERR` 检查，不会崩。
+
+## 5. 与已有 a3-consys-power 的关系 ⬜
+
+参考仓库 `arch/arm64/kernel/a3-consys-power.c` 已经在早期给 CONSYS 上电、等 PWR_ACK、
+解除时钟门控（启动日志可见 `A3 CONSYS: PWR_ACK ok`）。
+
+而厂商 `wmt_drv` 的 `consys_hw_power_ctrl()` 也会做同样的事。
+
+**需要确认两者是否会冲突**（重复上电 / 时钟门控状态被覆盖）。这是下一步要读的代码。
+
+## 6. 固件
+
+```
+connac 后端请求：WIFI_RAM_CODE_soc1_0[.bin]
+厂商分区提供：   WIFI_RAM_CODE_6759
+打包时已生成两个别名 → 请求可解析                        ✅
+WMT_SOC.cfg 随固件一起安装                              ✅
+```
+
+## 7. 初始化入口
+
+`Tools/fetch-vendor-wireless.sh` 往 `conn_drv_init.c` 追加：
+
+```c
+late_initcall(a3_connectivity_builtin_init);
+```
+
+它先检查 `mtk_wcn_get_consys_ic_ops() == NULL` —— 之前因为平台对象没编，这里一直为 NULL，
+所以整个 WMT 初始化被静默跳过。**第 2 项的修复就是让这个检查第一次通过。**
+
+## 8. 还在待办
+
+- ⬜ 第 5 项：`a3-consys-power` 与 `consys_hw_power_ctrl` 的冲突确认
+- ⬜ `wmt_drv` 与 `wlan_drv_gen4m` 之间的 WMT 接口符号是否同代（编译会暴露）
+- ⬜ `consys_emi_mpu_set_region_protection` 用到的 EMI region（gen4m 侧是 25，已改）
+- ⬜ 固件下载阶段的实际日志判据整理
