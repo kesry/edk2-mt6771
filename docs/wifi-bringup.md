@@ -145,3 +145,20 @@ gWifiRsvMemPhyBase[0000000000000000], gWifiRsvMemSize[0x0]
 
 这块区域用于 WiFi paging / MCU buffer，**不是固件下载的必要条件**。若后续出现
 buffer 分配失败，再考虑在 DTB 里补节点（需要正确的地址和大小，不能猜）。
+
+## ESP 自动兜底的硬性前提（踩过的坑）
+
+自动兜底靠 GRUB 的 `a3_tries` 标记，而**标记只能由 rootfs 在启动成功后清除**。这要求：
+
+| 组件 | 要求 | 缺了会怎样 |
+|---|---|---|
+| 内核 | `CONFIG_VFAT_FS=y` | 挂不上 ESP，标记永远清不掉 |
+| rootfs | `/usr/local/sbin/a3-boot-ok` + `a3-boot-ok.service` | 同上 |
+| ESP | `/boot/grub/grubenv` 存在且可写 | `save_env` 失败，计数不生效 |
+| **release 里的回退内核** | **也必须 `CONFIG_VFAT_FS=y`** | 回退后自己也无法解除兜底 → **死锁** |
+
+最后一条最容易漏：回退内核本身也要能挂 ESP，否则它启动后同样清不掉标记，
+设备会永久停在恢复条目上。
+
+`CONFIG_VFAT_FS` 在 `362c216` 才加入，所以那之前构建的内核（包括最初的 release）
+都不满足。release 必须用 `#363` 或之后的内核重新上传。
