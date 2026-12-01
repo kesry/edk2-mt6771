@@ -44,7 +44,13 @@ PKG=$PWD/work/patches
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
 # every build, which meant an upstream change could silently alter (or drop)
 # them. The clone remains only as a fallback.
-VENDOR=$SELF_ROOT/kernel/$KVER
+# The vendored inputs are keyed by the short series (kernel/6.18), while KVER
+# carries the full stable release (6.18.58). Older kernels used the full name.
+KDIR=${KVER%.*}
+if [ ! -d "$SELF_ROOT/kernel/$KDIR" ] && [ -d "$SELF_ROOT/kernel/$KVER" ]; then
+  KDIR=$KVER
+fi
+VENDOR=$SELF_ROOT/kernel/$KDIR
 mkdir -p "$OUT" "$PWD/work"
 
 # ---------------------------------------------------------------------------
