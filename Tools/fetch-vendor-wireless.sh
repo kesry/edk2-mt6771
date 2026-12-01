@@ -748,6 +748,40 @@ if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
   echo "   declared gpio_get_tristate_input()"
 fi
 
+# Guard the EMI MPU calls against a zero-sized region.
+#
+# axiAllocHifMem() calls kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0,
+# gWifiRsvMemSize) unconditionally, and on this board both values are zero because
+# the vendor DTS has no mediatek,wifi-reserve-memory node. plat_priv.c then computes
+#
+#   start = emiPhyBase + offset        = 0
+#   end   = emiPhyBase + offset + size - 1 = 0xFFFFFFFF
+#
+# and hands that to emi_mpu_set_protection() for region 29, i.e. it would protect
+# every byte of the address space. That never fired before only because plat_priv.c
+# was not compiled at all (the "EMI MPU function is not defined" stub). Now that it
+# is compiled, the call has to be skipped when there is no region to protect.
+PLAT_PRIV_GUARD="${DST}/connectivity/${WLAN_DIR}/os/linux/plat/${MTK_PLATFORM_GLUE:-mt6765}/plat_priv.c"
+if [ -f "$PLAT_PRIV_GUARD" ] && ! grep -q 'no reserved region' "$PLAT_PRIV_GUARD"; then
+  awk '
+    /^void kalSetDrvEmiMpuProtection\(/ { infn = 1 }
+    infn && /^\{/ && !done {
+      print
+      print "\t/* no reserved region: start/end would span the whole address space */"
+      print "\tif (emiPhyBase == 0 || size == 0)"
+      print "\t\treturn;"
+      done = 1
+      next
+    }
+    { print }
+  ' "$PLAT_PRIV_GUARD" > "$PLAT_PRIV_GUARD.new" && mv "$PLAT_PRIV_GUARD.new" "$PLAT_PRIV_GUARD"
+  if grep -q 'no reserved region' "$PLAT_PRIV_GUARD"; then
+    echo "   plat_priv.c: EMI MPU call skipped when the region is empty"
+  else
+    echo "   WARNING: could not guard kalSetDrvEmiMpuProtection" >&2
+  fi
+fi
+
 # The EMI MPU region number is an SoC property, not a driver-generation one.
 #
 # wlan_drv_gen4m/os/linux/plat/mt6765/plat_priv.c protects region 24, which is what

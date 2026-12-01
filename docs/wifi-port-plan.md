@@ -131,3 +131,50 @@ WMT 初始化与固件下载阶段，按源码里的字符串建立判据：
 - ⬜ `consys_emi_mpu_set_region_protection` 内部用的 EMI region 与 gen4m 侧 region 25 的对应关系
 - ⬜ `wlan_drv_gen4m` 的 `gl_init.c` policy 补丁在 gen3 的 wmt_drv 环境下是否仍需保留（会保留，无副作用）
 - ⬜ 整链一次完整构建 + 设备恢复后的实机验证
+
+## 11. EMI MPU 空区域防护 ✅（已修）
+
+这是**我们自己修好 `plat_priv.c` 之后才暴露出来的**风险：
+
+```c
+/* axi.c, axiAllocHifMem() —— 无任何条件判断 */
+request_mem_region(gWifiRsvMemPhyBase, gWifiRsvMemSize, axi_name(pdev));
+kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0, gWifiRsvMemSize);
+```
+
+本机 `gWifiRsvMemPhyBase = 0`、`gWifiRsvMemSize = 0`（厂商 DTS 没有
+`mediatek,wifi-reserve-memory`，见第 4 节），于是 `plat_priv.c` 里：
+
+```c
+region_info.start = emiPhyBase + offset            = 0;
+region_info.end   = emiPhyBase + offset + size - 1 = 0xFFFFFFFF;
+region_info.region = 29;
+emi_mpu_set_protection(&region_info);   /* 保护整个 4GB 地址空间 */
+```
+
+**之前不会触发，只因为 `plat_priv.c` 根本没编**（weak 空桩打出
+`EMI MPU function is not defined`）。现在它编进去了，这段就会真执行 ——
+极可能导致开机挂死。
+
+已在 `fetch-vendor-wireless.sh` 里插入防护：
+
+```c
+/* no reserved region: start/end would span the whole address space */
+if (emiPhyBase == 0 || size == 0)
+        return;
+```
+
+本地用真实的 `plat_priv.c` 验证过插入位置正确（紧跟函数左花括号之后，
+内核 6.12 允许语句后声明）。
+
+## 12. MT6771 的 EMI MPU region 分配（厂商对照）
+
+| region | 用途 | 来源 |
+|---|---|---|
+| **26** | CONSYS share memory | `wmt_drv/common_main/platform/mt6771.c` 的 `consys_emi_mpu_set_region_protection()` |
+| **25** | WiFi | `wlan_drv_gen3/.../plat/mt6771/plat_priv.c` |
+| 24 | WiFi（gen4m donor 的 2 参数版本） | `wlan_drv_gen4m/.../plat/mt6765/plat_priv.c` → 已改 25 |
+| 29 | WiFi（gen4m donor 的 3 参数版本，axi.c 走的） | 同上，**无 MT6771 依据** |
+
+`wmt_drv` 自己的 region 26 来自 MT6771 原生代码 ✓，不需要我们改。
+`axi.c` 走的 region 29 没有 MT6771 参照，但**加了空区域防护后不会再产生全空间保护**。
