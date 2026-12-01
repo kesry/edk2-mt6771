@@ -178,3 +178,52 @@ if (emiPhyBase == 0 || size == 0)
 
 `wmt_drv` 自己的 region 26 来自 MT6771 原生代码 ✓，不需要我们改。
 `axi.c` 走的 region 29 没有 MT6771 参照，但**加了空区域防护后不会再产生全空间保护**。
+
+## 13. gen4m 的 EMI MPU 助手在 MT6771 上是错的（已置空）
+
+`kalSetEmiMpuProtection(base, enable)` 用固定偏移：
+
+```c
+start = emiPhyBase + WIFI_EMI_MEM_OFFSET   /* 0x177000 */
+end   = start + WIFI_EMI_MEM_SIZE - 1      /* 0xBD000 */
+```
+
+调用点是 `chips/common/fw_dl.c`（固件下载前后）、`gl_init.c`、`axi.c`，
+参数都是 `gConEmiPhyBase`。
+
+本机 `gConEmiPhyBase = 0xbfc00000`，consys 保留区只有 **2 MB**
+（`0xbfc00000..0xbfdfffff`），而算出来的窗口是：
+
+```
+start = 0xc1370000
+end   = 0xc142cfff          ← 完全在保留区之外
+```
+
+即**去保护一段无关的系统内存**，AP 会失去访问权。`fw_dl.c` 在每次固件下载都会调用，
+所以第一次 WLAN 初始化就会触发。
+
+**MT6771 的 `wmt_drv` 自己已经做对了**：
+
+```c
+/* common_main/platform/mt6771.c */
+region_info.start = gConEmiPhyBase + SZ_1M/2 - SZ_64K;
+region_info.end   = gConEmiPhyBase + gConEmiSize - 1;
+region_info.region = 26;
+```
+
+所以把 gen4m 的助手置空，而不是去猜第二个窗口：
+
+```c
+void kalSetEmiMpuProtection(phys_addr_t emiPhyBase, bool enable)
+{
+	/* EMI MPU is handled by wmt_drv with the MT6771 ranges */
+	return;
+```
+
+### plat_priv.c 的三处补丁（顺序执行，已在真实文件上验证）
+
+| 位置 | 补丁 |
+|---|---|
+| `kalSetEmiMpuProtection` 开头 | `return;` —— 由 wmt_drv 接管 |
+| 函数体内 `region_info.region = 24` | → `25`（MT6771 WiFi 区） |
+| `kalSetDrvEmiMpuProtection` 开头 | `if (base == 0 \|\| size == 0) return;` —— 空区域防护 |

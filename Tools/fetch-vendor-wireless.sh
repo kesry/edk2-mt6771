@@ -748,6 +748,43 @@ if [ -f "$ADPH" ] && ! grep -q 'gpio_get_tristate_input' "$ADPH"; then
   echo "   declared gpio_get_tristate_input()"
 fi
 
+# Neutralise the gen4m EMI MPU helper on this SoC.
+#
+# The mt6765 plat_priv.c protects a fixed window relative to the consys region:
+#   start = gConEmiPhyBase + WIFI_EMI_MEM_OFFSET (0x177000)
+#   end   = start + WIFI_EMI_MEM_SIZE (0xBD000) - 1
+#
+# On this board gConEmiPhyBase is 0xbfc00000 and the reserved region is only 2 MB
+# (0xbfc00000..0xbfdfffff), so that window lands entirely outside it, at
+# 0xc1370000..0xc142cfff - protecting unrelated system memory and cutting the AP off
+# from it. fw_dl.c calls this around every firmware download, so it would fire on the
+# first WLAN init.
+#
+# The MT6771 wmt_drv already does this correctly itself, in
+# consys_emi_mpu_set_region_protection() with region 26 over
+# gConEmiPhyBase + 1MB/2 - 64K .. gConEmiPhyBase + gConEmiSize - 1.
+#
+# So make the gen4m helper a no-op rather than guessing a second, wrong window.
+PLAT_PRIV_NOOP="${DST}/connectivity/${WLAN_DIR}/os/linux/plat/${MTK_PLATFORM_GLUE:-mt6765}/plat_priv.c"
+if [ -f "$PLAT_PRIV_NOOP" ] && ! grep -q 'EMI MPU is handled by wmt_drv' "$PLAT_PRIV_NOOP"; then
+  awk '
+    /^void kalSetEmiMpuProtection\(/ { infn = 1 }
+    infn && /^\{/ && !done {
+      print
+      print "\t/* EMI MPU is handled by wmt_drv with the MT6771 ranges */"
+      print "\treturn;"
+      done = 1
+      next
+    }
+    { print }
+  ' "$PLAT_PRIV_NOOP" > "$PLAT_PRIV_NOOP.tmp" && mv "$PLAT_PRIV_NOOP.tmp" "$PLAT_PRIV_NOOP"
+  if grep -q 'EMI MPU is handled by wmt_drv' "$PLAT_PRIV_NOOP"; then
+    echo "   plat_priv.c: gen4m EMI MPU helper disabled (wmt_drv owns it on MT6771)"
+  else
+    echo "   WARNING: could not disable kalSetEmiMpuProtection" >&2
+  fi
+fi
+
 # Guard the EMI MPU calls against a zero-sized region.
 #
 # axiAllocHifMem() calls kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0,
