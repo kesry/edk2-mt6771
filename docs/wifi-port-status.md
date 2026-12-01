@@ -711,3 +711,44 @@ wmt_plat_get_soc_chipid()
 
 Round 8 需要先确认 gen3 的 `mt6771.c` 能否在 donor 的 `wmt_drv` 里编译
 （include 路径、`wmt_plat_*` 接口是否一致）。
+
+## mt6771 模式的集成点（静态核对）
+
+### 主导入
+
+`Winkmoon/android_kernel_xinran_oppo_mt6771 @ android11` 的以下路径全部存在，
+导入脚本的稀疏检出与拷贝都能满足：
+
+```
+connectivity   btif   include   base/power/include   pmic/include   freqhopping
+```
+
+### MT6771 的 connectivity/Makefile 导出了 gen4m 需要的全部变量
+
+```makefile
+export CONFIG_WLAN_DRV_BUILD_IN=y
+export MTK_COMBO_CHIP=CONNAC
+export CONFIG_MTK_COMBO_WIFI_HIF=axi
+export WLAN_CHIP_ID=$(MTK_PLATFORM_ID)      /* CONSYS_6771 → 6771 */
+export MTK_ANDROID_WMT=y
+export MTK_ANDROID_EMI=y
+export ADAPTOR_OPTS=CONNAC
+export WIFI_IP_SET=1
+export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
+```
+
+### 陷阱：WLAN_CHIP_ID 会推导成 6771，而 gen4m 只有 plat/mt6765
+
+```
+MTK_PLATFORM_ID = $(patsubst CONSYS_%,%,$(CONFIG_MTK_COMBO_CHIP)) = 6771
+gen4m: PLAT_DIR := os/linux/plat/mt$(WLAN_CHIP_ID)/ = os/linux/plat/mt6771/
+实际存在：os/linux/plat/mt6765/            ← 只有这一个
+```
+
+这就会重演 `kalSetDrvEmiMpuProtection is not defined`（`plat_priv.c` 不在编译列表里）。
+
+**处理**：`build-kernel.sh` 在非 gen3 模式下把 `WLAN_CHIP_ID=6765` 作为 **make 命令行变量**
+传入。GNU make 里命令行变量优先于 Makefile 的普通赋值（包括 `export`），所以能盖住
+Makefile 推导出来的 6771。
+
+这一点是当前方案能成立的前提，必须保留。
