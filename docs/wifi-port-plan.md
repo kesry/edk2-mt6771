@@ -267,3 +267,39 @@ consys 只有 2 MB（厂商 DTS 如此），wifi 新增 3 MB。
 
 **同时修正了 diff 的 hunk 头**：插入 20 行后 `@@ -1,323 +1,4622 @@` 必须变成
 `+1,4642`，否则补丁应用会失败。
+
+## 15. 初始化入口与 PPM 依赖 ✅
+
+| 检查项 | 结果 |
+|---|---|
+| `wmt_drv/common_detect/drv_init/conn_drv_init.c` 路径 | 两棵树一致 ✓ |
+| `do_connectivity_driver_init()` | `conn_drv_init.c:29` ✓ |
+| `wmt_plat_get_soc_chipid()` | `common_main/platform/wmt_plat_alps.c` ✓ |
+| `mtk_wcn_get_consys_ic_ops()` | `common_main/platform/*.c` ✓ |
+| `WMT_DETECT_PR_INFO` | `common_detect/wmt_detect_pwr.c` ✓ |
+| `kalBoostCpu` 的 PPM 符号 | #392 编译并链接成功（`plat_priv.o` 在日志里，内核构建成功）✓ |
+
+初始化链路在符号层面完整。
+
+## 16. 本轮次移植的完整改动清单
+
+| # | 改动 | 位置 |
+|---|---|---|
+| 1 | `WIFI_SOURCE=mt6771`：整份 connectivity/include/btif 取自 MT6771 树 | `fetch-vendor-wireless.sh` |
+| 2 | `wlan_drv_gen4m` 从 donor 覆盖，Makefile 由 gen3 改指 gen4m | 同上 |
+| 3 | `MTK_PLATFORM=mt6771`，`WLAN_CHIP_ID=6765` 分开设置 | `build-kernel.sh` |
+| 4 | `CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"'` —— 让平台对象进编译列表 | 同上 |
+| 5 | plat_priv.c 三处补丁（EMI 置空 / region 25 / 空区域防护） | `fetch-vendor-wireless.sh` |
+| 6 | DTS 补 `wifi-reserve-memory` 3 MB | `patches/0005-*` |
+| 7 | rootfs 不再安装 a3-boot-ok | `build-rootfs-uefi.sh` |
+
+## 17. 待设备验证的判据（按顺序）
+
+```
+1. CC .../wmt_drv/common_main/platform/mt6771.o      ← 构建日志
+2. ic info: ... (0x6771/...)                          ← dmesg，SoC 身份正确
+3. BF/AF get patch, pPatch(...)                       ← ROM patch 加载
+4. ANT ram code WIFI_RAM_CODE_soc1_0                  ← 固件请求
+5. 不出现 firmware assert / NoAck trigger             ← 下载成功
+6. wlan0 出现
+```
