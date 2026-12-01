@@ -21,6 +21,7 @@
   PrintLib
   TimerLib
   UefiBootServicesTableLib
+  UefiBootManagerLib
   UefiDriverEntryPoint
   UefiLib
 

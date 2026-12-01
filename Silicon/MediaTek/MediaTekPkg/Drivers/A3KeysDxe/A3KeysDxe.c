@@ -32,6 +32,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
+#include <Library/UefiBootManagerLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
 #include <Library/TimerLib.h>
@@ -759,6 +760,35 @@ A3KeysInitialize (
     return Status;
   }
   mTextInEx.WaitForKeyEx = mWaitForKeyEx;
+
+  //
+  // List this device in the ConIn variable before the text protocols appear.
+  //
+  // ConPlatformDxe (a3.fdf:113) only installs gEfiConsoleInDeviceGuid on a handle
+  // whose device path is already present in ConIn, and ConSplitterDxe (:114) only
+  // aggregates handles carrying that GUID:
+  //
+  //   ConPlatformTextInDriverBindingStart():
+  //     Status = ConSplitterUpdateDeviceVariable (L"ConIn", DevicePath, Check);
+  //     if (!EFI_ERROR (Status)) {
+  //       gBS->InstallMultipleProtocolInterfaces (&ControllerHandle,
+  //              &gEfiConsoleInDeviceGuid, NULL, NULL);
+  //     } else {
+  //       gBS->CloseProtocol (...);   // not in ConIn: never aggregated
+  //     }
+  //
+  // A console device nobody lists in ConIn is therefore invisible to the console
+  // stack. That is why GRUB, which reads the aggregated SimpleTextInputEx, saw no
+  // keys even though this driver was running and its pins read correctly.
+  //
+  // edk2-msm8998 does the same thing from PlatformBootManagerLib with
+  // EfiBootManagerUpdateConsoleVariable (ConIn, ...).
+  //
+  EfiBootManagerUpdateConsoleVariable (
+    L"ConIn",
+    (EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath,
+    NULL
+    );
 
   Handle = NULL;
   Status = gBS->InstallMultipleProtocolInterfaces (
