@@ -70,6 +70,10 @@ if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
     set default=6
 fi
 
+# Print the decision on screen so a wrong default can be diagnosed without a
+# mountable ESP: the line stays visible above the menu.
+echo "A3: a3_tries=$a3_tries default=$default esp_kernel=$([ -f /a3-Image ] && echo yes || echo no)"
+
 # Text terminal works with the firmware GOP; Debian kernels also have
 # CONFIG_FB_EFI=y and draw on the same framebuffer.
 
