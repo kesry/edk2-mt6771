@@ -360,7 +360,7 @@ ConditionPathExists=/lib/firmware/WMT_SOC.cfg
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
-ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; fi'
+ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
 
 [Install]
 WantedBy=multi-user.target
