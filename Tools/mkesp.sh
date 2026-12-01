@@ -126,10 +126,15 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         save_env --file /boot/grub/grubenv a3_tries
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
-        echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
-        echo "No /boot/Image found on any partition."
-        echo "Install a3-kernel-boot.tar.gz into the rootfs first."
-        sleep 8
+        echo "No /boot/Image found, using the ESP kernel"
+        # Never leave the board without something to boot.
+        if [ -f /a3-Image ]; then
+            devicetree /a3.dtb
+            linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        else
+            echo "no /a3-Image either; returning to the menu"
+            sleep 8
+        fi
     fi
 }
 
