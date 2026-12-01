@@ -833,6 +833,24 @@ if [ "${MTK_PLATFORM_GLUE:-mt6765}" = "mt6765" ] && [ -f "$PLAT_PRIV" ]; then
   fi
 fi
 
+# gConEmiPhyBase / gConEmiSize are defined twice when building in-tree.
+#
+#   common/connectivity_build_in_adapter.c:88   unconditional
+#   wmt_drv/.../mtk_wcn_consys_hw.c:91          under ALLOCATE_CONNSYS_EMI_FROM_KO,
+#                                               which line 56 defines
+#
+# Both are in the tree now, so the link fails with 'multiple definition of
+# gConEmiPhyBase'. Keep the adapter's copy: it is filled by RESERVEDMEM_OF_DECLARE on
+# "mediatek,consys-reserve-memory", which our DT provides, and that is also the node
+# the A3 vendor DT uses. Commenting the define out leaves
+# wmt_allocate_connsys_emi() as a plain return 0, which its #endif already allows.
+EMI_DUP="${DST}/connectivity/wmt_drv/common_main/platform/mtk_wcn_consys_hw.c"
+if [ -f "$EMI_DUP" ] && grep -q '^#define ALLOCATE_CONNSYS_EMI_FROM_KO 1$' "$EMI_DUP"; then
+  sed -i 's|^#define ALLOCATE_CONNSYS_EMI_FROM_KO 1$|/* ALLOCATE_CONNSYS_EMI_FROM_KO disabled: this definition duplicates the adapter */|' "$EMI_DUP"
+  grep -q 'duplicates the adapter' "$EMI_DUP" && \
+    echo "   mtk_wcn_consys_hw.c: duplicate gConEmiPhyBase definition disabled"
+fi
+
 # Two more 6.12 removals in the MT6771 wmt_drv.
 #
 # 1. thermal_zone_of_device_ops was removed in 5.15 and its registration helper
