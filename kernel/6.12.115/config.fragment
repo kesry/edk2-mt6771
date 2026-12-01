@@ -65,3 +65,10 @@ CONFIG_MTK_BTIF=y
 CONFIG_DEBUG_INFO_NONE=y
 # CONFIG_DEBUG_INFO_REDUCED is not set
 # CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
+
+# The ESP is a FAT32 partition and the rootfs has to mount it: a3-boot-ok clears
+# the GRUB boot-attempt marker there, which is what keeps the automatic fallback
+# from latching on the recovery kernel after two boots.
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_MSDOS_FS=y
