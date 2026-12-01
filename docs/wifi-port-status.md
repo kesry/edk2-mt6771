@@ -752,3 +752,52 @@ gen4m: PLAT_DIR := os/linux/plat/mt$(WLAN_CHIP_ID)/ = os/linux/plat/mt6771/
 Makefile 推导出来的 6771。
 
 这一点是当前方案能成立的前提，必须保留。
+
+## 平台 SoC 对象从未被编译（Round 14 定位）
+
+`#392` 的内核日志里搜 `platform/mt[0-9]+` —— **0 次**。`common_main/platform/` 下只编了
+`wmt_plat_alps.o` 和 `mtk_wcn_consys_hw.o`。
+
+原因是 `wmt_drv/Makefile`：
+
+```makefile
+ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
+$(MODULE_NAME)-objs += common_main/platform/$(MTK_PLATFORM).o
+endif
+```
+
+`CONFIG_MTK_COMBO_CHIP` 是 Kconfig **字符串**符号（`string`，`default "CONSYS_6771" if
+MTK_COMBO_CHIP_CONSYS_6771`）。我们一直只传了 `MTK_COMBO_CHIP=CONNAC` —— **另一个变量名**。
+
+### 用 GNU make `filter` 语义验证（本地模拟）
+
+| `CONFIG_MTK_COMBO_CHIP` | filter `"CONSYS_%"` | 平台对象 |
+|---|---|---|
+| （空） | 空 | ✗ |
+| `CONSYS_6771` | 空 | ✗ |
+| `"CONSYS_6771"` | 匹配 | ✓ |
+
+**模式本身带字面引号**，因为 Kconfig 字符串值保留引号。所以必须传
+`CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"'`，无引号同样不匹配。
+
+### 整条后果链
+
+```
+平台文件不编
+  → mtk_wcn_get_consys_ic_ops() 是 weak 空桩 → 返回 NULL
+  → a3_connectivity_builtin_init 的 NULL 守卫 return 0
+  → WMT 从未初始化 → 固件从未下载 → 从未出现 wlan0
+```
+
+设备日志里的 `kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not defined`
+是同一个根因的另一面（那时连 `plat_priv.c` 也缺）。
+
+### 验收标准
+
+新构建的内核日志里必须出现这一行：
+
+```
+CC drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/mt6771.o
+```
+
+看到它，说明 `mtk_wcn_get_consys_ic_ops()` 第一次有了真实实现。
