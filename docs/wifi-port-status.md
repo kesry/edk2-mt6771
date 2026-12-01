@@ -876,3 +876,31 @@ WIFI_RAM_CODE_soc1_0.bin      ← 我们提供了别名
 
 静态移植工作已完整：编译、链接、chip-id、固件路径都自洽。剩余全部是运行时验证，
 阻塞在设备恢复上。
+
+## 初始化时序链（源码逐行确认，run 419 之后）
+
+```
+a3_connectivity_builtin_init()                          late_initcall
+  → do_connectivity_driver_init(0x6771)                conn_drv_init.c:29
+    → do_common_drv_init(0x6771)                        common_drv_init.c:25
+      → wmt_detect_set_chip_type(0x6771)
+          switch 0x6771 → default: WMT_CHIP_TYPE_SOC    wmt_detect.c:257-269
+      → mtk_wcn_common_drv_init() = WMT_init()          wmt_dev.c:1772
+        → wmt_lib_init()                                wmt_dev.c:1637
+          → wmt_plat_init()                             wmt_lib.c:414
+            → chip_type == SOC → mtk_wcn_consys_hw_init()  wmt_plat_alps.c:381-382
+              → platform_driver_register(&mtk_wmt_dev_drv)  mtk_wcn_consys_hw.c:947
+              → consys 上电 / 时钟 / EMI MPU region 26
+```
+
+### 为什么这条链现在才成立
+
+- `wmt_detect_set_chip_type(0x6771)` 走 `default:` → `WMT_CHIP_TYPE_SOC` ✓（0x6771 不在 combo 列表）
+- `wmt_plat_init()` 里 `if (chip_type == SOC) mtk_wcn_consys_hw_init()` ✓
+- `mtk_wcn_consys_hw_init()` 第一行 `if (wmt_consys_ic_ops == NULL) wmt_consys_ic_ops = mtk_wcn_get_consys_ic_ops()`
+  —— 这个 ops 以前是 weak NULL（平台对象不编），现在 mt6771.o 编进来了，返回真实 ops ✓
+
+### 关键结论
+
+整条初始化在 **late_initcall 内同步完成**，不依赖 platform driver probe 回调。
+所以即使 consys 设备节点的 probe 时机晚于 initcall，WMT 也已经先把硬件初始化好了。
