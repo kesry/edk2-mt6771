@@ -898,9 +898,23 @@ static void a3_wmt_set_stp_hif(void)
  * before it downloads, and that line tells us whether the 28-byte WMT_PATCH header was
  * parsed correctly.
  */
-static const char a3_patch1_name[] = "ROMv4_be_patch_1_0_hdr.bin";
-static const char a3_patch2_name[] = "ROMv4_be_patch_1_1_hdr.bin";
-static WMT_PATCH_INFO a3_patch_info[2];
+/*
+ * Only the 1_0 variant. The two files are alternatives, not a pair: the reference for
+ * this exact SoC (atzandrew/cosmo-linux618, docs/wifi-stock.md) lists them as
+ *
+ *   ROMv4_be_patch_1_0_hdr.bin | WMT ROM patch (one per HW version)
+ *   ROMv4_be_patch_1_1_hdr.bin | WMT ROM patch
+ *
+ * 'one per HW version' means pick the one matching the silicon. Downloading both is
+ * what the previous attempt did, and the second one died partway:
+ *
+ *   normal patch download patch size(229306) fragNum(230)     <- 1_0, fine
+ *   normal patch download patch size(314094) fragNum(315)     <- 1_1
+ *   patch dwn fail (-1),patch_index(1)
+ *   mtk_wcn_soc_sw_init(1291):patch dwn fail (-1) -> stp_init fail:-7
+ */
+static const char a3_patch_name[] = "ROMv4_be_patch_1_0_hdr.bin";
+static WMT_PATCH_INFO a3_patch_info[1];
 
 static void a3_set_patch_info(void)
 {
@@ -911,25 +925,15 @@ static void a3_set_patch_info(void)
 	a3_patch_info[0].addRess[1] = 0x80;
 	a3_patch_info[0].addRess[2] = 0x09;
 	a3_patch_info[0].addRess[3] = 0x00;
-	osal_memcpy(a3_patch_info[0].patchName, a3_patch1_name, sizeof(a3_patch1_name));
+	osal_memcpy(a3_patch_info[0].patchName, a3_patch_name, sizeof(a3_patch_name));
 
-	a3_patch_info[1].dowloadSeq = 2;
-	a3_patch_info[1].addRess[0] = 0x00;
-	a3_patch_info[1].addRess[1] = 0x80;
-	a3_patch_info[1].addRess[2] = 0x07;
-	a3_patch_info[1].addRess[3] = 0xf0;
-	osal_memcpy(a3_patch_info[1].patchName, a3_patch2_name, sizeof(a3_patch2_name));
-
-	wmt_lib_set_patch_num(2);
+	wmt_lib_set_patch_num(1);
 	wmt_lib_set_patch_info(a3_patch_info);
 
-	WMT_DETECT_PR_INFO("A3: patch info set (%s @ %02x%02x%02x%02x, %s @ %02x%02x%02x%02x)\n",
-			   a3_patch1_name,
+	WMT_DETECT_PR_INFO("A3: patch info set (%s @ %02x%02x%02x%02x)\n",
+			   a3_patch_name,
 			   a3_patch_info[0].addRess[3], a3_patch_info[0].addRess[2],
-			   a3_patch_info[0].addRess[1], a3_patch_info[0].addRess[0],
-			   a3_patch2_name,
-			   a3_patch_info[1].addRess[3], a3_patch_info[1].addRess[2],
-			   a3_patch_info[1].addRess[1], a3_patch_info[1].addRess[0]);
+			   a3_patch_info[0].addRess[1], a3_patch_info[0].addRess[0]);
 }
 
 static void a3_connectivity_work(struct work_struct *work);
