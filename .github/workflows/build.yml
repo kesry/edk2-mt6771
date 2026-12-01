@@ -276,7 +276,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh') }}
+          key: kernel-bundle-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/fetch-vendor-wireless.sh') }}
 
       # ccache keeps object files between runs, so a config change or a small
       # patch costs a partial rebuild instead of the full 35 minutes.
