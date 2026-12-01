@@ -549,7 +549,22 @@ console.log('   rewrote nine-argument kalIoctl calls in ' + changed + ' file(s)'
 NODE
 fi
 
-# Warning relaxation has to come from the vendor Makefiles themselves: passing
+# 6.12's wiphy_register() rejects any vendor command without a policy:
+#
+#   if (WARN_ON(!rdev->wiphy.vendor_commands[i].policy))
+#           return -EINVAL;
+#
+# The gen4m tree registers 30 + 6 commands with only .flags and .doit/dumpit, so
+# wiphy_register() returned -EINVAL and initWlan() never created wlan0. cfg80211
+# ships VENDOR_CMD_RAW_DATA for exactly this case; add it to every entry.
+for f in "${DST}/wlan_drv_gen4m/os/linux/gl_init.c" "${DST}/wlan_drv_gen4m/os/linux/gl_p2p.c"; do
+  [ -f "$f" ] || continue
+  grep -q 'VENDOR_CMD_RAW_DATA' "$f" && continue
+  sed -i -E 's/^([[:space:]]*)\.(doit|dumpit) = /\1.policy = VENDOR_CMD_RAW_DATA,\n\1.\2 = /' "$f"
+  echo "   added VENDOR_CMD_RAW_DATA policies in $(basename "$f")"
+done
+
+# Warning relaxation has to come from the vendor Makefiles themselves:# Warning relaxation has to come from the vendor Makefiles themselves: passing
 # KBUILD_CFLAGS_MODULE on the command line replaces the kernel's own value and
 # drops -DKBUILD_MODFILE, which breaks module.h. ccflags-y is the supported hook
 # and is placed after KBUILD_CFLAGS, so it wins over -Werror=...
