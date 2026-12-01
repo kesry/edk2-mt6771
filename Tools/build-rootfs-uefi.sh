@@ -239,6 +239,43 @@ cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 # there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
 # fnnas/a3-boot-ok.service stay in the tree but are not installed.
 
+# ---------------------------------------------------------------------------
+# 2f. load the cosmo CONSYS connectivity stack at boot
+#
+# With the 6.18 kernel the MT6631 stack is built as modules (CONFIG_MTK_WCN_*=m),
+# so something has to load them once the root filesystem is up. This is what
+# cosmo-linux618's cosmo-wifi.service does on the same SoC:
+#
+#   btif -> wmt_drv -> wmt_chrdev_wifi -> wlan_drv_gen3
+#
+# wmt_drv contains the in-kernel wcn_launcher (replaces Android's wmt_loader), so
+# once it loads the ROM patch search is answered from /lib/firmware and WIFI
+# function-on happens; no /dev/stpwmt daemon is needed. Firmware is already
+# installed by the kernel bundle above.
+#
+# NVRAM (WIFI/WIFI_CUSTOM) and the MAC address are device-unique on the nvdata
+# partition; we do not bake them into the image. If the driver needs them it will
+# report a missing file, which is a separate step from getting wlan0 to appear.
+cat > "$ROOT/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
+[Unit]
+Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack
+After=local-fs.target
+Wants=local-fs.target
+ConditionPathExists=/lib/firmware/WMT_SOC.cfg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
+ExecStart=/bin/sh -c 'modprobe btif && modprobe wmt_drv && modprobe wmt_chrdev_wifi && modprobe wlan_drv_gen3'
+
+[Install]
+WantedBy=multi-user.target
+WIFIUNIT
+ln -sf /etc/systemd/system/a3-wifi.service \
+  "$ROOT/etc/systemd/system/multi-user.target.wants/a3-wifi.service"
+echo "== a3-wifi.service installed (cosmo CONSYS module order) =="
+
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then
   mkdir -p "$ROOT/lib/firmware"
