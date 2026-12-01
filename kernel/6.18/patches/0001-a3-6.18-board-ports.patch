@@ -10504,7 +10504,7 @@ index 000000000..db919c507
 +MODULE_DESCRIPTION("OPPO A3 MT6357 battery driver");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/power/supply/bq24190_charger.c b/drivers/power/supply/bq24190_charger.c
-index ed0ceae8d..45b874a4a 100644
+index ed0ceae8d..1fdd18f1f 100644
 --- a/drivers/power/supply/bq24190_charger.c
 +++ b/drivers/power/supply/bq24190_charger.c
 @@ -227,6 +227,7 @@ struct bq24190_dev_info {
@@ -10590,14 +10590,38 @@ index ed0ceae8d..45b874a4a 100644
  	}
  
  	bdi->edev = devm_extcon_dev_allocate(dev, bq24190_usb_extcon_cable);
-@@ -2162,6 +2195,7 @@ static int bq24190_probe(struct i2c_client *client)
+@@ -2162,20 +2195,26 @@ static int bq24190_probe(struct i2c_client *client)
  
  	bdi->initialized = true;
  
+-	ret = devm_request_threaded_irq(dev, client->irq, NULL,
 +	if (client->irq > 0) {
- 	ret = devm_request_threaded_irq(dev, client->irq, NULL,
++		ret = devm_request_threaded_irq(dev, client->irq, NULL,
  			bq24190_irq_handler_thread,
  			IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+ 			"bq24190-charger", bdi);
+-	if (ret < 0) {
+-		dev_err(dev, "Can't set up irq handler\n");
+-		goto out_charger;
++		if (ret < 0) {
++			dev_err(dev, "Can't set up irq handler\n");
++			goto out_charger;
++		}
++	} else {
++		/* No IRQ on this board: poll the charger state instead. */
++		INIT_DELAYED_WORK(&bdi->a3_poll_work, a3_bq24190_poll);
++		schedule_delayed_work(&bdi->a3_poll_work, msecs_to_jiffies(500));
+ 	}
+ 
+ 	ret = bq24190_register_vbus_regulator(bdi);
+ 	if (ret < 0)
+ 		goto out_charger;
+ 
+-	enable_irq_wake(client->irq);
++	if (client->irq > 0) enable_irq_wake(client->irq);
+ 
+ 	pm_runtime_put_autosuspend(dev);
+ 
 diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
 index 305318b21..53974f4ad 100644
 --- a/drivers/power/supply/bq25890_charger.c
