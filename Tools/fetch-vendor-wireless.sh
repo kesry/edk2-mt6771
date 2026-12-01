@@ -394,6 +394,32 @@ SRC
   echo "   added a3_compat_stubs.c for tracing_record_cmdline/gpio_get_tristate_input"
 fi
 
+# __dma_flush_area()/__dma_unmap_area() were arm64 helpers removed in 6.12; the btif
+# code still calls them:
+#   mtk_btif.c:        undefined reference to '__dma_unmap_area'
+#   btif_dma_plat.c:   undefined reference to '__dma_flush_area'
+#   call site: __dma_unmap_area((void *)p_buf, buf_len, DMA_FROM_DEVICE);
+# Map them onto the cache maintenance primitives that replaced them.
+if [ -f "$STUBS" ] && ! grep -q '__dma_flush_area were removed' "$STUBS"; then
+  cat >> "$STUBS" <<'SRC'
+
+/* __dma_flush_area/__dma_unmap_area were removed from arm64 in 6.12 */
+#include <asm/cacheflush.h>
+
+void __dma_flush_area(const void *addr, size_t size)
+{
+	dcache_clean_inval_poc((unsigned long)addr, (unsigned long)addr + size);
+}
+
+void __dma_unmap_area(const void *addr, size_t size, int dir)
+{
+	/* DMA_FROM_DEVICE: the device wrote memory, drop stale CPU lines */
+	dcache_inval_poc((unsigned long)addr, (unsigned long)addr + size);
+}
+SRC
+  echo "   a3_compat_stubs.c: __dma_flush_area/__dma_unmap_area provided"
+fi
+
 # connectivity_build_in_adapter.h declares a function taking 'struct iommu_ops *'
 # before that type is known, so the compiler scopes a fresh incomplete type to the
 # prototype; the .c then includes the real definition and the two disagree.
