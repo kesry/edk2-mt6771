@@ -9395,12 +9395,12 @@ index 000000000..1ac36cec4
 + * i2c-gpio is our only GPIO consumer, so "1" releases the line (input, pulled
 + * up externally) instead of driving it high.
 + */
-+static void a3_gpio_set(struct gpio_chip *gc, unsigned int off, int val)
++static int a3_gpio_set(struct gpio_chip *gc, unsigned int off, int val)
 +{
 +	struct a3_pin *p = gpiochip_get_data(gc);
 +
 +	if (off >= A3_NPINS || off >= A3_NGPIOS)
-+		return;
++		return -EINVAL;
 +
 +	a3_rmw(p, a3_dataout_addr[off], a3_dataout_bit[off], a3_dataout_w[off], !!val);
 +	if (val) {
@@ -9409,6 +9409,7 @@ index 000000000..1ac36cec4
 +	} else {
 +		a3_rmw(p, a3_dir_addr[off], a3_dir_bit[off], a3_dir_w[off], 1);
 +	}
++	return 0;
 +}
 +
 +/* ------------------------------------------------------------------ debugfs */
