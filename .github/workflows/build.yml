@@ -81,6 +81,16 @@ jobs:
           #
           # android-sdk-libsparse-utils only provides img2simg, which the workflow
           # already treats as optional, so it gets its own tolerant install.
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
@@ -204,6 +214,16 @@ jobs:
 
       - name: Install ESP tools
         run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 600 sudo apt-get install -y --no-install-recommends $APT_OPTS \
@@ -310,6 +330,16 @@ jobs:
 
       - name: Install kernel build dependencies
         run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
@@ -346,6 +376,16 @@ jobs:
 
       - name: Install ccache
         run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS ccache
@@ -413,6 +453,16 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
