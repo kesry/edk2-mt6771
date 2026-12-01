@@ -241,14 +241,6 @@ mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
-if [ -n "$A3KERNEL" ] && [ -f "$A3KERNEL" ]; then
-  mcopy -i "$OUT" "$A3KERNEL" ::/a3-Image
-  echo "   ESP carries the A3 kernel: $(basename "$A3KERNEL")"
-fi
-if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
-  mcopy -i "$OUT" "$A3DTB" ::/a3.dtb
-  echo "   ESP carries the A3 device tree: $(basename "$A3DTB")"
-fi
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
@@ -281,6 +273,15 @@ if [ -n "$INITRD" ]; then
   [ -f "$INITRD" ] || { echo "initrd not found: $INITRD" >&2; exit 1; }
   mcopy -i "$OUT" "$INITRD" ::/initrd.gz
   echo "   added initrd: $INITRD"
+fi
+
+if [ -n "$A3KERNEL" ] && [ -f "$A3KERNEL" ]; then
+  mcopy -i "$OUT" "$A3KERNEL" ::/a3-Image
+  echo "   ESP carries the A3 kernel: $(basename "$A3KERNEL")"
+fi
+if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
+  mcopy -i "$OUT" "$A3DTB" ::/a3.dtb
+  echo "   ESP carries the A3 device tree: $(basename "$A3DTB")"
 fi
 
 echo "== done: $OUT =="
