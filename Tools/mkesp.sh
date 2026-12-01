@@ -111,7 +111,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         fi
         set a3_tries=1
         save_env a3_tries
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
         echo "No /boot/Image found on any partition."
@@ -221,7 +221,7 @@ menuentry "F) A3 kernel from ESP (known-good / rollback)" {
         set a3_tries=0
         save_env a3_tries
         devicetree /a3.dtb
-        linux /a3-Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "a3-Image not found on the ESP"
         sleep 5

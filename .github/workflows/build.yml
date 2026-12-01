@@ -221,19 +221,20 @@ jobs:
           key: debian-arm64-dvd1-${{ steps.iso.outputs.name }}
 
       # The ESP holds GRUB and its menu; it only changes when the ISO or the
-      # The ESP carries the A3 kernel itself, so fetch it before the cache is
-      # consulted: the cache key has to change whenever the kernel does.
-      - name: Fetch the A3 kernel for the ESP
-        if: env.ESP_EMBED != '0'
-        uses: actions/download-artifact@v4
-        with:
-          name: kernel-boot-${{ github.run_number }}
-          path: kernel-bundle
-
-      - name: Unpack the A3 kernel
+      # The ESP always carries the released kernel as a rollback, not the kernel
+      # this run just built: the freshly built one is what gets installed into the
+      # rootfs /boot and booted by entry A, so the ESP copy must stay known-good.
+      - name: Fetch the released kernel for the ESP
         id: a3k
-        if: env.ESP_EMBED != '0'
         run: |
+          set -e
+          URL="https://github.com/kesry/edk2-mt6771/releases/download/kernel/a3-kernel-boot.tar.gz"
+          mkdir -p kernel-bundle
+          if ! curl -fL --retry 3 --retry-all-errors -o kernel-bundle/a3-kernel-boot.tar.gz "$URL"; then
+            echo "::error::cannot fetch $URL - publish the kernel release first" >&2
+            exit 1
+          fi
+          echo "   using the released kernel"
           tar xzf kernel-bundle/a3-kernel-boot.tar.gz -C kernel-bundle
           ls -lh kernel-bundle/boot/Image kernel-bundle/boot/a3.dtb
           echo "sha=$(sha256sum kernel-bundle/boot/Image | cut -c1-16)" >> "$GITHUB_OUTPUT"
