@@ -365,3 +365,57 @@ kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not defined
 `plat_priv.c`（mt6765 版）写的是 **EMI MPU 保护范围**。MT6765 与 MT6771 的
 EMI MPU 寄存器基址可能不同，编上之后若地址不对可能反而出错。需要从厂商
 `wlan_drv*.ko` / `wmt_drv*.ko` 里核对常量，或从 vendor 内核源码取 MT6771 版本。
+
+## 关键发现：厂商用的是 wlan_drv_gen3，不是 gen4m
+
+`vendor.img` 的 `/lib/modules` 里的连接性模块：
+
+```
+wlan_drv_gen3.ko       4086840 B   ← 真正驱动 MT6631 的
+wmt_drv.ko
+wmt_chrdev_wifi.ko
+bt_drv.ko  gps_drv.ko  fmradio_drv.ko
+```
+
+对 `wlan_drv_gen3.ko` 做字符串取证：
+
+```
+MT6631                     ✓ 出现（在 assert 字符串里）
+gen3                       ✓ 189 次
+connac                     0
+gen4m                      0
+WIFI_RAM_CODE_soc1_0       0
+WIFI_RAM_CODE_              有前缀，后缀运行时拼接
+kalSetDrvEmiMpuProtection  0     ← gen3 没有这个函数
+```
+
+也就是说：
+
+- 这块硬件在厂商 BSP 里由 **gen3** 驱动，芯片标识是 MT6631；
+- 固件名是 `WIFI_RAM_CODE_` 前缀 + 运行时拼出的标识，最终得到分区里的
+  `WIFI_RAM_CODE_6759`；
+- gen3 里没有 `kalSetDrvEmiMpuProtection`，EMI MPU 那条路径与 gen4m 不同。
+
+### 而我们的移植用的是 gen4m
+
+donor 树 `huawei-mediatek-devs/android_kernel_huawei_kobe2` 的 connectivity 目录只有：
+
+```
+wlan_drv_gen4m/
+wmt_drv/  wmt_chrdev_wifi/  bt/  fm/  gps/  common/
+```
+
+**没有 wlan_drv_gen3。**
+
+### 影响与选择
+
+| 方案 | 优点 | 风险 |
+|---|---|---|
+| 继续 gen4m | 已有大量移植工作（30+ 处 API 修正、policy 修复、内置初始化） | 与厂商实际驱动不是同一代代码，行为差异不可预测 |
+| 换成 gen3 | 与厂商一致，MT6631 实测可用 | 需要找到 MT6771/MT6765 的 gen3 源码树，移植工作量重做 |
+
+下一步应先确认能否拿到 **gen3 源码**（OPPO A3 或同平台机型的厂商 kernel 源码），
+再决定是继续 gen4m 还是切换。
+
+若拿不到 gen3 源码，则维持 gen4m 方案，但必须接受"与厂商行为不一致"这一前提，
+并把设备日志作为唯一判据。
