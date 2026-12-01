@@ -294,3 +294,74 @@ OBJCOPYFLAGS_Image += -R .plt -R .iplt -R .igot -R .igot.plt
 - 完成基本扫描
 
 这三项都需要上机验证，步骤见 `docs/wifi-bringup.md`。
+
+## 厂商镜像取证（不依赖设备）
+
+镜像：`vendor.img`（1.3 GB，ext4，debugfs 可读）
+
+### 芯片与配置对得上
+
+```
+MT6631 / mt6631      存在   ← WiFi/BT 组合芯片
+CONSYS_6771          存在   ← SoC 侧 consys 配置
+WMT_SOC              存在
+```
+
+### /firmware 内容
+
+```
+WIFI_RAM_CODE_6759              480736 B   固件本体
+WMT_SOC.cfg                      166 B    天线/共存调参（不含固件名/补丁名）
+WMT_SOC_17061.cfg … WMT_SOC_19531.cfg  ~145-190 B  各项目变体
+MNL.bin                        917776 B
+ROMv4_be_patch_1_0_hdr.bin     229334 B   ROM patch
+ROMv4_be_patch_1_1_hdr.bin     314122 B
+BT_FW.cfg / em_filter_*.bin / catcher_filter_*.bin
+```
+
+`WMT_SOC.cfg` 只有 `coex_wmt_ant_mode` / `wmt_gps_lna_*` / `co_clock_flag` /
+`bt_tssi_*` / `wifi_ant_swap_mode` 这类射频调参，**与实际固件文件名无关**。
+
+### 固件名不一致（已用别名解决）
+
+`chips/connac/connac.c` 请求的是：
+
+```
+Type 3. WIFI_RAM_CODE_soc1_0
+Type 4. WIFI_RAM_CODE_soc1_0.bin
+（以及 _1_1 / _1a_1 变体）
+```
+
+厂商分区里叫 `WIFI_RAM_CODE_6759`。`Tools/build-kernel.sh` 打包时已生成
+`WIFI_RAM_CODE_soc1_0` 和 `.bin` 两个别名指向同一份内容，所以请求能解析。
+**内容是否真的是 connac soc1_0 所需的那份，要等设备日志里的下载阶段才能确认。**
+
+### 构建选择器 vs 运行时选择（容易混淆，务必分清）
+
+| 变量 | 作用 | 本仓库取值 | 依据 |
+|---|---|---|---|
+| `CONFIG_MTK_COMBO_CHIP_CONSYS_6771` | 运行时 consys 芯片 | `y` | vendor.img 有 `CONSYS_6771` |
+| `MTK_COMBO_CHIP` | 选 `chips/<backend>/` | `CONNAC` | MT6631 属 connac 世代 |
+| `MTK_PLATFORM` | 选 `wmt_drv/common_main/platform/<x>.c` 和 include 路径 | `mt6765` | 该树只有 `mt6765.c` |
+| `WLAN_CHIP_ID` | 选 `os/linux/plat/mt<id>/plat_priv.c` | `6765` | 该树只有 `plat/mt6765/` |
+
+`MTK_PLATFORM` / `WLAN_CHIP_ID` 是**编译期选文件**，必须取厂商树里实际存在的值；
+它们不代表我们的 SoC 型号。
+
+### 已定位的移植缺陷
+
+`WLAN_CHIP_ID` 曾经是 `6771`，指向不存在的 `os/linux/plat/mt6771/`，导致
+`plat_priv.c` 从未参与编译。设备日志早已证实：
+
+```
+kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not defined
+```
+
+`plat_priv.c` 正是 `kalSetDrvEmiMpuProtection` / `kalSetEmiMpuProtection` /
+`kalBoostCpu` 的实现。已改为 `6765`。
+
+### 遗留风险
+
+`plat_priv.c`（mt6765 版）写的是 **EMI MPU 保护范围**。MT6765 与 MT6771 的
+EMI MPU 寄存器基址可能不同，编上之后若地址不对可能反而出错。需要从厂商
+`wlan_drv*.ko` / `wmt_drv*.ko` 里核对常量，或从 vendor 内核源码取 MT6771 版本。
