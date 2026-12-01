@@ -873,6 +873,27 @@ if [ "${MTK_PLATFORM_GLUE:-mt6765}" = "mt6765" ] && [ -f "$PLAT_PRIV" ]; then
   fi
 fi
 
+# Make the platform SoC object actually compile.
+#
+# wmt_drv/Makefile guards it with
+#   ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
+# where CONFIG_MTK_COMBO_CHIP is a Kconfig string. In this build that guard never
+# evaluated true: runs 407 and 408 both link with no common_main/platform/mt*.o at all,
+# which leaves mtk_wcn_get_consys_ic_ops() a weak NULL and makes the built-in initcall
+# return early.
+#
+# Rather than bypass the guard and risk the object being added twice, strip the quotes
+# from the value before matching and drop them from the pattern.
+WMT_MK_PLAT="${DST}/connectivity/wmt_drv/Makefile"
+if [ -f "$WMT_MK_PLAT" ] && ! grep -q 'CONSYS_% was quoted' "$WMT_MK_PLAT"; then
+  sed -i 's|^ifneq (\$(filter "CONSYS_%",\$(CONFIG_MTK_COMBO_CHIP)),)|ifneq ($(filter CONSYS_% ,$(subst \",,\$(CONFIG_MTK_COMBO_CHIP))),) # CONSYS_% was quoted|' "$WMT_MK_PLAT"
+  if grep -q 'CONSYS_% was quoted' "$WMT_MK_PLAT"; then
+    echo "   wmt_drv/Makefile: platform object guard no longer depends on quoted value"
+  else
+    echo "   WARNING: platform object guard not rewritten" >&2
+  fi
+fi
+
 # wmt_drv registers a debug syscore op for suspend/resume:
 #
 #   undefined reference to 'register_syscore_ops'
