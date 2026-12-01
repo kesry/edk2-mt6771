@@ -56,7 +56,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
-set default=0
+# A3TITLE_A / A3TITLE_F: default is matched against menu titles here, not indices.
+set default="A) A3 kernel from rootfs /boot (no initrd)"
 
 # Automatic fallback. A kernel that panics reboots (panic=2) and GRUB cannot
 # see the panic itself, so the previous attempt leaves a marker in grubenv.
@@ -67,7 +68,7 @@ if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
 if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
-    set default=6
+    set default="F) A3 kernel from ESP (known-good / rollback)"
     # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
     # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
     # would otherwise boot the fallback forever.
