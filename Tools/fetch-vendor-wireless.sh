@@ -549,7 +549,46 @@ console.log('   rewrote nine-argument kalIoctl calls in ' + changed + ' file(s)'
 NODE
 fi
 
-# 6.12's wiphy_register() rejects any vendor command without a policy:
+# The vendor stack is initialised from a userspace ioctl in Android:
+# wmt_loader opens the detect device and issues COMBO_IOCTL_DO_MODULE_INIT with the
+# SoC chip id, which reaches do_connectivity_driver_init() and only then registers
+# the consys platform driver. We have no such daemon, so nothing ever runs and
+# /sys/bus/platform/drivers stays empty.
+#
+# wmt_plat_get_soc_chipid() just returns the compile-time PLATFORM_SOC_CHIP
+# (0x6765), which maps to WMT_CHIP_TYPE_SOC, so the same call works from a kernel
+# initcall. Do that at late_initcall time, after the early CONSYS power-on.
+CONN_INIT="${DST}/connectivity/wmt_drv/common_detect/drv_init/conn_drv_init.c"
+if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT"; then
+  sed -i 's|#include "wmt_detect.h"|#include "wmt_detect.h"\n#include "wmt_plat.h"|' "$CONN_INIT"
+  cat >> "$CONN_INIT" <<'INITEOF'
+
+#if (MTK_WCN_REMOVE_KO)
+/*
+ * Built-in mode has no wmt_loader to drive the initialisation ioctl, so run the
+ * same call at boot. wmt_plat_get_soc_chipid() returns PLATFORM_SOC_CHIP, which
+ * wmt_detect_set_chip_type() maps to WMT_CHIP_TYPE_SOC, and that is what makes
+ * wmt_plat_alps call mtk_wcn_consys_hw_init() and register the platform driver.
+ */
+static int __init a3_connectivity_builtin_init(void)
+{
+	UINT32 chip_id = wmt_plat_get_soc_chipid();
+	int ret;
+
+	WMT_DETECT_PR_INFO("A3: built-in init, soc chip id 0x%08x\n", chip_id);
+	ret = do_connectivity_driver_init(chip_id);
+	WMT_DETECT_PR_INFO("A3: built-in init done, ret %d\n", ret);
+	return ret;
+}
+late_initcall(a3_connectivity_builtin_init);
+#endif
+INITEOF
+  echo "   added a3_connectivity_builtin_init to conn_drv_init.c"
+else
+  [ -f "$CONN_INIT" ] || { echo "   ERROR: missing $CONN_INIT" >&2; exit 1; }
+fi
+
+# 6.12's wiphy_register() rejects any vendor command without a policy:# 6.12's wiphy_register() rejects any vendor command without a policy:
 #
 #   if (WARN_ON(!rdev->wiphy.vendor_commands[i].policy))
 #           return -EINVAL;
