@@ -834,3 +834,45 @@ dmesg | grep 'A3: built-in init' → initcall 执行
 dmesg | grep -i patch           → ROM patch 加载
 ip link                         → wlan0 出现
 ```
+
+## 静态核对：初始化链与固件路径（run 419 之后）
+
+### chip-id 链（确认 NULL 守卫这次能过）
+
+```
+mt6771.h:41           PLATFORM_SOC_CHIP = 0x6771
+mt6771.c:945-948      consys_soc_chipid_get() → 0x6771
+wmt_plat_alps.c:1795  wmt_plat_get_soc_chipid() → mtk_wcn_consys_soc_chipid()
+mt6771.c:159          consys_ic_ops 有真实实现（mt6771.o 现在编译了）
+```
+
+`a3_connectivity_builtin_init` 的两个条件都满足，会真正调用
+`do_connectivity_driver_init(0x6771)`。
+
+### ROM patch：MT6771 不需要
+
+`mtk_wcn_soc_rom_patch_dwn()`（wmt_ic_soc.c:3497）的调用者只有
+mt6768/mt6779/mt6785/mt6853/mt6873，**没有 mt6771.c**。所以厂商镜像里的
+`ROMv4_be_patch_*.bin` / `MNL.bin` 不是这条链的必需项，打包里没有它们是可接受的。
+
+### WiFi 固件名优先级
+
+connac 的 `connacConstructFirmwarePrio()`（connac.c:148-205）按顺序请求：
+
+```
+WIFI_RAM_CODE_soc1_0_1_<eco>.bin
+WIFI_RAM_CODE_soc1_0_1_<eco>
+WIFI_RAM_CODE_soc1_0          ← 我们提供了别名
+WIFI_RAM_CODE_soc1_0.bin      ← 我们提供了别名
+```
+
+前两项没有提供，但请求按顺序尝试，Type 3/4 能命中。
+
+**遗留风险**：`WIFI_RAM_CODE_6759` 是 gen3 的固件名，我们把它别名为 soc1_0；
+内容是否真是 gen4m 需要的那份，只能靠运行时固件下载日志判断（失败会打印 file/content
+错误）。这是静态核对无法覆盖的最后一项。
+
+### 结论
+
+静态移植工作已完整：编译、链接、chip-id、固件路径都自洽。剩余全部是运行时验证，
+阻塞在设备恢复上。
