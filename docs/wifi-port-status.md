@@ -661,3 +661,53 @@ kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0, gWifiRsvMemSize);   /* region 2
 注意：设备日志里那条 `kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not
 defined` 是**桩函数**的输出，说明当时 `plat_priv.c` 根本没被编译（`WLAN_CHIP_ID=6771`
 指向不存在的目录）。修正为 `6765` 之后这条路径才会真正执行到 region 29。
+
+## 核心缺陷：驱动把自己当成 MT6765
+
+`wmt_drv/common_main/platform/` 下的平台文件决定 SoC 身份：
+
+```c
+/* mt6765.c 和 mt6771.c 都这么写 */
+static UINT32 consys_soc_chipid_get(VOID)
+{
+    return PLATFORM_SOC_CHIP;
+}
+```
+
+而 `PLATFORM_SOC_CHIP` 来自平台头文件：
+
+```
+vw/.../platform/include/mt6765.h:41:  #define PLATFORM_SOC_CHIP 0x6765
+vg3/.../platform/include/mt6771.h:41: #define PLATFORM_SOC_CHIP 0x6771
+```
+
+我们通过 `MTK_PLATFORM=mt6765` 编的是 `mt6765.c` + `mt6765.h`，所以：
+
+```
+wmt_plat_get_soc_chipid()
+  → mtk_wcn_consys_soc_chipid()
+    → consys_soc_chipid_get()
+      → 0x6765          ← 本机是 0x6771
+```
+
+整条初始化链路按 **MT6765** 的时序、寄存器表、固件选择在跑，硬件却是 MT6771。
+
+### 两个平台文件的差异规模
+
+| | mt6765.c | mt6771.c |
+|---|---|---|
+| 行数 | 1318 | 1050 |
+| 独有地址常量 | `0x10003000`、`0x10020300`、`0x10007018` | `0x100012a0`、`0x10006180/6184` |
+
+`0x18000000` / `0x18007000` 两棵树都有（那是 CONSYS CR 区的范围判断，不是差异点）。
+真正的差异在于 **PLATFORM_SOC_CHIP** 和各自的时序表。
+
+### 结论
+
+正确做法是让 `wmt_drv` 使用 **mt6771.c + mt6771.h**（从 gen3 树取，wmt_drv 在两棵树里
+是同代代码），而 `wlan_drv_gen4m` 保持 donor 树（6.12 已验证可编译可 probe）。
+
+也就是说：**wmt 用 MT6771 原生平台文件，wlan 用 gen4m**。
+
+Round 8 需要先确认 gen3 的 `mt6771.c` 能否在 donor 的 `wmt_drv` 里编译
+（include 路径、`wmt_plat_*` 接口是否一致）。
