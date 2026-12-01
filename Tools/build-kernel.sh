@@ -97,7 +97,28 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # gen3 derives the chip itself from CONFIG_MTK_COMBO_CHIP (MT6631), and passing
   # WLAN_CHIP_ID here would override that with the wrong value.
   if [ "$WIFI_SOURCE" = "gen3" ]; then
-    WIFI_CHIP_ID_VAR=""
+    # wlan_drv_gen3/Makefile picks the host interface from the chip id:
+    #
+    #   ifeq ($(WLAN_CHIP_ID), MT6631)
+    #   HIF_DIR  := os/linux/hif/ahb_sdioLike/     <- AXI/AHB, what MT6771 uses
+    #   PLAT_DIR := os/linux/plat/$(MTK_PLATFORM)/
+    #   else
+    #   HIF_DIR  := os/linux/hif/sdio/
+    #
+    # Its own default (a filter on CONFIG_MTK_COMBO_CHIP) did not take effect in this
+    # build: the driver registered an SDIO client and waited for an SDIO device this
+    # board does not have, so wlan0 never appeared:
+    #
+    #   [wlan]glRegisterBus:(INIT INFO) mtk_sdio: MediaTek SDIO WLAN driver
+    #   [WLAN-MOD-INIT][I]do_wlan_drv_init:WLAN-GEN3 driver init, ret:0
+    #
+    # Pass it explicitly - a command-line variable wins over the Makefile default.
+    # It also emits -DMT6631, which is what the C code tests with #if defined(MT6631),
+    # and it is the right chip: MT6771 pairs with MT6631.
+    #
+    # The AHB HIF registers a platform driver matching "mediatek,wifi", and the DT
+    # already has wifi@180f0000 with exactly that compatible.
+    WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=MT6631"
   else
     WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=6765"
   fi
