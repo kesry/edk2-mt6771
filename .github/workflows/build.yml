@@ -232,7 +232,7 @@ jobs:
       # this run just built: the freshly built one is what gets installed into the
       # rootfs /boot and booted by entry A, so the ESP copy must stay known-good.
       - name: Fetch this run's kernel for the ESP
-        # TEMPORARY recovery: always take this run's kernel
+        if: ${{ inputs.esp_uses_current_kernel }}
         uses: actions/download-artifact@v4
         with:
           name: kernel-boot-${{ github.run_number }}
@@ -350,7 +350,7 @@ jobs:
           CCACHE_COMPRESS: 1
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           KCC: ccache aarch64-linux-gnu-gcc
-          WIFI_VENDOR: 0   # TEMPORARY recovery: no vendor stack, kernel must boot
+          WIFI_VENDOR: 1
           # gen3 = MT6771-native vendor tree (wlan_drv_gen3 for MT6631);
           # gen4m = the MT6765 donor tree kept as a fallback.
           WIFI_SOURCE: ${{ vars.WIFI_SOURCE || 'gen3' }}

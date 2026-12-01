@@ -747,17 +747,35 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
 
 #if (MTK_WCN_REMOVE_KO)
 /*
- * Built-in mode has no wmt_loader to drive the initialisation ioctl, so run the
- * same call at boot. wmt_plat_get_soc_chipid() returns PLATFORM_SOC_CHIP, which
- * wmt_detect_set_chip_type() maps to WMT_CHIP_TYPE_SOC, and that is what makes
- * wmt_plat_alps call mtk_wcn_consys_hw_init() and register the platform driver.
+ * Built-in mode has no wmt_loader to drive the initialisation ioctl, so the same
+ * call has to happen at boot - but NOT from late_initcall.
  *
- * 'a3_nowifi' on the kernel command line skips this entirely. The board can only be
- * recovered by reflashing the ESP, so there has to be a way to start the very same
- * kernel with the vendor stack left alone: without it, a fault inside this initcall
- * becomes a reboot loop that nothing running on the device can break out of.
+ * late_initcall runs inside kernel_init_freeable(), i.e. before prepare_namespace()
+ * mounts the real root, so request_firmware("WMT_SOC.cfg") returns -ENOENT and
+ * wmt_lib_init() fails. That failure was fatal: the cleanup path calls
+ * wmt_lib_deinit(), which dereferences state wmt_lib_init() had not allocated yet
+ * (wmt_step_deinit), so the board panicked one second into every boot:
+ *
+ *   Direct firmware load for WMT_SOC.cfg failed with error -2
+ *   wmt_lib_init() fails (-1)
+ *   Unable to handle kernel NULL pointer dereference at 0000000000000000
+ *   pc : wmt_step_deinit+0x5c/0x148
+ *
+ * Run it from a delayed work instead, and retry, so the root filesystem is mounted
+ * and /lib/firmware is readable by the time the firmware is requested.
+ *
+ * 'a3_nowifi' on the kernel command line skips it entirely: the board can only be
+ * recovered by reflashing the ESP, so there has to be a way to start the same kernel
+ * with the vendor stack left alone.
  */
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
+
+#define A3_WIFI_DELAY_MS  5000
+#define A3_WIFI_RETRIES   12
+
 static int a3_wifi_disabled;
+static int a3_wifi_attempts;
 
 static int __init a3_nowifi_setup(char *str)
 {
@@ -766,26 +784,45 @@ static int __init a3_nowifi_setup(char *str)
 }
 __setup("a3_nowifi", a3_nowifi_setup);
 
-static int __init a3_connectivity_builtin_init(void)
+static void a3_connectivity_work(struct work_struct *work);
+static DECLARE_DELAYED_WORK(a3_connectivity_wq, a3_connectivity_work);
+
+static void a3_connectivity_work(struct work_struct *work)
 {
 	UINT32 chip_id;
 	int ret;
 
+	if (mtk_wcn_get_consys_ic_ops() == NULL) {
+		WMT_DETECT_PR_ERR("A3: no consys ic ops (platform file not built?), skipping init\n");
+		return;
+	}
+
+	a3_wifi_attempts++;
+	chip_id = wmt_plat_get_soc_chipid();
+	WMT_DETECT_PR_INFO("A3: connectivity init attempt %d, soc chip id 0x%08x\n",
+			   a3_wifi_attempts, chip_id);
+	ret = do_connectivity_driver_init(chip_id);
+	if (ret && a3_wifi_attempts < A3_WIFI_RETRIES) {
+		WMT_DETECT_PR_INFO("A3: init returned %d, retrying in %d ms\n",
+				   ret, A3_WIFI_DELAY_MS);
+		schedule_delayed_work(&a3_connectivity_wq,
+				      msecs_to_jiffies(A3_WIFI_DELAY_MS));
+		return;
+	}
+	WMT_DETECT_PR_INFO("A3: connectivity init finished, ret %d after %d attempt(s)\n",
+			   ret, a3_wifi_attempts);
+}
+
+static int __init a3_connectivity_builtin_init(void)
+{
 	if (a3_wifi_disabled) {
 		WMT_DETECT_PR_INFO("A3: a3_nowifi given, skipping the connectivity init\n");
 		return 0;
 	}
 
-	if (mtk_wcn_get_consys_ic_ops() == NULL) {
-		WMT_DETECT_PR_ERR("A3: no consys ic ops (platform file not built?), skipping init\n");
-		return 0;
-	}
-
-	chip_id = wmt_plat_get_soc_chipid();
-	WMT_DETECT_PR_INFO("A3: built-in init, soc chip id 0x%08x\n", chip_id);
-	ret = do_connectivity_driver_init(chip_id);
-	WMT_DETECT_PR_INFO("A3: built-in init done, ret %d\n", ret);
-	return ret;
+	schedule_delayed_work(&a3_connectivity_wq,
+			      msecs_to_jiffies(A3_WIFI_DELAY_MS));
+	return 0;
 }
 late_initcall(a3_connectivity_builtin_init);
 #endif
@@ -793,6 +830,28 @@ INITEOF
   echo "   added a3_connectivity_builtin_init to conn_drv_init.c"
 else
   [ -f "$CONN_INIT" ] || { echo "   ERROR: missing $CONN_INIT" >&2; exit 1; }
+fi
+
+# WMT_init() calls wmt_lib_deinit() from its error label even when wmt_lib_init()
+# itself failed. wmt_lib_deinit() walks state that wmt_lib_init() only allocates on
+# success, so the cleanup dereferences NULL and panics:
+#
+#   wmt_lib_init() fails (-1)
+#   Unable to handle kernel NULL pointer dereference at 0000000000000000
+#   pc : wmt_step_deinit+0x5c/0x148
+#   wmt_lib_deinit+0x244/0x374
+#
+# Track whether the library really came up and skip the deinit when it did not.
+# All three anchors below are unique in wmt_dev.c.
+WMT_DEV="${DST}/connectivity/wmt_drv/common_main/linux/wmt_dev.c"
+if [ -f "$WMT_DEV" ] && ! grep -q 'a3_lib_inited' "$WMT_DEV"; then
+  sed -i 's|^\tINT32 cdevErr = -1;$|\tINT32 cdevErr = -1;\n\tint a3_lib_inited = 0;|' "$WMT_DEV"
+  sed -i 's|^\tret = wmt_lib_init();$|\tret = wmt_lib_init();\n\tif (!ret)\n\t\ta3_lib_inited = 1;|' "$WMT_DEV"
+  sed -i '/^error:$/{N;s|^error:\n\twmt_lib_deinit();|error:\n\tif (a3_lib_inited)\n\t\twmt_lib_deinit();|}' "$WMT_DEV"
+  grep -q 'if (a3_lib_inited)' "$WMT_DEV" || { echo "   ERROR: could not guard wmt_lib_deinit()" >&2; exit 1; }
+  echo "   guarded wmt_lib_deinit() against a failed wmt_lib_init()"
+else
+  [ -f "$WMT_DEV" ] || { echo "   ERROR: missing $WMT_DEV" >&2; exit 1; }
 fi
 
 # 6.12's wiphy_register() rejects any vendor command without a policy:# 6.12's wiphy_register() rejects any vendor command without a policy:
