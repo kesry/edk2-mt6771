@@ -854,13 +854,17 @@ if [ -f "$THERMAL_C" ] && ! grep -q 'thermal_zone_of_device_ops was removed' "$T
       skip = 1
     }
     skip { if (/^\};/) { skip = 0 } next }
-    /^static INT32 wmt_thermal_register\(struct platform_device \*pdev\)/ { fn = 1 }
-    fn && /^\{/ && !done {
-      print
-      print "\t/* devm_thermal_zone_of_sensor_register() is gone since 5.15 */"
+    /^static INT32 wmt_thermal_register\(struct platform_device \*pdev\)/ {
+      print "static INT32 wmt_thermal_register(struct platform_device *pdev)"
+      print "{"
+      print "\t/* devm_thermal_zone_of_sensor_register() was removed in 5.15 and the"
+      print "\t * ops struct it takes no longer exists. WiFi works without a zone. */"
       print "\treturn 0;"
-      done = 1; next
+      print "}"
+      infn = 1
+      next
     }
+    infn { if (/^\}/) { infn = 0 } next }
     { print }
   ' "$THERMAL_C" > "$THERMAL_C.tmp" && mv "$THERMAL_C.tmp" "$THERMAL_C"
   grep -q 'thermal_zone_of_device_ops was removed' "$THERMAL_C" && \
