@@ -28,6 +28,16 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # reuse object files instead of recompiling the whole kernel.
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 KCC=${KCC:-${CROSS_COMPILE}gcc}
+# WIFI_SOURCE picks the vendor tree and with it the MTK platform id:
+#   gen3  wlan_drv_gen3 + wmt_drv/common_main/platform/mt6771.c  (this SoC)
+#   gen4m wlan_drv_gen4m + mt6765 glue                           (fallback)
+WIFI_SOURCE=${WIFI_SOURCE:-gen4m}
+if [ "$WIFI_SOURCE" = "gen3" ]; then
+  WIFI_MTK_PLATFORM=mt6771
+else
+  WIFI_MTK_PLATFORM=mt6765
+fi
+export WIFI_SOURCE
 # Vendor code is not ours to clean up and 6.12 promotes several warnings to
 # errors. KCFLAGS is appended last on the compile line, so it overrides the
 # per-warning -Werror=... that the kernel sets. Only applied when the vendor
@@ -80,10 +90,19 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # plat_priv.c is what provides kalSetDrvEmiMpuProtection/kalSetEmiMpuProtection/
   # kalBoostCpu. It is the SoC platform id, not the connectivity chip: the chip
   # backend is MTK_COMBO_CHIP=CONNAC below, which is what MT6631 needs.
+  # gen4m picks os/linux/plat/mt<ID>/, so it needs WLAN_CHIP_ID=6765.
+  # gen3 derives the chip itself from CONFIG_MTK_COMBO_CHIP (MT6631), and passing
+  # WLAN_CHIP_ID here would override that with the wrong value.
+  if [ "$WIFI_SOURCE" = "gen3" ]; then
+    WIFI_CHIP_ID_VAR=""
+  else
+    WIFI_CHIP_ID_VAR="WLAN_CHIP_ID=6765"
+  fi
   WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
 MTK_COMBO_CHIP=CONNAC \
-MTK_PLATFORM=mt6765 \
-WLAN_CHIP_ID=6765 \
+MTK_PLATFORM=$WIFI_MTK_PLATFORM \
+WIFI_CHIP_ID_VAR \
+
 MTK_ANDROID_WMT=y \
 AUTOCONF_H=$SRC/include/generated/autoconf.h"
 fi
@@ -230,6 +249,10 @@ if [ -f "$DEFCFG" ]; then
   if [ -f "$VENDOR/config.fragment" ]; then
     grep -E '^CONFIG_[A-Z0-9_]+=' "$VENDOR/config.fragment" >> "$DEFCFG"
     echo "== appended $(grep -cE '^CONFIG_' "$VENDOR/config.fragment") options from kernel/$KVER/config.fragment =="
+    # wlan_drv_gen3/Makefile starts with
+    #   MTK_PLATFORM := $(subst ",,$(CONFIG_MTK_PLATFORM))
+    # so it needs the Kconfig string, which the make variable above does not set.
+    echo "CONFIG_MTK_PLATFORM=\"$WIFI_MTK_PLATFORM\"" >> "$DEFCFG"
   else
     echo "WARNING: $VENDOR/config.fragment missing, no extra options" >&2
   fi
