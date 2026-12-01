@@ -165,7 +165,7 @@ diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/d
 index 000f44fcf..2b0e9e73a 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
-@@ -1,323 +1,4622 @@
+@@ -1,323 +1,4642 @@
  // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
  /*
 - * OPPO A3 (2018) - PADM00 / PADT00 / CPH1837
@@ -711,6 +711,27 @@ index 000f44fcf..2b0e9e73a 100644
 +			alignment = <0x00 0x200000>;
 +			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
  		};
+
++		/*
++		 * wifi-reserve-memory: wlan_drv_gen4m's HIF allocator hands
++		 * grMem.pucRsvMemBase straight to ioremap() as a physical
++		 * address, so without this node gWifiRsvMemPhyBase stays 0 and
++		 * every TX/RX descriptor ring ends up mapped from physical
++		 * address zero.  reserve_reserved_mem() in the vendor adapter
++		 * only fills it from a node with this exact compatible.
++		 *
++		 * 3 MB, 16 MB aligned, matching the vendor MT6765 layout that
++		 * the same gen4m driver was written against.  The A3 vendor DT
++		 * has no such node because its BSP ships wlan_drv_gen3, which
++		 * allocates HIF memory differently.
++		 */
++		wifi-reserve-memory {
++			compatible = "mediatek,wifi-reserve-memory";
++			no-map;
++			size = <0x00 0x300000>;
++			alignment = <0x00 0x1000000>;
++			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
++		};
  
 -		/*
 -		 * pstore/ramoops on the region the vendor kernel already uses

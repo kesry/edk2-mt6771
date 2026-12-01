@@ -227,3 +227,43 @@ void kalSetEmiMpuProtection(phys_addr_t emiPhyBase, bool enable)
 | `kalSetEmiMpuProtection` 开头 | `return;` —— 由 wmt_drv 接管 |
 | 函数体内 `region_info.region = 24` | → `25`（MT6771 WiFi 区） |
 | `kalSetDrvEmiMpuProtection` 开头 | `if (base == 0 \|\| size == 0) return;` —— 空区域防护 |
+
+## 14. 缺少 wifi-reserve-memory 节点（已补）—— gen4m 的 HIF 会从物理地址 0 分配
+
+`axiAllocRsvMem()` 把 `grMem.pucRsvMemBase` **直接当物理地址**用：
+
+```c
+prMem->pa = grMem.pucRsvMemBase + grMem.u4Offset;
+prMem->va = ioremap_nocache(prMem->pa, u4Size);   /* base=0 → 从 PA 0 映射 */
+grMem.u4Offset += u4Size;
+```
+
+而 `grMem.pucRsvMemBase = gWifiRsvMemPhyBase`，本机是 **0**（DTS 无
+`mediatek,wifi-reserve-memory`，见第 4 节）。于是所有 TX/RX 描述符环、TX cmd、
+RX data/event、MSDU 缓冲都从**物理地址 0** 开始 ioremap，DMA 会踩到那里 ——
+固件下载不可能成功。
+
+### 为什么厂商没这个问题
+
+A3 厂商 BSP 用 **gen3**，HIF 内存分配方式不同，不需要这个节点。我们用的是 gen4m，
+它按节点初始化 `gWifiRsvMemPhyBase`（`connectivity_build_in_adapter.c` 里
+`reserve_memory_wifi_fn` 只认 `mediatek,wifi-reserve-memory`）。
+
+### 已补进 DTS（patch 0005）
+
+```dts
+wifi-reserve-memory {
+    compatible = "mediatek,wifi-reserve-memory";
+    no-map;
+    size = <0x00 0x300000>;        /* 3 MB */
+    alignment = <0x00 0x1000000>;  /* 16 MB */
+    alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
+};
+```
+
+大小与对齐取自厂商 MT6765（`arch/arm64/boot/dts/mediatek/mt6765.dts`），因为同一个
+gen4m 驱动就是对着那个布局写的。MT6765 那边 consys 是 4 MB、wifi 是 3 MB；本机
+consys 只有 2 MB（厂商 DTS 如此），wifi 新增 3 MB。
+
+**同时修正了 diff 的 hunk 头**：插入 20 行后 `@@ -1,323 +1,4622 @@` 必须变成
+`+1,4642`，否则补丁应用会失败。
