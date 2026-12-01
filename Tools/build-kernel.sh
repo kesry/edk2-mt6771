@@ -262,6 +262,13 @@ if [ -f "$DEFCFG" ]; then
     #   MTK_PLATFORM := $(subst ",,$(CONFIG_MTK_PLATFORM))
     # so it needs the Kconfig string, which the make variable above does not set.
     echo "CONFIG_MTK_PLATFORM=\"$WIFI_MTK_PLATFORM\"" >> "$DEFCFG"
+    # wmt_drv/Makefile guards the platform SoC object with
+    #   ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
+    # so the variable has to be visible to Kbuild, not only to the vendor
+    # pre-compile make. Writing it into the defconfig makes it part of .config and
+    # therefore a make variable for every subdirectory. The Kconfig string keeps its
+    # quotes, which is why the value below is quoted twice.
+    echo "CONFIG_MTK_COMBO_CHIP=\"CONSYS_6771\"" >> "$DEFCFG"
   else
     echo "WARNING: $VENDOR/config.fragment missing, no extra options" >&2
   fi
