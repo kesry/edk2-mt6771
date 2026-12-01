@@ -127,9 +127,9 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
     git clone --depth 1 --filter=blob:none --sparse --branch lineage-18.1 \
       "${WIFI_GEN4M_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}" \
       "$GEN4M_WORK" >/dev/null 2>&1
-    git -C "$GEN4M_WORK" sparse-checkout set "\
-      ${VENDOR_REL}/connectivity/wlan_drv_gen4m \
-      ${VENDOR_REL}/connectivity/common" >/dev/null 2>&1
+    git -C "$GEN4M_WORK" sparse-checkout set \
+      "${VENDOR_REL}/connectivity/wlan_drv_gen4m" \
+      "${VENDOR_REL}/connectivity/common" >/dev/null 2>&1
   fi
   if [ -d "$GEN4M_WORK/${VENDOR_REL}/connectivity/wlan_drv_gen4m" ]; then
     rm -rf "${DST}/connectivity/wlan_drv_gen4m"
@@ -140,11 +140,13 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
     # "mediatek,wifi-reserve-memory" RESERVEDMEM handler and provides
     # connectivity_flush_dcache_area(). The MT6771 tree's copy has none of those, so
     # the link fails with undefined references from axi.c.
-    if [ -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" ]; then
-      cp -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" \
-            "${DST}/connectivity/common/connectivity_build_in_adapter.c"
-      echo "   connectivity_build_in_adapter.c overlaid from the donor tree (adapter overlaid from the donor tree)"
+    if [ ! -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" ]; then
+      echo "ERROR: donor adapter missing; gen4m needs gWifiRsvMemPhyBase from it" >&2
+      exit 1
     fi
+    cp -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" \
+          "${DST}/connectivity/common/connectivity_build_in_adapter.c"
+    echo "   connectivity_build_in_adapter.c overlaid from the donor tree"
   else
     echo "ERROR: could not fetch wlan_drv_gen4m" >&2
     exit 1
