@@ -71,9 +71,11 @@ jobs:
           # reads the ISO.
           # Two things used to make this step hang or die:
           #
-          #  - the package list carried mono-complete and nasm. BaseTools on Linux are
-          #    Python, and nasm is an x86 assembler, so neither is used by build.sh -
-          #    they were ~250 MB of downloads on a mirror that already returns 503.
+          #  - nasm is not needed (this target is AArch64), but mono IS: EDK2's SDE
+          #    resolves mu_nasm through NuGet, and NuGet on Linux runs under mono:
+          #      ERROR - Mono is required to run NuGet on non-Windows platforms
+          #    Keep mono-complete plus ca-certificates-mono, which that same error asks
+          #    for and which --no-install-recommends would otherwise skip.
           #  - Acquire::Retries=5 turns a flaky mirror into a long stall. Use a short
           #    http timeout and let "timeout" bound the whole step instead.
           #
@@ -85,7 +87,7 @@ jobs:
             mtools dosfstools p7zip-full device-tree-compiler \
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             python3 python3-pip make git curl ca-certificates \
-            uuid-dev libssl-dev llvm clang iasl
+            uuid-dev libssl-dev llvm clang iasl mono-complete ca-certificates-mono
           timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             android-sdk-libsparse-utils \
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
@@ -308,8 +310,9 @@ jobs:
 
       - name: Install kernel build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          timeout 300 sudo apt-get update $APT_OPTS
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             build-essential bc bison flex libssl-dev libelf-dev xz-utils \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             kmod cpio rsync git curl ca-certificates device-tree-compiler python3
@@ -342,7 +345,10 @@ jobs:
             ccache-
 
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ccache
+        run: |
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          timeout 300 sudo apt-get update $APT_OPTS
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS ccache
 
       - name: Build A3 kernel and package /boot bundle
         if: steps.kcache.outputs.cache-hit != 'true'
@@ -407,13 +413,16 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          timeout 300 sudo apt-get update $APT_OPTS
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             build-essential bc bison flex libssl-dev libelf-dev xz-utils \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross kmod cpio rsync \
             git curl ca-certificates device-tree-compiler python3 \
-            python3-cryptography p7zip-full e2fsprogs parted \
-            android-sdk-libsparse-utils dosfstools
+            python3-cryptography p7zip-full e2fsprogs parted dosfstools
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
       - name: Download the kernel bundle
         uses: actions/download-artifact@v4
