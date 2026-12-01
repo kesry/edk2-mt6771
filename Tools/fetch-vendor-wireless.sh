@@ -748,7 +748,7 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
 #if (MTK_WCN_REMOVE_KO)
 /*
  * Built-in mode has no wmt_loader to drive the initialisation ioctl, so the same
- * call has to happen at boot - but NOT from late_initcall.
+ * calls have to happen at boot - but NOT from late_initcall.
  *
  * late_initcall runs inside kernel_init_freeable(), i.e. before prepare_namespace()
  * mounts the real root, so request_firmware("WMT_SOC.cfg") returns -ENOENT and
@@ -761,8 +761,8 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
  *   Unable to handle kernel NULL pointer dereference at 0000000000000000
  *   pc : wmt_step_deinit+0x5c/0x148
  *
- * Run it from a delayed work instead, and retry, so the root filesystem is mounted
- * and /lib/firmware is readable by the time the firmware is requested.
+ * Run it from a delayed work instead, so the root filesystem is mounted and
+ * /lib/firmware is readable by the time the firmware is requested.
  *
  * 'a3_nowifi' on the kernel command line skips it entirely: the board can only be
  * recovered by reflashing the ESP, so there has to be a way to start the same kernel
@@ -770,12 +770,11 @@ if [ -f "$CONN_INIT" ] && ! grep -q 'a3_connectivity_builtin_init' "$CONN_INIT";
  */
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
+#include "wmt_exp.h"
 
 #define A3_WIFI_DELAY_MS  5000
-#define A3_WIFI_RETRIES   12
 
 static int a3_wifi_disabled;
-static int a3_wifi_attempts;
 
 static int __init a3_nowifi_setup(char *str)
 {
@@ -797,20 +796,31 @@ static void a3_connectivity_work(struct work_struct *work)
 		return;
 	}
 
-	a3_wifi_attempts++;
 	chip_id = wmt_plat_get_soc_chipid();
-	WMT_DETECT_PR_INFO("A3: connectivity init attempt %d, soc chip id 0x%08x\n",
-			   a3_wifi_attempts, chip_id);
+	WMT_DETECT_PR_INFO("A3: connectivity init, soc chip id 0x%08x\n", chip_id);
+
+	/*
+	 * The return value accumulates every sub-init, and bluetooth and gps both
+	 * report -1 on this board (no BT/GPS hardware wired), so it is -2 even when
+	 * common and wlan came up. Log it, do not act on it.
+	 */
 	ret = do_connectivity_driver_init(chip_id);
-	if (ret && a3_wifi_attempts < A3_WIFI_RETRIES) {
-		WMT_DETECT_PR_INFO("A3: init returned %d, retrying in %d ms\n",
-				   ret, A3_WIFI_DELAY_MS);
-		schedule_delayed_work(&a3_connectivity_wq,
-				      msecs_to_jiffies(A3_WIFI_DELAY_MS));
-		return;
-	}
-	WMT_DETECT_PR_INFO("A3: connectivity init finished, ret %d after %d attempt(s)\n",
-			   ret, a3_wifi_attempts);
+	WMT_DETECT_PR_INFO("A3: connectivity init finished, ret %d\n", ret);
+
+	/*
+	 * Power the WiFi function on. wmt_func_wifi_on() is what invokes the
+	 * wlan_probe callback that HifAhbPltmProbe() registered, and that call ends
+	 * in wlanProbe() creating the netdev.
+	 *
+	 * Nothing did this in built-in mode: normally wmt_loader plus the userspace
+	 * wlan_drv service drive it through /dev/stpwmt. Without it the driver still
+	 * registered its wiphy - phy0 and phy1 show up in /sys/class/ieee80211 - but
+	 * no wlan0 was ever created, because wlanProbe() was never called.
+	 */
+	if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_WIFI) == MTK_WCN_BOOL_FALSE)
+		WMT_DETECT_PR_ERR("A3: WIFI func on failed\n");
+	else
+		WMT_DETECT_PR_INFO("A3: WIFI func on done\n");
 }
 
 static int __init a3_connectivity_builtin_init(void)
