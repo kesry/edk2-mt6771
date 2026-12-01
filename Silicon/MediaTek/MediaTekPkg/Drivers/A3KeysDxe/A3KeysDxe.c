@@ -38,12 +38,20 @@
 #include <Library/UefiDriverEntryPoint.h>
 #include <Library/UefiLib.h>
 
+#include <Protocol/MtkGpio.h>
+
 #include <Protocol/DevicePath.h>
 #include <Protocol/MT6357Pmic.h>
 #include <Protocol/MT6358Pmic.h>
 #include <Protocol/SimpleTextIn.h>
 
 #define A3_GPIO_BASE  0x10005000u
+
+// Pin numbers, from the vendor board DTS:
+//   keypad,volume-up   = <&pio 20 0x00>;
+//   keypad,volume-down = <&pio 94 0x00>;
+#define VOL_UP_PIN    20u
+#define VOL_DN_PIN    94u
 
 //
 // GPIO 20 (volume up): mode 0x320 bit 16 width 3, dir 0x000 bit 20,
@@ -81,6 +89,15 @@
 
 #define A3_QUEUE_LEN  16
 
+//
+// The pins are driven through the platform GPIO protocol rather than raw MMIO.
+// The offsets here are only DIR/DOUT/DIN/MODE; the input-enable and pull
+// registers are not described anywhere in this tree, and the previous raw access
+// wrote an input-enable bit into the DIR register at bit 3/2, so the input buffer
+// was never turned on for pin 20 or 94. The protocol resolves pull and direction
+// from the platform tables.
+//
+STATIC MTK_GPIO                         *mGpio;
 STATIC EFI_EVENT                        mTimer;
 STATIC EFI_EVENT                        mWaitForKey;
 STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL   mTextIn;
@@ -158,33 +175,7 @@ STATIC A3_KEYS_DEVICE_PATH  mDevicePath = {
   { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
 };
 
-STATIC
-VOID
-MmioSetField (
-  IN UINTN  Reg,
-  IN UINTN  Bit,
-  IN UINTN  Width,
-  IN UINT32 Value
-  )
-{
-  UINT32  Mask;
-  UINT32  Cur;
 
-  Mask = ((1u << Width) - 1u) << Bit;
-  Cur  = MmioRead32 (A3_GPIO_BASE + Reg);
-  Cur  = (Cur & ~Mask) | ((Value << Bit) & Mask);
-  MmioWrite32 (A3_GPIO_BASE + Reg, Cur);
-}
-
-STATIC
-BOOLEAN
-PinIsLow (
-  IN UINTN  Reg,
-  IN UINTN  Bit
-  )
-{
-  return (MmioRead32 (A3_GPIO_BASE + Reg) & (1u << Bit)) == 0;
-}
 
 STATIC
 UINTN
@@ -197,11 +188,20 @@ SampleKeys (
   //
   // Volume keys first: they are direct GPIOs.
   //
-  if (PinIsLow (VOL_UP_DIN_REG, VOL_UP_DIN_BIT)) {
-    return A3_KEY_VOLUP;
-  }
-  if (PinIsLow (VOL_DN_DIN_REG, VOL_DN_DIN_BIT)) {
-    return A3_KEY_VOLDN;
+  if (mGpio != NULL) {
+    BOOLEAN  Level;
+
+    Level = TRUE;
+    mGpio->Get (VOL_UP_PIN, &Level);
+    if (!Level) {
+      return A3_KEY_VOLUP;
+    }
+
+    Level = TRUE;
+    mGpio->Get (VOL_DN_PIN, &Level);
+    if (!Level) {
+      return A3_KEY_VOLDN;
+    }
   }
 
   if (mPowerDebounce == NULL) {
@@ -375,13 +375,21 @@ A3KeysInitPins (
   VOID
   )
 {
-  MmioSetField (VOL_UP_MODE_REG, VOL_UP_MODE_BIT, 3, 0);
-  MmioSetField (VOL_UP_DIR_REG,  VOL_UP_DIR_BIT,  1, 1);
-  MmioSetField (0x000u,          VOL_UP_IES_BIT,  1, 1);
+  UINT32  Pins[2];
+  UINTN   i;
 
-  MmioSetField (VOL_DN_MODE_REG, VOL_DN_MODE_BIT, 3, 0);
-  MmioSetField (VOL_DN_DIR_REG,  VOL_DN_DIR_BIT,  1, 1);
-  MmioSetField (0x000u,          VOL_DN_IES_BIT,  1, 1);
+  if (mGpio == NULL) {
+    return;
+  }
+
+  Pins[0] = VOL_UP_PIN;
+  Pins[1] = VOL_DN_PIN;
+
+  for (i = 0; i < 2; i++) {
+    mGpio->SetMode (Pins[i], GPIO_MODE_MAIN_FUNCTION);
+    mGpio->SetDir  (Pins[i], TRUE);          // TRUE = input
+    mGpio->SetPupd (Pins[i], FALSE);         // FALSE = pull up: idle high, key pulls to 0
+  }
 }
 
 STATIC
@@ -407,6 +415,12 @@ A3KeysInitialize (
 {
   EFI_STATUS  Status;
   EFI_HANDLE  Handle;
+
+  Status = gBS->LocateProtocol (&gMtkGpioProtocolGuid, NULL, (VOID **)&mGpio);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "A3Keys: MTK GPIO protocol not available: %r\n", Status));
+    return Status;
+  }
 
   A3KeysInitPins ();
 

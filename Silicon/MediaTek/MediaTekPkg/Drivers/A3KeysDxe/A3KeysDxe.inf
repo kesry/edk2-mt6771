@@ -26,8 +26,9 @@
 [Protocols]
   gEfiDevicePathProtocolGuid
   gEfiSimpleTextInProtocolGuid
+  gMtkGpioProtocolGuid
   gMediaTekMT6357PmicProtocolGuid
   gMediaTekMT6358PmicProtocolGuid
 
 [Depex]
-  TRUE
+  gMtkGpioProtocolGuid
