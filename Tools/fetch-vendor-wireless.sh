@@ -895,6 +895,44 @@ if [ -f "$WMT_MK_PLAT" ] && ! grep -q 'platform object pinned below' "$WMT_MK_PL
   fi
 fi
 
+# The MT6771 platform file pulls in PMIC and clock-buffer glue this board cannot use.
+#
+#   mt6771.c:405: error: 'CLK_BUF_CONN' undeclared
+#   mt6771.c:651: error: 'MT6358_LDO_VCN18_OP_EN' undeclared
+#   mt6771.c:662: error: 'MT6358_LDO_VCN33_OP_EN' undeclared
+#   mt6771.c:690: error: 'PMIC_RG_LDO_VCN28_HW0_OP_EN' undeclared
+#   mt6771.c:691: error: 'PMIC_RG_LDO_VCN28_HW0_OP_CFG' undeclared
+#
+# The PMIC ones only matter under CONSYS_PMIC_CTRL_ENABLE, and the A3 vendor DT declares
+# no regulators on the consys node at all, so that path could never have worked here.
+# The clock-buffer one needs a clkbuf driver this port does not carry. Compile both out
+# rather than inventing register constants.
+PMIC_H="${DST}/connectivity/wmt_drv/common_main/platform/include/mt6771.h"
+if [ -f "$PMIC_H" ] && ! grep -q 'PMIC_CTRL disabled on this board' "$PMIC_H"; then
+  sed -i 's|^#define CONSYS_PMIC_CTRL_ENABLE[[:space:]]*1[[:space:]]*$|/* PMIC_CTRL disabled on this board: the vendor DT has no consys regulators */\n#define CONSYS_PMIC_CTRL_ENABLE\t\t0|' "$PMIC_H"
+  grep -q 'PMIC_CTRL disabled on this board' "$PMIC_H" && \
+    echo "   mt6771.h: CONSYS_PMIC_CTRL_ENABLE disabled"
+fi
+
+CB_C="${DST}/connectivity/wmt_drv/common_main/platform/mt6771.c"
+if [ -f "$CB_C" ] && ! grep -q 'clock buffer control disabled' "$CB_C"; then
+  awk '
+    /^static INT32 consys_clock_buffer_ctrl\(MTK_WCN_BOOL enable\)/ { infn = 1 }
+    infn && /^\{/ && !done {
+      print
+      print "\t/* clock buffer control disabled: no clkbuf driver on this port */"
+      print "\t(void)enable;"
+      print "\treturn 0;"
+      done = 1
+      next
+    }
+    infn && done { if (/^\}/) { done = 0; infn = 0 } next }
+    { print }
+  ' "$CB_C" > "$CB_C.tmp" && mv "$CB_C.tmp" "$CB_C"
+  grep -q 'clock buffer control disabled' "$CB_C" && \
+    echo "   mt6771.c: clk buf control disabled"
+fi
+
 # wmt_drv registers a debug syscore op for suspend/resume:
 #
 #   undefined reference to 'register_syscore_ops'
