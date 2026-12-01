@@ -216,6 +216,7 @@ if [ ! -f "$SRC/include/linux/wakelock.h" ]; then
 #define _LINUX_WAKELOCK_H
 
 #include <linux/types.h>
+#include <mtk_clkbuf_ctl.h>   /* enum clk_buf_id for the clkbuf stub below */
 
 struct wake_lock {
 	char name[32];
@@ -406,6 +407,21 @@ int gpio_get_tristate_input(unsigned int pin)
  * cannot do; keep the symbol so callers link. */
 void connectivity_export_dump_thread_state(void)
 {
+}
+
+/* clkbuf_v1/mt6771/mtk_clkbuf_hw.c defines these two, but that driver needs a
+ * PMIC/pwrap init chain this port does not have. The wmt platform stub already
+ * leaves XO_WCN as the bootloader configured it, so make the exported helpers
+ * match: report success without touching any clock. */
+bool clk_buf_ctrl(enum clk_buf_id id, bool onoff)
+{
+	(void)id; (void)onoff;
+	return true;
+}
+
+void clk_buf_show_status_info(void)
+{
+	pr_info("A3 clkbuf: no driver, XO_WCN untouched\n");
 }
 SRC
   if [ -f "$CONN_MK" ] && ! grep -q 'a3_compat_stubs.o' "$CONN_MK"; then
