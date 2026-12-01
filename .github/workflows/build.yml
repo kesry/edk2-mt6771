@@ -23,7 +23,6 @@ on:
         description: "Pack the A3 kernel into the ESP (first menu entry boots it)"
         type: boolean
         default: false
-    inputs:
       build_kernel:
         description: "Build the A3 mainline kernel (slow, ~30 min)"
         type: boolean
