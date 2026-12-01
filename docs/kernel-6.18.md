@@ -26,7 +26,24 @@ uses the cosmo implementation.
 
 ## Config alignment checklist
 
-The following must be true in the final `.config` (board patch plus fragment):
+The final `.config` (board patch plus fragment) must keep the A3 board options
+and use the cosmo names for connectivity.
+
+A3 board options (from the 6.12 board patch, rebased to 6.18; several are
+repeated or added by `config.fragment`):
+
+- `CONFIG_MMC_MTK=y` (with the A3 no-pinctrl / slow-MMC handling)
+- `CONFIG_USB_MTU3=y` (USB 3.0 / OTG gadget)
+- `CONFIG_DRM_PANEL_A3_NT36672=y` (A3 panel)
+- `CONFIG_A3_TOUCH_TIMELINE=y` (touch bring-up timeline)
+- `CONFIG_MTK_SCP=y` / `CONFIG_MTK_SCPSYS=y` / `CONFIG_MTK_SCPSYS_PM_DOMAINS=y`
+- `CONFIG_PSTORE=y` / `CONFIG_PSTORE_RAM=y`
+- `CONFIG_TASKSTATS=y`, `CONFIG_TASK_XACCT=y`, `CONFIG_TASK_IO_ACCOUNTING=y`
+- `CONFIG_CRYPTO_LZ4=y`, `CONFIG_CRYPTO_LZ4HC=y`, `CONFIG_LZ4_COMPRESS=y`,
+  `CONFIG_ZRAM_BACKEND_LZ4=y`, `CONFIG_ZRAM_DEF_COMP_LZ4=y`
+- `CONFIG_FAT_FS=y`, `CONFIG_VFAT_FS=y`, `CONFIG_MSDOS_FS=y`
+
+Connectivity options (cosmo 6.18, not the old vendor symbols):
 
 - `CONFIG_CFG80211=m`
 - `CONFIG_NL80211_TESTMODE=y`
