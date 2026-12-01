@@ -857,6 +857,81 @@ static void a3_wmt_set_stp_hif(void)
 	WMT_DETECT_PR_INFO("A3: STP hif set, result %d\n", bRet);
 }
 
+/*
+ * Hand WMT the ROM patch metadata.
+ *
+ * mtk_wcn_soc_sw_init() calls mtk_wcn_soc_patch_info_prepare(), which asks userspace
+ * for it over /dev/stpwmt. wmt_loader does that by filling WMT_PATCH_INFO[] and
+ * calling SET_PATCH_NUM + SET_PATCH_INFO; wmt_lib_set_patch_num() and
+ * wmt_lib_set_patch_info() are the plain kernel functions behind those ioctls, so the
+ * same two calls work from here.
+ *
+ * The patch files themselves are NOT read here: mtk_wcn_soc_patch_dwn() calls
+ * wmt_ctrl_get_patch() -> wmt_dev_patch_get() -> request_firmware(), so the kernel
+ * loads them from /lib/firmware on its own.
+ *
+ * Addresses come from offset 0x18 of each file, which is u4PatchAddr in
+ * struct wmt_rom_patch (wmt_core.h:438):
+ *
+ *	UINT8  ucDateTime[16];   // 0x00
+ *	UINT8  ucPLat[4];        // 0x10
+ *	UINT16 u2HwVer;          // 0x14
+ *	UINT16 u2SwVer;          // 0x16
+ *	UINT32 u4PatchAddr;      // 0x18  <- read here
+ *
+ *   ROMv4_be_patch_1_0_hdr.bin -> 0x00098022
+ *   ROMv4_be_patch_1_1_hdr.bin -> 0xf0078021
+ *
+ * and the low byte is cleared, as the reference wmt_loader for MT6768 does:
+ *
+ *	info.addRess[0] = 0;
+ *	// byte THAP cua u4PatchAddr la CO, khong phai bit dia chi ...
+ *	// Giu nguyen -> kernel tinh EMI off 0x11/0x80011/0x140011, tuc firmware bi
+ *	// ghi LECH 0x11 byte so voi cho ROM MCU di tim.
+ *
+ * Its four firmware files all ended 0x11 while pointing at four different targets, so
+ * the low byte cannot be address; ours end 0x22 and 0x21, which is the one part of this
+ * that the sources do not settle. If it is wrong, mtk_wcn_soc_patch_dwn() still prints
+ *
+ *	[Patch]BuiltTime=..,HVer=0x..,SVer=0x..,PhVer=0x..,Platform=....
+ *
+ * before it downloads, and that line tells us whether the 28-byte WMT_PATCH header was
+ * parsed correctly.
+ */
+static const char a3_patch1_name[] = "ROMv4_be_patch_1_0_hdr.bin";
+static const char a3_patch2_name[] = "ROMv4_be_patch_1_1_hdr.bin";
+static WMT_PATCH_INFO a3_patch_info[2];
+
+static void a3_set_patch_info(void)
+{
+	osal_memset(a3_patch_info, 0, sizeof(a3_patch_info));
+
+	a3_patch_info[0].dowloadSeq = 1;
+	a3_patch_info[0].addRess[0] = 0x00;
+	a3_patch_info[0].addRess[1] = 0x80;
+	a3_patch_info[0].addRess[2] = 0x09;
+	a3_patch_info[0].addRess[3] = 0x00;
+	osal_memcpy(a3_patch_info[0].patchName, a3_patch1_name, sizeof(a3_patch1_name));
+
+	a3_patch_info[1].dowloadSeq = 2;
+	a3_patch_info[1].addRess[0] = 0x00;
+	a3_patch_info[1].addRess[1] = 0x80;
+	a3_patch_info[1].addRess[2] = 0x07;
+	a3_patch_info[1].addRess[3] = 0xf0;
+	osal_memcpy(a3_patch_info[1].patchName, a3_patch2_name, sizeof(a3_patch2_name));
+
+	wmt_lib_set_patch_num(2);
+	wmt_lib_set_patch_info(a3_patch_info);
+
+	WMT_DETECT_PR_INFO("A3: patch info set (%s @ %02x%02x%02x%02x, %s @ %02x%02x%02x%02x)\n",
+			   a3_patch1_name,
+			   a3_patch_info[0].addRess[3], a3_patch_info[0].addRess[2],
+			   a3_patch_info[0].addRess[1], a3_patch_info[0].addRess[0],
+			   a3_patch2_name,
+			   a3_patch_info[1].addRess[3], a3_patch_info[1].addRess[2],
+			   a3_patch_info[1].addRess[1], a3_patch_info[1].addRess[0]);
+}
+
 static void a3_connectivity_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(a3_connectivity_wq, a3_connectivity_work);
 
@@ -872,6 +947,8 @@ static void a3_connectivity_work(struct work_struct *work)
 
 	chip_id = wmt_plat_get_soc_chipid();
 	WMT_DETECT_PR_INFO("A3: connectivity init, soc chip id 0x%08x\n", chip_id);
+
+	a3_set_patch_info();
 
 	/*
 	 * The return value accumulates every sub-init, and bluetooth and gps both
@@ -972,23 +1049,6 @@ if [ -f "$MTPLAT" ] && ! grep -q 'continuing without it' "$MTPLAT"; then
   echo "   made clk_scp_conn_main optional (no MT6771 scpsys provider)"
 else
   [ -f "$MTPLAT" ] || { echo "   ERROR: missing $MTPLAT" >&2; exit 1; }
-fi
-
-# consys_get_options() in the platform file is what really decides the option bits.
-# wmt_core_hw_check() does
-#
-#   wmt_ic_ops_soc.icId    = chipid;
-#   wmt_ic_ops_soc.options = mtk_wcn_consys_get_options();
-#
-# right before it calls p_ops->sw_init(), so anything set on the static initialiser in
-# wmt_ic_soc.c is overwritten. Put OPT_DISABLE_ROM_PATCH_DWN in MT6771's own list.
-MTPLATOPT="${DST}/connectivity/wmt_drv/common_main/platform/mt6771.c"
-if [ -f "$MTPLATOPT" ] && ! grep -q 'OPT_DISABLE_ROM_PATCH_DWN' "$MTPLATOPT"; then
-  sed -i 's|^\t\t\tOPT_NORMAL_PATCH_DWN_2;$|\t\t\tOPT_DISABLE_ROM_PATCH_DWN;|' "$MTPLATOPT"
-  grep -q 'OPT_DISABLE_ROM_PATCH_DWN' "$MTPLATOPT" || { echo "   ERROR: could not add OPT_DISABLE_ROM_PATCH_DWN" >&2; exit 1; }
-  echo "   ROM patch download disabled in mt6771 consys_get_options()"
-else
-  [ -f "$MTPLATOPT" ] || { echo "   ERROR: missing $MTPLATOPT" >&2; exit 1; }
 fi
 
 # WMT_init() calls wmt_lib_deinit() from its error label even when wmt_lib_init()
