@@ -986,3 +986,58 @@ if (prComTailer->ucRegionNum > MAX_FWDL_SECTION_NUM) return FAILURE;
 1. 找一份真正的 connac 格式 `WIFI_RAM_CODE_soc1_0`（从其它 MT6771+gen4m 机型提取）
 2. 或切换到 gen3 驱动（但 6.12 兼容性未验证，用户已指出不可行）
 3. 或让 gen3 固件经 gen4m 下载（需重写 fw_dl 层适配 gen3 格式，工作量大）
+
+## 固件格式的第二个铁证：头部 magic "MTKE"（Round 42）
+
+上节用尾部 tailer 判定固件是 gen3 格式。再用头部交叉验证，结论一致。
+
+gen3 `common/wlan_lib.c:587-598` 的分段固件判定：
+
+```c
+prFwHead = (P_FIRMWARE_DIVIDED_DOWNLOAD_T) prFwBuffer;
+if (prFwHead->u4Signature == MTK_WIFI_SIGNATURE && CRC 匹配)
+    wlanImageDividDownload(...);      // 分段下载
+else
+    wlanImageFullDownload(...);       // 整体下载
+```
+
+`MTK_WIFI_SIGNATURE` = `BUILD_SIGN('M','T','K','E')`（`include/wlan_lib.h:678`）。
+
+`WIFI_RAM_CODE_6759` 头部实测：
+
+```
+signature  = "MTKE"      0x454b544d   ← gen3 专属 magic，精确匹配
+u4CRC      = 0x64be4afe
+entries    = 4                        ← 4 个 section
+chipInfo   = 0x0
+```
+
+结构 `FIRMWARE_DIVIDED_DOWNLOAD_T`（wlan_lib.h:366）：
+
+```
+u4Signature / u4CRC / u4NumOfEntries / u2Major / u2Minor / u4ChipInfo / u4Reserved / arSection[]
+```
+
+### 双重证据链
+
+| 检查 | gen3 期待 | 实测 | gen4m/connac 期待 | 结论 |
+|---|---|---|---|---|
+| 头部 magic | "MTKE" | **"MTKE"** ✓ | 无此概念 | gen3 分段格式 |
+| 尾部 tailer | 无 | 全 0（无意义）| `TAILER_COMMON_FORMAT_T`，region>0 | 非 connac |
+
+**这份固件 100% 是 gen3 格式，与 gen4m/connac 不兼容。**
+
+### 静态范围内的结论
+
+A3 的全部镜像里只有这一种 WiFi 固件：
+```
+vendor.img: 18 处 MTKE 签名（含 WIFI_RAM_CODE_6759 及 patch 等）
+odm.img:    0
+boot.img:   0
+```
+
+donor 树（kobe2/gen4m）源码里不含固件 blob。
+
+**要继续推进固件下载，必须拿到一份真正的 connac 格式 `WIFI_RAM_CODE_soc1_0`**
+（来自其它使用 gen4m 的 MT6765/MT6771 机型的 vendor 分区）。这超出了当前镜像取证范围，
+属于外部资源依赖。
