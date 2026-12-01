@@ -801,3 +801,36 @@ CC drivers/misc/mediatek/connectivity/wmt_drv/common_main/platform/mt6771.o
 ```
 
 看到它，说明 `mtk_wcn_get_consys_ic_ops()` 第一次有了真实实现。
+
+## 里程碑：内核构建成功，mt6771.o 编译进去（run 419 / commit ddf9060）
+
+经过 30+ 轮逐层修复，主线 6.12 内核首次完整构建成功：
+
+```
+run#419  kernel completed success
+日志 10464 行
+CC .../wmt_drv/common_main/platform/mt6771.o   ← 计数 1
+打包 a3-kernel-boot.tar.gz (20M)
+固件 WIFI_RAM_CODE_6759 + soc1_0/soc1_0.bin 别名 + WMT_SOC.cfg
+```
+
+### 这一路修掉的层次（按出现顺序）
+
+1. 源码树：从 MT6765 donor 换成 MT6771 原生 wmt_drv，wlan 保留 gen4m
+2. `CONFIG_MTK_COMBO_CHIP` 引号匹配 → 平台对象进 Makefile
+3. DTS：补 3 MB `wifi-reserve-memory`，否则 HIF 从 PA 0 分配
+4. gen4m EMI MPU 助手置空（避免保护 0xc1370000 那段错误内存）
+5. 6.12 API：thermal_zone_of_device_ops、vm_flags、__dma_flush_area/__dma_unmap_area、syscore
+6. 重复符号：gConEmiPhyBase 只留 adapter 一份
+7. adapter 覆盖为 donor 版本，提供 gWifiRsvMem*/flush helper
+8. mt6771.c 依赖：导入 emi/ 和完整 clkbuf_v1/，stage mt6771 子目录
+9. clkbuf stub：XO_WCN 保持 bootloader 状态，符号用 int ABI
+
+### 唯一剩余：运行时验证（设备恢复后）
+
+```
+dmesg | grep 'ic info'          → 期望 0x6771（不再是 0x6765）
+dmesg | grep 'A3: built-in init' → initcall 执行
+dmesg | grep -i patch           → ROM patch 加载
+ip link                         → wlan0 出现
+```
