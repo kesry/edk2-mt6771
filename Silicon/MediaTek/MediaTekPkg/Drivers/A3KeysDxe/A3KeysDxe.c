@@ -30,6 +30,7 @@
 #include <Uefi.h>
 
 #include <Library/BaseMemoryLib.h>
+#include <Library/DevicePathLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/UefiBootManagerLib.h>
@@ -40,6 +41,7 @@
 #include <Library/UefiDriverEntryPoint.h>
 #include <Library/UefiLib.h>
 
+#include <Guid/GlobalVariable.h>
 #include <Protocol/MtkGpio.h>
 
 #include <Protocol/DevicePath.h>
@@ -714,6 +716,60 @@ A3KeysReportLevels (
   gST->ConOut->OutputString (gST->ConOut, Buf);
 }
 
+/**
+  Report whether this device's path really ended up in the ConIn variable.
+
+  ConPlatformDxe only installs gEfiConsoleInDeviceGuid when the device path is
+  already listed in ConIn, and ConSplitterDxe only aggregates handles carrying that
+  GUID. Printing the answer here turns "the keys do not work" into either "ConIn was
+  not updated" or "ConIn is fine, look further up", without needing a serial console.
+**/
+STATIC
+VOID
+A3KeysReportConIn (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size;
+  UINTN       Offset;
+  UINT8       *Buffer;
+  UINT8       *Dp;
+  UINTN       DpSize;
+  BOOLEAN     Found;
+  CHAR16      Buf[96];
+
+  if ((gST == NULL) || (gST->ConOut == NULL)) {
+    return;
+  }
+
+  Dp     = (UINT8 *)&mDevicePath;
+  DpSize = GetDevicePathSize ((EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath);
+  Found  = FALSE;
+
+  Size   = 0;
+  Status = gRT->GetVariable (L"ConIn", &gEfiGlobalVariableGuid, NULL, &Size, NULL);
+  if (Status == EFI_BUFFER_TOO_SMALL) {
+    Buffer = AllocatePool (Size);
+    if (Buffer != NULL) {
+      Status = gRT->GetVariable (L"ConIn", &gEfiGlobalVariableGuid, NULL, &Size, Buffer);
+      if (!EFI_ERROR (Status)) {
+        for (Offset = 0; Offset + DpSize <= Size; Offset++) {
+          if (CompareMem (Buffer + Offset, Dp, DpSize) == 0) {
+            Found = TRUE;
+            break;
+          }
+        }
+      }
+      FreePool (Buffer);
+    }
+  }
+
+  UnicodeSPrint (Buf, sizeof (Buf), L"A3Keys: ConIn %s\r\n",
+                 Found ? L"ok" : L"MISSING");
+  gST->ConOut->OutputString (gST->ConOut, Buf);
+}
+
 EFI_STATUS
 EFIAPI
 A3KeysInitialize (
@@ -789,6 +845,7 @@ A3KeysInitialize (
     (EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath,
     NULL
     );
+  A3KeysReportConIn ();
 
   Handle = NULL;
   Status = gBS->InstallMultipleProtocolInterfaces (

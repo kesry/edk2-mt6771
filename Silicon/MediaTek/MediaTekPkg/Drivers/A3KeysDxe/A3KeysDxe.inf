@@ -19,6 +19,7 @@
 [LibraryClasses]
   BaseMemoryLib
   DebugLib
+  DevicePathLib
   IoLib
   MemoryAllocationLib
   PrintLib
