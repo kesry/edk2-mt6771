@@ -262,6 +262,15 @@ mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
+# A3_BOOT_MARKER_SEED: grubenv must exist before save_env can write to it.
+ENVWORK="$WORK/grubenv"
+{
+  printf '# GRUB Environment Block\n'
+  printf 'a3_tries=0\n'
+} > "$ENVWORK"
+envsize=$(wc -c < "$ENVWORK")
+while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; envsize=$((envsize + 1)); done
+mcopy -o -i "$OUT" "$ENVWORK" ::/boot/grub/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
