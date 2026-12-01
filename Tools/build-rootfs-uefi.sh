@@ -233,17 +233,11 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
-# Clear the GRUB boot marker once the rootfs kernel is up, otherwise the ESP
-# fallback would be selected on every following boot.
-if [ -f "$SELF_ROOT/Tools/a3-boot-ok.sh" ]; then
-  install -D -m 0755 "$SELF_ROOT/Tools/a3-boot-ok.sh" "$ROOT/usr/local/sbin/a3-boot-ok"
-  install -D -m 0644 "$SELF_ROOT/fnnas/a3-boot-ok.service" \
-    "$ROOT/etc/systemd/system/a3-boot-ok.service"
-  mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
-  ln -sf ../a3-boot-ok.service \
-    "$ROOT/etc/systemd/system/multi-user.target.wants/a3-boot-ok.service"
-  echo "   installed a3-boot-ok (clears the GRUB boot marker)"
-fi
+# a3-boot-ok is deliberately NOT installed. It existed to clear the GRUB boot
+# marker after a successful boot, but the fallback now selects the kernel inside
+# a single menu entry, so nothing on the rootfs side is needed to keep the board
+# booting. Tools/a3-boot-ok.sh and fnnas/a3-boot-ok.service stay in the tree for
+# reference but are not shipped.
 
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then
