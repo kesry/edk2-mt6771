@@ -59,14 +59,24 @@ return 0;                                 /* 恒返回 0 */
 注意 6.12 上 `regulator_get()` 失败返回 `ERR_PTR` 而不是 NULL，`if (!reg)` 抓不住；
 但后续 `regulator_enable(ERR_PTR)` 内部有 `IS_ERR` 检查，不会崩。
 
-## 5. 与已有 a3-consys-power 的关系 ⬜
+## 5. 与已有 a3-consys-power 的关系 ✅
 
 参考仓库 `arch/arm64/kernel/a3-consys-power.c` 已经在早期给 CONSYS 上电、等 PWR_ACK、
 解除时钟门控（启动日志可见 `A3 CONSYS: PWR_ACK ok`）。
 
-而厂商 `wmt_drv` 的 `consys_hw_power_ctrl()` 也会做同样的事。
+厂商 `wmt_drv` 的 `consys_hw_power_ctrl()` 有两条编译路径，由
+`CONSYS_PWR_ON_OFF_API_AVAILABLE` 选择：
 
-**需要确认两者是否会冲突**（重复上电 / 时钟门控状态被覆盖）。这是下一步要读的代码。
+| 值 | 路径 | 风险 |
+|---|---|---|
+| **1（mt6771 就是 1）** | `clk_prepare_enable(clk_scp_conn_main)` | 无 |
+| 0 | 裸写 SPM 寄存器 + `while (value == 0)` 忙等 | **ack 不来就死循环，开机挂住** |
+
+**mt6771.h 里 `CONSYS_PWR_ON_OFF_API_AVAILABLE = 1`**，所以走 CCF 时钟那条，
+忙等代码不参与编译。
+
+两者共存也没问题：`clk_prepare_enable` 是引用计数的，a3-consys-power 提前开过也只是
+再加一次引用，不会冲突。
 
 ## 6. 固件
 
