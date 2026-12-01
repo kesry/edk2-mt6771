@@ -785,7 +785,7 @@ A3KeysInitialize (
   // EfiBootManagerUpdateConsoleVariable (ConIn, ...).
   //
   EfiBootManagerUpdateConsoleVariable (
-    L"ConIn",
+    ConIn,
     (EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath,
     NULL
     );

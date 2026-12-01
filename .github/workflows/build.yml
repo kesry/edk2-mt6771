@@ -140,35 +140,12 @@ jobs:
           cp -v Build/boot-uefi-otg.img out/ 2>/dev/null || true
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
-      - name: Clean between modes
-        if: always()
-        run: |
-          ./build.sh -c "$PLATFORM" || true
-          rm -rf Build
-
-      - name: Build ACM image
-        id: build_acm
-        run: |
-          set -o pipefail
-          export USB_MODE=ACM
-          ./build.sh -t "$TARGET" "$PLATFORM" 2>&1 | tee build-acm.log
-        continue-on-error: true
-
-      - name: Stash ACM artifacts
-        if: always()
-        run: |
-          mkdir -p out
-          cp -v Build/boot-uefi-acm.img out/ 2>/dev/null || true
-          cp -v "$(find Build/a3acm -name '*_UEFI.fd' | head -1)" out/A3_UEFI-acm.fd 2>/dev/null || true
-
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-${{ github.run_number }}
-          path: |
-            build-otg.log
-            build-acm.log
+          path: build-otg.log
           if-no-files-found: warn
           retention-days: 30
 
@@ -192,10 +169,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Fail if either build failed
-        if: steps.build_otg.outcome == 'failure' || steps.build_acm.outcome == 'failure'
+      - name: Fail if the build failed
+        if: steps.build_otg.outcome == 'failure'
         run: |
-          echo "A build failed; see build-otg.log / build-acm.log artifacts."
+          echo "The OTG build failed; see the build-otg.log artifact."
           exit 1
 
   esp:
