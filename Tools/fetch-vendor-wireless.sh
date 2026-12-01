@@ -938,7 +938,7 @@ if [ -f "$CB_C" ] && ! grep -q 'XO_WCN left as configured by bootloader' "$CB_C"
     infn && /^\{/ && !done {
       print
       print "\t/* XO_WCN left as configured by bootloader (no clkbuf driver in this port) */"
-      print "\tWMT_PLAT_PR_WARN(\"clkbuf unavailable: XO_WCN state unchanged\n\");"
+      print "\tpr_warn(\"A3 clkbuf: XO_WCN state unchanged\\n\");"
       print "\t(void)enable;"
       print "\treturn 0;"
       done = 1
