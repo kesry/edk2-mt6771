@@ -63,7 +63,10 @@ set default=0
 # If the marker is still set when the menu comes up, that attempt did not
 # reach the ESP entry, which is the only one that clears it.
 if [ -f /boot/grub/grubenv ]; then load_env; fi
-if [ "$a3_tries" = "1" ] && [ -f /a3-Image ]; then
+if [ -z "$a3_tries" ]; then set a3_tries=0; fi
+# Two attempts on /boot/Image before falling back, so a kernel that fails once for
+# an unrelated reason still gets a second chance.
+if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
     set default=6
 fi
 
@@ -109,7 +112,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         else
             devicetree $espdev/a3-otg.dtb
         fi
-        set a3_tries=1
+        if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
         save_env a3_tries
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
