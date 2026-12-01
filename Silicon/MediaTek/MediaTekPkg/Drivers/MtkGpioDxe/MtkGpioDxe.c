@@ -72,10 +72,23 @@ GpioSetDir (
 
   Offset = PlatformInfo.DirOffset + PIN_SG_OFFSET (Pin);
 
+  /*
+    TRUE means input, and input CLEARS the direction bit. The hardware convention is
+    the one pinctrl-mtk-common.c uses:
+
+      if (input)
+              reg_addr = CLR_ADDR (reg_addr, pctl);
+      else
+              reg_addr = SET_ADDR (reg_addr, pctl);
+
+    i.e. DIR = 1 is an output. This used to set the bit for TRUE, which turned every
+    caller asking for an input into an output - the volume keys were driven, so no key
+    level could ever be read.
+  */
   if (Direction) {
-    Offset += PlatformInfo.SetOffset;
-  } else {
     Offset += PlatformInfo.ResetOffset;
+  } else {
+    Offset += PlatformInfo.SetOffset;
   }
 
   GpioRead (Offset, &GpioReg);
@@ -105,7 +118,8 @@ GpioGetDir (
   Offset = PlatformInfo.DirOffset + PIN_SG_OFFSET (Pin);
 
   GpioRead (Offset, &GpioReg);
-  *Direction = (GpioReg & (1 << (Pin % 32))) ? 1 : 0;
+  /* DIR = 1 is an output, so invert to keep TRUE == input. */
+  *Direction = (GpioReg & (1 << (Pin % 32))) ? 0 : 1;
 }
 
 VOID

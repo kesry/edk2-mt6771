@@ -236,6 +236,12 @@ A3KeysInitPins (
   VOID
   );
 
+STATIC
+VOID
+A3KeysReportLevels (
+  VOID
+  );
+
 //
 // A device path is required so ConSplitter picks the instance up.
 //
@@ -423,6 +429,13 @@ A3KeysPoll (
       mStableKey   = Raw;
       mHoldSamples = 0;
       mRepeatArmed = TRUE;
+      /*
+        Print the raw levels on every new press. The console writes go straight to
+        ConOut, so they show up in a RELEASE build where DEBUG() is compiled out, and
+        they answer the only question that matters when a key does nothing: does the
+        driver see the level change at all?
+      */
+      A3KeysReportLevels ();
       Enqueue ((UINT8)Raw);
       return;
     }
