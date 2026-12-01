@@ -345,6 +345,29 @@ else
   echo "warning: depmod not found, run 'depmod -b $R $VER' on the target" >&2
 fi
 
+
+# Install the CONSYS/WiFi loader service. This is otherwise only created by
+# build-rootfs-uefi.sh, so installing just the kernel bundle would leave the
+# modules present but never loaded (and no wlan0).
+cat > "$R/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
+[Unit]
+Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack
+After=local-fs.target
+Wants=local-fs.target
+ConditionPathExists=/lib/firmware/WMT_SOC.cfg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
+ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; fi'
+
+[Install]
+WantedBy=multi-user.target
+WIFIUNIT
+mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
+ln -sf ../a3-wifi.service "$R/etc/systemd/system/multi-user.target.wants/a3-wifi.service"
+echo "a3-wifi.service installed (CONSYS modules + WiFi function-on)"
 sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
 INSTALL
