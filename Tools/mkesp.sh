@@ -58,7 +58,7 @@ cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
 set default=0
 
-# Automatic fallback. A kernel that panics reboots (panic=10) and GRUB cannot
+# Automatic fallback. A kernel that panics reboots (panic=2) and GRUB cannot
 # see the panic itself, so the previous attempt leaves a marker in grubenv.
 # If the marker is still set when the menu comes up, that attempt did not
 # reach the ESP entry, which is the only one that clears it.
@@ -111,7 +111,7 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         fi
         set a3_tries=1
         save_env a3_tries
-        linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
         echo "No /boot/Image found on any partition."
@@ -135,7 +135,7 @@ menuentry "A2) A3 kernel, keep framebuffer console (nomodeset)" {
         else
             devicetree $espdev/a3.dtb
         fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset
+        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset
     else
         echo "No /boot/Image found."
         sleep 8
@@ -221,7 +221,7 @@ menuentry "F) A3 kernel from ESP (known-good / rollback)" {
         set a3_tries=0
         save_env a3_tries
         devicetree /a3.dtb
-        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=10 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "a3-Image not found on the ESP"
         sleep 5
