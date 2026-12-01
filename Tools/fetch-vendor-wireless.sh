@@ -934,7 +934,7 @@ fi
 CB_C="${DST}/connectivity/wmt_drv/common_main/platform/mt6771.c"
 if [ -f "$CB_C" ] && ! grep -q 'XO_WCN left as configured by bootloader' "$CB_C"; then
   awk '
-    /^static INT32 consys_clock_buffer_ctrl\(MTK_WCN_BOOL enable\)/ { infn = 1 }
+    /^static INT32 consys_clock_buffer_ctrl\(MTK_WCN_BOOL enable\)$/ { infn = 1 }
     infn && /^\{/ && !done {
       print
       print "\t/* XO_WCN left as configured by bootloader (no clkbuf driver in this port) */"
