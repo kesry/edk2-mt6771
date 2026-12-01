@@ -72,3 +72,10 @@ CONFIG_DEBUG_INFO_NONE=y
 CONFIG_FAT_FS=y
 CONFIG_VFAT_FS=y
 CONFIG_MSDOS_FS=y
+
+# FAT cannot be mounted without a codepage: vfat calls
+# nls_load_charset(NLS_DEFAULT_CHARSET) and fails with "bad superblock" when the
+# codepage is missing. NLS_DEFAULT is iso8859-1 and FAT files carry a 437 codepage.
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
