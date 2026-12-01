@@ -7,8 +7,30 @@
 # fallback, so a successful boot has to clear it.
 set -u
 
-ESP=$(blkid -L A3ESP 2>/dev/null || true)
-[ -n "$ESP" ] || { echo "a3-boot-ok: no A3ESP partition"; exit 0; }
+# The ESP is the board's "cache" partition; try the partition label first, then
+# the filesystem label, then a scan for the grubenv file.
+ESP=""
+for cand in /dev/disk/by-partlabel/cache /dev/disk/by-label/A3ESP; do
+	[ -e "$cand" ] && ESP=$(readlink -f "$cand") && break
+done
+if [ -z "$ESP" ]; then
+	ESP=$(blkid -L A3ESP 2>/dev/null || true)
+fi
+if [ -z "$ESP" ]; then
+	for cand in /dev/mmcblk0p* /dev/sd*[0-9]; do
+		[ -b "$cand" ] || continue
+		mkdir -p /run/a3-probe
+		mount -o ro "$cand" /run/a3-probe 2>/dev/null || continue
+		if [ -f /run/a3-probe/boot/grub/grubenv ]; then
+			ESP="$cand"
+			umount /run/a3-probe
+			break
+		fi
+		umount /run/a3-probe
+	done
+fi
+[ -n "$ESP" ] || { echo "a3-boot-ok: cannot find the ESP"; exit 0; }
+echo "a3-boot-ok: ESP is $ESP"
 
 MNT=/run/a3-esp
 mkdir -p "$MNT"
