@@ -66,8 +66,10 @@ if [ -f /boot/grub/grubenv ]; then load_env; fi
 if [ -z "$a3_tries" ]; then set a3_tries=0; fi
 # Two attempts on /boot/Image before falling back, so a kernel that fails once for
 # an unrelated reason still gets a second chance.
-if [ "$a3_tries" -ge 2 ] && [ -f /a3-Image ]; then
-    set default=6
+if [ "$a3_tries" -ge 2 ]; then
+    if [ -f /a3-Image ]; then
+        set default=6
+    fi
 fi
 
 # Print the decision on screen so a wrong default can be diagnosed without a
@@ -98,7 +100,7 @@ terminal_output console
 # SoC: without them the kernel disables clocks and power domains it thinks are
 # unused, and eMMC/display die part way through boot. panic=0 keeps a panic on
 # screen instead of resetting, so the message can be read.
-menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
+menuentry "A) A3 kernel from rootfs /boot (no initrd) [tries=$a3_tries]" {
     insmod part_gpt
     insmod ext2
     insmod search
@@ -220,7 +222,7 @@ if [ -n "$A3KERNEL" ]; then
 #    /boot is used, so a broken /boot/Image cannot stop the board from booting.
 #    The menu selects this entry automatically after a failed boot attempt.
 # ---------------------------------------------------------------------------
-menuentry "F) A3 kernel from ESP (known-good / rollback)" {
+menuentry "F) A3 kernel from ESP (known-good / rollback) [tries=$a3_tries]" {
     insmod part_gpt
     insmod fat
     insmod search
