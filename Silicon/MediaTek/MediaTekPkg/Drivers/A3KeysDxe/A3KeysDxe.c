@@ -108,7 +108,6 @@ typedef struct {
   BOOLEAN                   Used;
   EFI_KEY_DATA              KeyData;
   EFI_KEY_NOTIFY_FUNCTION   Function;
-  VOID                      *Handle;
 } A3_KEY_NOTIFY;
 
 //
@@ -301,7 +300,7 @@ A3KeysDispatchNotify (
     {
       continue;
     }
-    mKeyNotify[Index].Function (&Data, mKeyNotify[Index].Handle);
+    mKeyNotify[Index].Function (&Data);
   }
 }
 
@@ -529,7 +528,6 @@ A3KeysRegisterKeyNotify (
     if (!mKeyNotify[Index].Used) {
       mKeyNotify[Index].Used     = TRUE;
       mKeyNotify[Index].Function = KeyNotificationFunction;
-      mKeyNotify[Index].Handle   = &mKeyNotify[Index];
       CopyMem (&mKeyNotify[Index].KeyData, KeyData, sizeof (*KeyData));
       *NotifyHandle = &mKeyNotify[Index];
       return EFI_SUCCESS;
@@ -563,7 +561,6 @@ A3KeysUnregisterKeyNotify (
     if (mKeyNotify[Index].Used && (&mKeyNotify[Index] == NotificationHandle)) {
       mKeyNotify[Index].Used     = FALSE;
       mKeyNotify[Index].Function = NULL;
-      mKeyNotify[Index].Handle   = NULL;
       return EFI_SUCCESS;
     }
   }

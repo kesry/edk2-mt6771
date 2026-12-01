@@ -59,39 +59,50 @@ set timeout=8
 # A3TITLE_A / A3TITLE_F: default is matched against menu titles here, not indices.
 set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
 
-# Automatic fallback. A kernel that panics reboots (panic=2) and GRUB cannot
-# see the panic itself, so the previous attempt leaves a marker in grubenv.
-# If the marker is still set when the menu comes up, that attempt did not
-# reach the ESP entry, which is the only one that clears it.
-# Capture the device this config was loaded from: that is the ESP. Every menu
-# entry below runs 'search --set=root', which repoints $root at the rootfs, and the
-# rootfs has no /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale),
-# so a counter save after a search would target a path that does not exist.
+# ---------------------------------------------------------------------------
+# Boot accounting, following Fedora/RHEL grub2's util/grub.d/08_fallback_counting
+# and 10_reset_boot_success.
+#
+#   a3_counter    set while a kernel is on trial; counted down once per boot
+#   boot_success  1 only after userspace confirmed the boot; GRUB resets it to 0
+#                 at every menu so an unreported boot counts as a failure
+#
+# Two adaptations: Debian's grubaa64.efi carries no 'increment' module, so the
+# countdown is an elif chain instead of 'decrement a3_counter'; and the two
+# conditions use test's -a instead of '&&', which GRUB's script grammar does not
+# have (parser.y declares the token but no production uses it).
+#
+# The ESP is the device this config was loaded from. Every entry below runs
+# 'search --set=root', which repoints $root at the rootfs, and the rootfs has no
+# /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale).
 set a3esp=$root
 
-# load_env/save_env default to $prefix/grubenv (loadenv.c:56-73), and $prefix is
-# Debian's /EFI/debian here, not where the counter lives. Pass -f explicitly and pin
+# load_env/save_env default to $prefix/grubenv (loadenv.c:56-73) and $prefix is
+# Debian's /EFI/debian here, not where the counter lives, so -f is explicit and
+# $root is pinned to the ESP for the call.
 set a3prev=$root
 set root=$a3esp
 if [ -f /boot/grub/grubenv ]; then load_env -f /boot/grub/grubenv; fi
-set root=$a3prev
 
-if [ -z "$a3_tries" ]; then set a3_tries=0; fi
-# Two attempts on /boot/Image before falling back, so a kernel that fails once for
-# an unrelated reason still gets a second chance.
-if [ "$a3_tries" -ge 2 ]; then
-    if [ -f /a3-Image ]; then
-        set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
-        # Consume the counter here: if the ESP entry cannot clear it (read-only ESP,
-        # or a stale /EFI/debian/grubenv left behind by a sparse flash), the board
-        # would otherwise boot the fallback forever.
-        set a3_tries=0
-        set a3prev=$root
-        set root=$a3esp
-        save_env -f /boot/grub/grubenv a3_tries
-        set root=$a3prev
+set a3rollback=0
+if [ -n "${a3_counter}" -a "${boot_success}" = "0" ]; then
+    if [ "${a3_counter}" = "0" -o "${a3_counter}" = "-1" ]; then
+        set a3rollback=1
+        set a3_counter=-1
+    elif [ "${a3_counter}" = "3" ]; then
+        set a3_counter=2
+    elif [ "${a3_counter}" = "2" ]; then
+        set a3_counter=1
+    elif [ "${a3_counter}" = "1" ]; then
+        set a3_counter=0
     fi
+    save_env -f /boot/grub/grubenv a3_counter
 fi
+
+# Assume this boot fails until userspace says otherwise.
+set boot_success=0
+save_env -f /boot/grub/grubenv boot_success
+set root=$a3prev
 
 
 # Text terminal works with the firmware GOP; Debian kernels also have
@@ -136,11 +147,6 @@ menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
         else
             devicetree $espdev/a3-otg.dtb
         fi
-        if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
-        set a3prev=$root
-        set root=$a3esp
-        save_env -f /boot/grub/grubenv a3_tries
-        set root=$a3prev
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "No /boot/Image found, using the ESP kernel"
@@ -251,29 +257,11 @@ menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
     insmod fat
     insmod search
     set espdev=$root
-    # GRUB's script grammar has no and-and operator (parser.y declares the token
-    # but never uses it), so the two conditions become a flag instead.
-    set a3rollback=0
-    if [ "$a3_tries" -ge 2 ]; then
-        if [ -f /a3-Image ]; then
-            set a3rollback=1
-        fi
-    fi
     if [ "$a3rollback" = "1" ]; then
-        set a3_tries=0
-        set a3prev=$root
-        set root=$a3esp
-        save_env -f /boot/grub/grubenv a3_tries
-        set root=$a3prev
-        echo "A3: two attempts failed, booting the ESP kernel"
+        echo "A3: boot attempts exhausted, booting the ESP kernel"
         devicetree /a3.dtb
         linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
-        if [ "$a3_tries" = "1" ]; then set a3_tries=2; else set a3_tries=1; fi
-        set a3prev=$root
-        set root=$a3esp
-        save_env -f /boot/grub/grubenv a3_tries
-        set root=$a3prev
         if search --no-floppy --file --set=root /boot/Image; then
             if [ -f /boot/a3.dtb ]; then
                 devicetree /boot/a3.dtb
@@ -329,7 +317,11 @@ mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 ENVWORK="$WORK/grubenv"
 {
   printf '# GRUB Environment Block\n'
-  printf 'a3_tries=0\n'
+  # Fedora-style boot accounting: a fresh ESP starts with two trial attempts and
+  # boot_success=0, so a kernel that never reaches userspace falls back after two
+  # boots. The success marker clears both (see Tools/a3-boot-ok.sh).
+  printf 'a3_counter=2\n'
+  printf 'boot_success=0\n'
 } > "$ENVWORK"
 envsize=$(wc -c < "$ENVWORK")
 while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; envsize=$((envsize + 1)); done
