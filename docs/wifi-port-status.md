@@ -904,3 +904,37 @@ a3_connectivity_builtin_init()                          late_initcall
 
 整条初始化在 **late_initcall 内同步完成**，不依赖 platform driver probe 回调。
 所以即使 consys 设备节点的 probe 时机晚于 initcall，WMT 也已经先把硬件初始化好了。
+
+## 固件下载的触发时机（源码确认，run 419 之后）
+
+一个容易误解的点：**固件不是驱动 init 时下载的，而是网卡 up 时**。
+
+```
+init 阶段:
+  glInit → wlanCreateWirelessDevice() → wlan0 出现（down 状态）
+  ePowerState = D0 只是设变量（gl_init.c:2537），没有触发下载
+
+固件下载链:
+  ip link set wlan0 up
+    → wlanOnAtReset()                       gl_init.c:4033
+      → wlanAdapterStart()                  gl_init.c:4104
+        → wlanDownloadFW(prAdapter)          common/wlan_lib.c:760
+          → kalFirmwareImageMapping()        按优先级请求固件名
+          → 下载到 MT6631 RAM
+```
+
+`wlanoidSetAcpiDevicePowerState(D0)`（wlan_oid.c:8232）也走 `nicpmSetAcpiPowerD0` →
+`wlanFwDwnloadHandler`，那是 wext/oid 的备用路径。主路径是 `wlanOnAtReset`。
+
+### 这解释了 #344 的日志
+
+`#344` 只有 "wlanCreateWirelessDevice success"、没有固件下载日志 —— 因为当时
+**没有 up wlan0**（或 up 时失败）。驱动加载成功 ≠ 固件下载。
+
+### 设备恢复后的验证步骤要加一条
+
+```sh
+ip link set wlan0 up        # 关键！触发固件下载
+dmesg | grep -iE 'download|firmware|ram code|assert'
+iw dev wlan0 scan           # 验证扫描
+```
