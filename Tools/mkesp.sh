@@ -275,12 +275,15 @@ if [ -n "$INITRD" ]; then
   echo "   added initrd: $INITRD"
 fi
 
+# -o overwrites: mcopy refuses to replace an existing file in a
+# non-interactive shell and dies with no message, which is how the ESP job kept
+# failing right after the kernel was copied.
 if [ -n "$A3KERNEL" ] && [ -f "$A3KERNEL" ]; then
-  mcopy -i "$OUT" "$A3KERNEL" ::/a3-Image
+  mcopy -o -i "$OUT" "$A3KERNEL" ::/a3-Image || { echo "mcopy a3-Image failed" >&2; exit 1; }
   echo "   ESP carries the A3 kernel: $(basename "$A3KERNEL")"
 fi
 if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
-  mcopy -i "$OUT" "$A3DTB" ::/a3.dtb
+  mcopy -o -i "$OUT" "$A3DTB" ::/a3.dtb || { echo "mcopy a3.dtb failed" >&2; exit 1; }
   echo "   ESP carries the A3 device tree: $(basename "$A3DTB")"
 fi
 
