@@ -56,117 +56,44 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
-# A3TITLE_A / A3TITLE_F: default and fallback are matched against menu titles here,
-# not indices.
-set default="A) A3 kernel from rootfs /boot (no initrd)"
-# GRUB's built-in fallback: grub_menu_execute_with_fallback (menu.c:416-448) runs
-# these entries in the SAME boot when the default entry returns an error, i.e. when
-# 'linux /boot/Image' cannot open or load the file. Nothing is written anywhere, so
-# every power-on starts by trying /boot/Image again - which is the behaviour we want,
-# and it needs no grubenv, no userspace and no rootfs support.
-#
-# It does not cover a kernel that loads and then panics: the 'linux' command already
-# succeeded, so GRUB hands off and never sees the panic. That case needs a success
-# marker, which GRUB cannot invent on its own.
-set fallback="F) A3 kernel from ESP (rollback)"
-
-
-# Text terminal works with the firmware GOP; Debian kernels also have
-# CONFIG_FB_EFI=y and draw on the same framebuffer.
-
-
-terminal_output console
-
-# NOTE: do not hardcode hd numbers. This firmware also exposes a RAM disk
-# (VirtualDisk at 0x55000000), so the eMMC enumerates as hd1, not hd0, and the
-# mapping is not stable. Every entry locates what it needs with 'search'.
-#
-# Board facts:
-#   rootfs  filesystem UUID 3edee4d4-eba3-4bfc-9e93-29bad7809196
-#   rootfs  PARTUUID        6fce83a6-5273-4748-1145-c205ebb4b8ad
+set default="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
 
 # ---------------------------------------------------------------------------
-# A) Our A3 mainline kernel, loaded from the root filesystem /boot.
-#    The kernel has MMC_MTK / COMMON_CLK_MT6779 / EXT4 built in, so it mounts
-#    the root filesystem without an initrd.
+# Entry A is the normal boot: it runs the kernel in the root filesystem /boot and,
+# if that file cannot be found, boots the known-good kernel carried inside this ESP.
+#
+# The 'search' below repoints $root at the rootfs, so the ESP device is captured
+# first as $espdev - the fallback paths are resolved against it.
+#
+# Note: GRUB cannot see a kernel panic. 'linux' returning success only means the
+# image was loaded; if the kernel then panics the board reboots and tries /boot/Image
+# again. Nothing is written to disk anywhere, so every power-on starts the same way.
 # ---------------------------------------------------------------------------
-# The parameter set below mirrors what the board defconfig had built in.
-# clk_ignore_unused / pd_ignore_unused / fw_devlink=off are REQUIRED on this
-# SoC: without them the kernel disables clocks and power domains it thinks are
-# unused, and eMMC/display die part way through boot. panic=0 keeps a panic on
-# screen instead of resetting, so the message can be read.
-menuentry "A) A3 kernel from rootfs /boot (no initrd)" {
+menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
     insmod part_gpt
     insmod ext2
+    insmod fat
     insmod search
     set espdev=$root
     if search --no-floppy --file --set=root /boot/Image; then
-        # The kernel and its device tree both live in the root filesystem /boot,
-        # so that is what we boot with. The ESP copies are only a fallback for
-        # when /boot is missing something.
         if [ -f /boot/a3.dtb ]; then
             devicetree /boot/a3.dtb
-        elif [ -f $espdev/a3.dtb ]; then
-            devicetree $espdev/a3.dtb
-        elif [ -f /boot/a3-otg.dtb ]; then
-            devicetree /boot/a3-otg.dtb
         else
-            devicetree $espdev/a3-otg.dtb
+            devicetree $espdev/a3.dtb
         fi
         linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
-        echo "No /boot/Image found, using the ESP kernel"
-        # Never leave the board without something to boot.
-        if [ -f /a3-Image ]; then
-            devicetree /a3.dtb
-            linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        else
-            echo "no /a3-Image either; returning to the menu"
-            sleep 8
-        fi
+        echo "A3: /boot/Image not found, booting the ESP kernel"
+        devicetree $espdev/a3.dtb
+        linux $espdev/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     fi
 }
 
 # ---------------------------------------------------------------------------
-# A2) Same kernel, but keep the simple framebuffer console when the DRM driver
-#     fails to bring the panel up, so the boot log stays readable.
+# B) Debian installer straight off the eMMC: the DVD ISO sits on a partition of the
+#    internal storage, so no USB media is needed.
 # ---------------------------------------------------------------------------
-menuentry "A2) A3 kernel, keep framebuffer console (nomodeset)" {
-    insmod part_gpt
-    insmod ext2
-    insmod search
-    set espdev=$root
-    if search --no-floppy --file --set=root /boot/Image; then
-        if [ -f /boot/a3.dtb ]; then
-            devicetree /boot/a3.dtb
-        else
-            devicetree $espdev/a3.dtb
-        fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 ignore_loglevel loglevel=8 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off nomodeset
-    else
-        echo "No /boot/Image found."
-        sleep 8
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# B) Installer shipped on the ESP: kernel and initrd sit next to GRUB, so only
-#    FAT is needed. Requires install media (ISO or network).
-# ---------------------------------------------------------------------------
-menuentry "B) Installer: /Image + /initrd.gz on ESP (needs ISO or network)" {
-    devicetree /a3.dtb
-    if [ -f /initrd.gz ]; then
-        linux /Image console=tty0 loglevel=7 --- quiet
-        initrd /initrd.gz
-    else
-        linux /Image console=tty0 loglevel=7
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# C) Full install from a Debian DVD ISO stored anywhere on the eMMC.
-# ---------------------------------------------------------------------------
-menuentry "C) Install from a Debian DVD ISO on the eMMC" {
+menuentry "B) Install from a Debian DVD ISO on the eMMC" {
     insmod part_gpt
     insmod fat
     insmod ext2
@@ -178,57 +105,18 @@ menuentry "C) Install from a Debian DVD ISO on the eMMC" {
         linux (loop)/install.a64/vmlinuz console=tty0 loglevel=7 --- quiet
         initrd (loop)/install.a64/initrd.gz
     else
-        echo ""; echo ""; echo ""; echo ""; echo ""; echo ""
+        echo ""
         echo "debian-arm64-DVD-1.iso not found on any partition."
         sleep 8
     fi
 }
 
 # ---------------------------------------------------------------------------
-# E) Rescue entry: same kernel, but the device tree says dr_mode = "host", so
-#    Linux drives the port as a USB host. Plug an OTG adapter plus a keyboard
-#    to log in on the phone itself when the gadget is misbehaving.
+# C) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
 # ---------------------------------------------------------------------------
-menuentry "E) Boot with USB host mode (OTG adapter + keyboard)" {
-    insmod part_gpt
-    insmod ext2
-    insmod search
-    set espdev=$root
-    if search --no-floppy --file --set=root /boot/Image; then
-        if [ -f /boot/a3-host.dtb ]; then
-            devicetree /boot/a3-host.dtb
-        else
-            devicetree $espdev/a3-host.dtb
-        fi
-        linux /boot/Image root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait panic=0 loglevel=7 console=tty0 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        echo "No /boot/Image found."
-        sleep 8
-    fi
-}
-menuentry "D) UEFI Shell" {
+menuentry "C) UEFI Shell" {
     exit
 }
-
-
-# ---------------------------------------------------------------------------
-# F) Known-good kernel carried inside this ESP. GRUB selects it automatically when
-#    entry A) returns an error (see the 'fallback' assignment at the top), and it is
-#    here for manual use as well. Nothing in the rootfs /boot is touched.
-# ---------------------------------------------------------------------------
-menuentry "F) A3 kernel from ESP (rollback)" {
-    insmod part_gpt
-    insmod fat
-    insmod search
-    if search --no-floppy --file --set=root /a3-Image; then
-        devicetree /a3.dtb
-        linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        echo "a3-Image not found on the ESP"
-        sleep 5
-    fi
-}
-
 GRUBCFG
 
 # The ESP only carries its own kernel when -A was given; without it the menu
@@ -252,7 +140,7 @@ else
     -O arm64-efi \
     -o "$WORK/BOOTAA64.EFI" \
     $MODOPT \
-    --modules="normal linux devicetree part_gpt part_msdos fat ext2 search search_label configfile echo test" \
+    --modules="normal linux devicetree part_gpt part_msdos fat ext2 iso9660 loopback search search_label configfile echo test" \
     --locales="" --themes="" --fonts="" \
     "boot/grub/grub.cfg=$WORK/grub.cfg"
 fi
