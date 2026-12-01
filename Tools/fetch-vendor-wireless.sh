@@ -216,7 +216,6 @@ if [ ! -f "$SRC/include/linux/wakelock.h" ]; then
 #define _LINUX_WAKELOCK_H
 
 #include <linux/types.h>
-#include <mtk_clkbuf_ctl.h>   /* enum clk_buf_id for the clkbuf stub below */
 
 struct wake_lock {
 	char name[32];
@@ -413,7 +412,8 @@ void connectivity_export_dump_thread_state(void)
  * PMIC/pwrap init chain this port does not have. The wmt platform stub already
  * leaves XO_WCN as the bootloader configured it, so make the exported helpers
  * match: report success without touching any clock. */
-bool clk_buf_ctrl(enum clk_buf_id id, bool onoff)
+/* enum clk_buf_id has int ABI; the tag is hidden without CONFIG_MACH_MT6771 here */
+bool clk_buf_ctrl(int id, bool onoff)
 {
 	(void)id; (void)onoff;
 	return true;
