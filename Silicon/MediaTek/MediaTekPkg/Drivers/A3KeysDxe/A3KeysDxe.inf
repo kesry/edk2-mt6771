@@ -27,6 +27,7 @@
   UefiBootServicesTableLib
   UefiBootManagerLib
   UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib
   UefiLib
 
 [Protocols]

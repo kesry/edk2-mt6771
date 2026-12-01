@@ -137,7 +137,14 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          cp -v Build/boot-uefi-otg.img out/ 2>/dev/null || true
+          # Fail here, naming the real cause. Letting the copy slide made the job die
+          # later with "No files were found with the provided path:
+          # out/boot-uefi-*.img", which says nothing about the build having failed.
+          if [ ! -f Build/boot-uefi-otg.img ]; then
+            echo "::error::Build/boot-uefi-otg.img was not produced - the OTG build failed. See build-otg.log."
+            exit 1
+          fi
+          cp -v Build/boot-uefi-otg.img out/
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
       - name: Upload build logs
@@ -161,7 +168,10 @@ jobs:
           retention-days: 14
 
       - name: Upload flashable boot images
-        if: always()
+        # Only when the job is still green. With if: always() a failed build produced
+        # "No files were found with the provided path: out/boot-uefi-*.img", which
+        # reads like an upload problem instead of a build failure.
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: boot-uefi-${{ github.run_number }}
