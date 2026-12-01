@@ -75,6 +75,7 @@ if [ "${WIFI_VENDOR:-0}" = "1" ]; then
   # unbalanced brace because both chip #ifdef blocks are skipped.
   WIFI_MAKE_VARS="CONFIG_MTK_COMBO_WIFI_HIF=axi \
 MTK_COMBO_CHIP=CONNAC \
+MTK_PLATFORM=mt6765 \
 WLAN_CHIP_ID=6771 \
 MTK_ANDROID_WMT=y \
 AUTOCONF_H=$SRC/include/generated/autoconf.h"

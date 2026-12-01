@@ -575,6 +575,10 @@ static int __init a3_connectivity_builtin_init(void)
 	UINT32 chip_id = wmt_plat_get_soc_chipid();
 	int ret;
 
+	if (mtk_wcn_get_consys_ic_ops() == NULL) {
+		WMT_DETECT_PR_ERR("A3: no consys ic ops (platform file not built?), skipping init\n");
+		return 0;
+	}
 	WMT_DETECT_PR_INFO("A3: built-in init, soc chip id 0x%08x\n", chip_id);
 	ret = do_connectivity_driver_init(chip_id);
 	WMT_DETECT_PR_INFO("A3: built-in init done, ret %d\n", ret);
