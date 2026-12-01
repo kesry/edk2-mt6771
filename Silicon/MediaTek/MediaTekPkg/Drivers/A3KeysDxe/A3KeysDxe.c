@@ -68,6 +68,34 @@
 #define A3_IOCFG_IP6_BASE  0x11D20000u   /* syscfg_pctl_5, pin 94's bank */
 #define A3_IES_OFFSET      0x000u
 
+//
+// Pull-up. The vendor DT enables it explicitly for both keys:
+//
+//   volume_up_gpio_eint {
+//           pins = <PINMUX_GPIO20__FUNC_GPIO20>;
+//           slew-rate = <0>;        /* 0 = input */
+//           bias-pull-up = <00>;
+//           input-enable;
+//   };
+//
+// and the per-pin tables say which scheme each pin uses
+// (A3-8.1-kernel-source drivers/pinctrl/mediatek/pinctrl-mtk-mt6771.h):
+//
+//   pin 20 -> pin_pullen    { offset 0x060, bit 13, ip 2 }
+//             pin_pullsel   { offset 0x080, bit 13, ip 2 }
+//   pin 94 -> pin_pupd_r1r0 { offset 0x0C0, bit 12, width 3, ip 6 }
+//
+// pinctrl-mt6771.c: "HW value 0 for PU, HW value 1 for PD", so an R1R0 pull-up is
+// the value 0. Leaving the lines to float was the other reason the keys never
+// registered: a floating pad reads whatever the last charge on it was.
+//
+#define A3_PULLEN_OFFSET   0x060u
+#define A3_PULLSEL_OFFSET  0x080u
+#define A3_PUPD_R1R0_OFFSET 0x0C0u
+#define VOL_UP_PULL_BIT    13u
+#define VOL_DN_PUPD_SHIFT  12u
+#define VOL_DN_PUPD_WIDTH  3u
+
 // Pin numbers, from the vendor board DTS:
 //   keypad,volume-up   = <&pio 20 0x00>;
 //   keypad,volume-down = <&pio 94 0x00>;
@@ -626,6 +654,18 @@ A3KeysInitPins (
   //
   MmioOr32 (A3_IOCFG_IP2_BASE + A3_IES_OFFSET, (UINT32)(1u << VOL_UP_IES_BIT));
   MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << VOL_DN_IES_BIT));
+
+  //
+  // Pull both lines up, as the vendor DT does. Pin 20 uses the pull-enable plus
+  // pull-select pair (select = 1 means up); pin 94 uses the R1R0 field, where 0 is
+  // the pull-up encoding.
+  //
+  MmioOr32 (A3_IOCFG_IP2_BASE + A3_PULLEN_OFFSET,  (UINT32)(1u << VOL_UP_PULL_BIT));
+  MmioOr32 (A3_IOCFG_IP2_BASE + A3_PULLSEL_OFFSET, (UINT32)(1u << VOL_UP_PULL_BIT));
+  MmioAnd32 (
+    A3_IOCFG_IP6_BASE + A3_PUPD_R1R0_OFFSET,
+    ~(UINT32)(((1u << VOL_DN_PUPD_WIDTH) - 1) << VOL_DN_PUPD_SHIFT)
+    );
 }
 
 STATIC
