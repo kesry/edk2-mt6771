@@ -184,7 +184,10 @@ copy_if() {
   cp -f "$1" "$PLAT/$(basename "$1")"
   echo "   staged $(basename "$1")"
 }
-copy_if "$WORK/$VENDOR_REL/base/power/include/clkbuf_v1/mtk_clkbuf_ctl.h"
+# clkbuf header is NOT staged into mt-plat: it does #include "mt6771/mtk_clkbuf_hw.h"
+# relative to its own directory, so a copy in mt-plat/ cannot find that subdir.
+# Instead the full clkbuf_v1 tree is on -I (see below), where the header sits next to
+# its mt6771/ directory and the CONFIG_MACH_MT6771 include resolves.
 copy_if "$WORK/$VENDOR_REL/pmic/include/mt6357/mtk_pmic_api_buck.h"
 copy_if "$WORK/$VENDOR_REL/freqhopping/mtk_freqhopping.h"
 copy_if "$WORK/$VENDOR_REL/freqhopping/mtk_freqhopping_drv.h"
