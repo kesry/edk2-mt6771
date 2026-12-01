@@ -133,6 +133,16 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
     rm -rf "${DST}/connectivity/wlan_drv_gen4m"
     cp -a "$GEN4M_WORK/${VENDOR_REL}/connectivity/wlan_drv_gen4m" "${DST}/connectivity/"
     echo "   wlan_drv_gen4m overlaid from the donor tree"
+    # The donor's connectivity_build_in_adapter.c is the one gen4m was written
+    # against: it defines gWifiRsvMemPhyBase/gWifiRsvMemSize, declares the
+    # "mediatek,wifi-reserve-memory" RESERVEDMEM handler and provides
+    # connectivity_flush_dcache_area(). The MT6771 tree's copy has none of those, so
+    # the link fails with undefined references from axi.c.
+    if [ -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" ]; then
+      cp -f "$GEN4M_WORK/${VENDOR_REL}/connectivity/common/connectivity_build_in_adapter.c" \
+            "${DST}/connectivity/common/connectivity_build_in_adapter.c"
+      echo "   connectivity_build_in_adapter.c overlaid from the donor tree (adapter overlaid from the donor tree)"
+    fi
   else
     echo "ERROR: could not fetch wlan_drv_gen4m" >&2
     exit 1
