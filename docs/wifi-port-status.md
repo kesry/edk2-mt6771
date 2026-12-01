@@ -419,3 +419,43 @@ wmt_drv/  wmt_chrdev_wifi/  bt/  fm/  gps/  common/
 
 若拿不到 gen3 源码，则维持 gen4m 方案，但必须接受"与厂商行为不一致"这一前提，
 并把设备日志作为唯一判据。
+
+## 找到了正确的源码树：MT6771 原生的 gen3
+
+仓库：`Winkmoon/android_kernel_xinran_oppo_mt6771`（OPPO A9 / 18161，MT6771）
+
+connectivity 目录：
+
+```
+bt_drv/  common/  fmradio_drv/  gps_drv/  wlan_drv_gen3/  wmt_chrdev_wifi/  wmt_drv/
+```
+
+关键匹配点（逐项核对）：
+
+| 检查项 | 结果 |
+|---|---|
+| `wlan_drv_gen3/os/linux/plat/` | **只有 `mt6771`** ← 我们的 SoC |
+| `wmt_drv/common_main/platform/` | 含 **`mt6771.c`**（还有 6768/6779/6785/6853/6873） |
+| gen3 Makefile | `MTK_PLATFORM := $(CONFIG_MTK_PLATFORM)`，`WLAN_CHIP_ID=MT6631` |
+| MT6631 引用 | `mgmt/ais_fsm.c`、`mgmt/scan_fsm.c`、`nic/nic.c`、`nic/nic_rx.c`、`nic/nic_tx.c` |
+| 固件名 | `config.h: #define CFG_FW_FILENAME "WIFI_RAM_CODE"`，后缀运行时拼接 |
+
+对比当前用的 MT6765 donor 树：
+
+| | donor（现用） | gen3 树（本机原生） |
+|---|---|---|
+| 驱动代 | `wlan_drv_gen4m` | **`wlan_drv_gen3`**（厂商实际用的） |
+| plat 目录 | `mt6765` | **`mt6771`** |
+| wmt 平台文件 | `mt6765.c` | **`mt6771.c`** |
+| 芯片选择 | `MTK_COMBO_CHIP=CONNAC` | `WLAN_CHIP_ID=MT6631` |
+
+### 结论
+
+MT6765 donor 树只能算"同世代可用后端"，而 gen3 树是**本机同型号 SoC + 同型号 WiFi 芯片**
+的厂商实现，`plat_priv.c` 里的 EMI MPU 地址、`wmt_drv` 的平台初始化都是 MT6771 的真实值。
+
+**建议迁移到 gen3 树**，代价是 6.12 的 API 适配需要重做（但 `fetch-vendor-wireless.sh`
+里的机械替换大部分是通用的：`class_create`、`netif_rx_ni`、`ioremap_nocache`、
+`ktime_to_timespec`、`timeval`、`set_fs`、`access_ok` 等）。
+
+gen4m 方案保留为备选：它已经有 30+ 处修正和内置初始化，可作为对照。
