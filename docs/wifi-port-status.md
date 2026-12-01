@@ -617,3 +617,47 @@ EMI MPU region 编号是 **SoC 属性**，与驱动代无关。我们在 MT6771 
 `WIFI_EMI_MEM_OFFSET 0x177000` / `WIFI_EMI_MEM_SIZE 0xBD000` 来自 mt6765 代码，
 gen3/mt6771 版本没有这两个宏（改为由调用者传 size）。这两个值是否适用于 MT6771
 **尚未核实**，需要用 MT6771 的 EMI 分区表确认。
+
+### EMI MPU：两个函数用的 region 不同（必须分清）
+
+donor 的 `wlan_drv_gen4m/os/linux/plat/mt6765/plat_priv.c` 里有两个函数：
+
+```c
+/* 2 参数，用宏里的固定偏移/大小 → region 24 */
+void kalSetEmiMpuProtection(phys_addr_t emiPhyBase, bool enable)
+{
+    region_info.start = emiPhyBase + WIFI_EMI_MEM_OFFSET;   /* 0x177000 */
+    region_info.end   = ... + WIFI_EMI_MEM_SIZE - 1;        /* 0xBD000  */
+    region_info.region = 24;
+}
+
+/* 3 参数，用调用者传进来的 offset/size → region 29 */
+void kalSetDrvEmiMpuProtection(phys_addr_t emiPhyBase, uint32_t offset, uint32_t size)
+{
+    region_info.start = emiPhyBase + offset;
+    region_info.end   = emiPhyBase + offset + size - 1;
+    region_info.region = 29;
+}
+```
+
+`axi.c` 的调用路径是：
+
+```c
+kalSetDrvEmiMpuProtection(gWifiRsvMemPhyBase, 0, gWifiRsvMemSize);   /* region 29 */
+```
+
+| 函数 | region | 是否用 mt6765 的偏移宏 | MT6771 依据 |
+|---|---|---|---|
+| `kalSetEmiMpuProtection` | 24 → 已改 **25** | 是 | 有：`wlan_drv_gen3/.../plat/mt6771/plat_priv.c` 用 25 |
+| `kalSetDrvEmiMpuProtection` | **29** | 否（用传入参数） | **无**：gen3/mt6771 里没有这个函数 |
+
+所以：
+
+- `WIFI_EMI_MEM_OFFSET/SIZE` 只影响 2 参数那条路径，而这条路径**不在 axi.c 的探测流程里**。
+  之前担心的"mt6765 偏移是否适用 MT6771"对我们实际走的路径**无关**。
+- 实际走的是 region 29，而 MT6771 的厂商代码里没有对应实现。这个值**没有依据**，
+  只能保持 29 或按 EMI 分区表另行确认。
+
+注意：设备日志里那条 `kalSetDrvEmiMpuProtection:(SW4 WARN) EMI MPU function is not
+defined` 是**桩函数**的输出，说明当时 `plat_priv.c` 根本没被编译（`WLAN_CHIP_ID=6771`
+指向不存在的目录）。修正为 `6765` 之后这条路径才会真正执行到 region 29。
