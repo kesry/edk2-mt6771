@@ -249,9 +249,9 @@ cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 #   btif -> wmt_drv -> wmt_chrdev_wifi -> wlan_drv_gen3
 #
 # wmt_drv contains the in-kernel wcn_launcher (replaces Android's wmt_loader), so
-# once it loads the ROM patch search is answered from /lib/firmware and WIFI
-# function-on happens; no /dev/stpwmt daemon is needed. Firmware is already
-# installed by the kernel bundle above.
+# once it loads, the ROM patch search is answered from /lib/firmware; no
+# /dev/stpwmt daemon is needed. Firmware is already installed by the kernel
+# bundle above.
 #
 # NVRAM (WIFI/WIFI_CUSTOM) and the MAC address are device-unique on the nvdata
 # partition; we do not bake them into the image. If the driver needs them it will
@@ -267,7 +267,7 @@ ConditionPathExists=/lib/firmware/WMT_SOC.cfg
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
-ExecStart=/bin/sh -c 'modprobe btif && modprobe wmt_drv && modprobe wmt_chrdev_wifi && modprobe wlan_drv_gen3'
+ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; fi'
 
 [Install]
 WantedBy=multi-user.target
