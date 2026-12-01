@@ -233,19 +233,11 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
-# Boot-success marker. GRUB counts a3_counter down while a kernel is on trial and
-# resets boot_success to 0 at every menu; this service is what tells GRUB the boot
-# reached userspace, following Fedora's greenboot-grub2-set-success. Without it the
-# counter would run to zero and the board would stay on the ESP fallback kernel.
-if [ -f "$SELF_ROOT/Tools/a3-boot-ok.sh" ] && [ -f "$SELF_ROOT/fnnas/a3-boot-ok.service" ]; then
-  install -D -m 0755 "$SELF_ROOT/Tools/a3-boot-ok.sh" "$ROOT/usr/local/sbin/a3-boot-ok"
-  install -D -m 0644 "$SELF_ROOT/fnnas/a3-boot-ok.service" \
-    "$ROOT/etc/systemd/system/a3-boot-ok.service"
-  mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
-  ln -sf ../a3-boot-ok.service \
-    "$ROOT/etc/systemd/system/multi-user.target.wants/a3-boot-ok.service"
-  echo "   installed a3-boot-ok (marks the boot good in GRUB's grubenv)"
-fi
+# No boot-success marker is shipped. The ESP fallback is GRUB's built-in
+# 'fallback', which re-runs entry F) in the same boot when 'linux /boot/Image'
+# returns an error, and persists nothing - so every power-on retries /boot/Image and
+# there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
+# fnnas/a3-boot-ok.service stay in the tree but are not installed.
 
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then

@@ -56,60 +56,19 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
-# A3TITLE_A / A3TITLE_F: default is matched against menu titles here, not indices.
-set default="A3 auto boot (test kernel, ESP fallback after 2 failures)"
-
-# ---------------------------------------------------------------------------
-# Boot accounting, following Fedora/RHEL grub2's util/grub.d/08_fallback_counting
-# and 10_reset_boot_success:
+# A3TITLE_A / A3TITLE_F: default and fallback are matched against menu titles here,
+# not indices.
+set default="A) A3 kernel from rootfs /boot (no initrd)"
+# GRUB's built-in fallback: grub_menu_execute_with_fallback (menu.c:416-448) runs
+# these entries in the SAME boot when the default entry returns an error, i.e. when
+# 'linux /boot/Image' cannot open or load the file. Nothing is written anywhere, so
+# every power-on starts by trying /boot/Image again - which is the behaviour we want,
+# and it needs no grubenv, no userspace and no rootfs support.
 #
-#   a3_counter    set while a kernel is on trial; counted down once per boot
-#   boot_success  1 only after userspace confirmed the boot; GRUB resets it to 0 at
-#                 every menu, so an unreported boot counts as a failure
-#
-# Two adaptations for this firmware: Debian's grubaa64.efi carries no 'increment'
-# module, so the countdown is an elif chain instead of 'decrement a3_counter'; and
-# the conditions use test's -a instead of '&&', which GRUB's script grammar does not
-# have (parser.y declares the token but no production uses it).
-#
-# The ESP is the device this config was loaded from. Every entry below runs
-# 'search --set=root', which repoints $root at the rootfs, and the rootfs has no
-# /boot/grub at all (build-rootfs-uefi.sh replaces /boot wholesale), so the counter
-# path has to be anchored explicitly.
-# ---------------------------------------------------------------------------
-set a3esp=$root
-
-# load_env/save_env default to $prefix/grubenv (loadenv.c:56-73) and $prefix is
-# Debian's /EFI/debian here, so -f is explicit and $root is pinned to the ESP.
-set a3prev=$root
-set root=$a3esp
-if [ -f /boot/grub/grubenv ]; then load_env -f /boot/grub/grubenv; fi
-set root=$a3prev
-
-set a3rollback=0
-if [ -n "${a3_counter}" -a "${boot_success}" = "0" ]; then
-    if [ "${a3_counter}" = "0" -o "${a3_counter}" = "-1" ]; then
-        set a3rollback=1
-        set a3_counter=-1
-    elif [ "${a3_counter}" = "3" ]; then
-        set a3_counter=2
-    elif [ "${a3_counter}" = "2" ]; then
-        set a3_counter=1
-    elif [ "${a3_counter}" = "1" ]; then
-        set a3_counter=0
-    fi
-    set a3prev=$root
-    set root=$a3esp
-    save_env -f /boot/grub/grubenv a3_counter
-    set root=$a3prev
-fi
-
-# Assume this boot fails until userspace says otherwise.
-set boot_success=0
-set a3prev=$root
-set root=$a3esp
-save_env -f /boot/grub/grubenv boot_success
-set root=$a3prev
+# It does not cover a kernel that loads and then panics: the 'linux' command already
+# succeeded, so GRUB hands off and never sees the panic. That case needs a success
+# marker, which GRUB cannot invent on its own.
+set fallback="F) A3 kernel from ESP (rollback)"
 
 
 # Text terminal works with the firmware GOP; Debian kernels also have
@@ -253,36 +212,23 @@ menuentry "D) UEFI Shell" {
 
 
 # ---------------------------------------------------------------------------
-# A3 auto boot. Kept last on purpose: if GRUB cannot resolve default it falls back
-# to the last menu entry, so both a successful title match and a failed one land
-# here, and the branch below decides which kernel to start. Entry A) stays for
-# manual selection of the rootfs kernel.
+# F) Known-good kernel carried inside this ESP. GRUB selects it automatically when
+#    entry A) returns an error (see the 'fallback' assignment at the top), and it is
+#    here for manual use as well. Nothing in the rootfs /boot is touched.
 # ---------------------------------------------------------------------------
-menuentry "A3 auto boot (test kernel, ESP fallback after 2 failures)" {
+menuentry "F) A3 kernel from ESP (rollback)" {
     insmod part_gpt
-    insmod ext2
     insmod fat
     insmod search
-    set espdev=$root
-    if [ "$a3rollback" = "1" ]; then
-        echo "A3: boot attempts exhausted, booting the ESP kernel"
+    if search --no-floppy --file --set=root /a3-Image; then
         devicetree /a3.dtb
         linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
-        if search --no-floppy --file --set=root /boot/Image; then
-            if [ -f /boot/a3.dtb ]; then
-                devicetree /boot/a3.dtb
-            else
-                devicetree $espdev/a3.dtb
-            fi
-            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        else
-            echo "A3: /boot/Image missing, booting the ESP kernel"
-            devicetree /a3.dtb
-            linux /a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        fi
+        echo "a3-Image not found on the ESP"
+        sleep 5
     fi
 }
+
 GRUBCFG
 
 # The ESP only carries its own kernel when -A was given; without it the menu
@@ -320,24 +266,6 @@ mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
-# A3_BOOT_MARKER_SEED: grubenv must exist before save_env can write to it.
-ENVWORK="$WORK/grubenv"
-{
-  printf '# GRUB Environment Block\n'
-  # Fedora-style boot accounting: a fresh ESP starts with two trial attempts and
-  # boot_success=0, so a kernel that never reaches userspace falls back after two
-  # boots. The success marker clears both (see Tools/a3-boot-ok.sh).
-  printf 'a3_counter=2\n'
-  printf 'boot_success=0\n'
-} > "$ENVWORK"
-envsize=$(wc -c < "$ENVWORK")
-while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; envsize=$((envsize + 1)); done
-mcopy -o -i "$OUT" "$ENVWORK" ::/boot/grub/grubenv
-# A second copy where Debian's grubaa64.efi has its prefix (/EFI/debian). GRUB does
-# not read grubenv on its own, so this is never consulted unless something falls back
-# to a prefix-relative path; save_env cannot create a missing file, so seeding it
-# costs 1 KB and removes that failure mode.
-mcopy -o -i "$OUT" "$ENVWORK" ::/EFI/debian/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
