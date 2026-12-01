@@ -45,7 +45,7 @@
 #include <Protocol/MT6357Pmic.h>
 #include <Protocol/MT6358Pmic.h>
 #include <Protocol/SimpleTextIn.h>
-#include <Protocol/SimpleTextInputEx.h>
+#include <Protocol/SimpleTextInEx.h>
 
 #define A3_GPIO_BASE  0x10005000u
 
