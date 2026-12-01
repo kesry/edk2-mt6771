@@ -38,6 +38,7 @@ case "$KCC" in
     fi
     ;;
 esac
+SRC=$PWD/work/linux-$KVER
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
