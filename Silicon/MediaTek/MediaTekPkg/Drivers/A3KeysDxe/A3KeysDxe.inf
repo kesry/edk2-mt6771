@@ -18,6 +18,7 @@
   DebugLib
   IoLib
   MemoryAllocationLib
+  PrintLib
   TimerLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
@@ -26,6 +27,7 @@
 [Protocols]
   gEfiDevicePathProtocolGuid
   gEfiSimpleTextInProtocolGuid
+  gEfiSimpleTextInExProtocolGuid
   gMtkGpioProtocolGuid
   gMediaTekMT6357PmicProtocolGuid
   gMediaTekMT6358PmicProtocolGuid

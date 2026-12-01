@@ -33,6 +33,7 @@
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PrintLib.h>
 #include <Library/TimerLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
@@ -115,8 +116,9 @@ typedef struct {
 // The offsets here are only DIR/DOUT/DIN/MODE; the input-enable and pull
 // registers are not described anywhere in this tree, and the previous raw access
 // wrote an input-enable bit into the DIR register at bit 3/2, so the input buffer
-// was never turned on for pin 20 or 94. The protocol resolves pull and direction
-// from the platform tables.
+// was never turned on for pin 20 or 94. Direction and mode come from the
+// protocol's platform tables; pull is left exactly as the bootloader left it,
+// because this SoC's pull table is empty (see A3KeysInitPins).
 //
 STATIC MTK_GPIO                         *mGpio;
 STATIC EFI_EVENT                        mTimer;
@@ -392,11 +394,9 @@ A3KeysPoll (
 }
 
 STATIC
-EFI_STATUS
-EFIAPI
-A3KeysReset (
-  IN EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *This,
-  IN BOOLEAN                         ExtendedVerification
+VOID
+A3KeysResetQueue (
+  VOID
   )
 {
   mQueueHead   = 0;
@@ -404,6 +404,17 @@ A3KeysReset (
   mStableKey   = A3_KEY_NONE;
   mRepeatArmed = FALSE;
   mHoldSamples = 0;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3KeysReset (
+  IN EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *This,
+  IN BOOLEAN                         ExtendedVerification
+  )
+{
+  A3KeysResetQueue ();
   return EFI_SUCCESS;
 }
 
@@ -445,7 +456,8 @@ A3KeysResetEx (
   IN BOOLEAN                            ExtendedVerification
   )
 {
-  return A3KeysReset ((EFI_SIMPLE_TEXT_INPUT_PROTOCOL *)This, ExtendedVerification);
+  A3KeysResetQueue ();
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -474,7 +486,7 @@ A3KeysReadKeyStrokeEx (
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
 
   ZeroMem (KeyData, sizeof (*KeyData));
-  A3KeyToKeyData (K, KeyData);
+  A3KeyToInputKey (K, &KeyData->Key);
   return EFI_SUCCESS;
 }
 
@@ -585,7 +597,12 @@ A3KeysInitPins (
   for (i = 0; i < 2; i++) {
     mGpio->SetMode (Pins[i], GPIO_MODE_MAIN_FUNCTION);
     mGpio->SetDir  (Pins[i], TRUE);          // TRUE = input
-    mGpio->SetPupd (Pins[i], FALSE);         // FALSE = pull up: idle high, key pulls to 0
+    //
+    // No SetPupd here. This SoC's MTK_GPIO_PUPD_TABLE is empty
+    // (MtkGpioImplLib.c:19), so the call cannot change anything, and the board
+    // pulls these lines up externally: the vendor keypad driver reads them
+    // as-is and reports the key when the level is 0.
+    //
   }
 }
 
@@ -601,6 +618,37 @@ A3KeysWaitNotify (
   // Nothing to do: the event is signalled when a key is queued, and
   // CheckEvent() in ReadKeyStroke clears it again once the queue is drained.
   //
+}
+
+/**
+  Print the level of both volume lines once, at start-up.
+
+  This build is RELEASE, so every DEBUG() in this file is compiled out. Without
+  a line on the console there is no way to tell "the pad never got configured"
+  (both lines read 0 all the time) from "the keys work but the console does not
+  aggregate them" (lines toggle, nothing happens in the menu).
+**/
+STATIC
+VOID
+A3KeysReportLevels (
+  VOID
+  )
+{
+  BOOLEAN  Up;
+  BOOLEAN  Down;
+  CHAR16   Buf[96];
+
+  if ((gST == NULL) || (gST->ConOut == NULL) || (mGpio == NULL)) {
+    return;
+  }
+
+  Up   = TRUE;
+  Down = TRUE;
+  mGpio->Get (VOL_UP_PIN, &Up);
+  mGpio->Get (VOL_DN_PIN, &Down);
+
+  UnicodeSPrint (Buf, sizeof (Buf), L"A3Keys: volup=%d voldn=%d (1 = released)\r\n", (UINTN)Up, (UINTN)Down);
+  gST->ConOut->OutputString (gST->ConOut, Buf);
 }
 
 EFI_STATUS
@@ -633,6 +681,23 @@ A3KeysInitialize (
   }
   mTextIn.WaitForKey = mWaitForKey;
 
+  //
+  // The Ex instance is what GRUB actually reads. It shares the same queue and
+  // its own wait event; ConSplitter checks that event when it adds the device
+  // (ConSplitterTextInExAddDevice -> gBS->CheckEvent (TextInEx->WaitForKeyEx)).
+  //
+  mTextInEx.Reset               = A3KeysResetEx;
+  mTextInEx.ReadKeyStrokeEx     = A3KeysReadKeyStrokeEx;
+  mTextInEx.SetState            = A3KeysSetState;
+  mTextInEx.RegisterKeyNotify   = A3KeysRegisterKeyNotify;
+  mTextInEx.UnregisterKeyNotify = A3KeysUnregisterKeyNotify;
+
+  Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, A3KeysWaitNotify, NULL, &mWaitForKeyEx);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  mTextInEx.WaitForKeyEx = mWaitForKeyEx;
+
   Handle = NULL;
   Status = gBS->InstallMultipleProtocolInterfaces (
                   &Handle,
@@ -640,11 +705,15 @@ A3KeysInitialize (
                   &mDevicePath,
                   &gEfiSimpleTextInProtocolGuid,
                   &mTextIn,
+                  &gEfiSimpleTextInExProtocolGuid,
+                  &mTextInEx,
                   NULL
                   );
   if (EFI_ERROR (Status)) {
     return Status;
   }
+
+  A3KeysReportLevels ();
 
   Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, A3KeysPoll, NULL, &mTimer);
   if (EFI_ERROR (Status)) {

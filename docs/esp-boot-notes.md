@@ -113,6 +113,12 @@ echo "A3: ... esp_kernel=$([ -f /a3-Image ] && echo yes || echo no)"
 GRUB 的 EFI 终端使用固件提供的 `ConIn`，音量键没有被映射成 UEFI 按键，
 所以菜单等于不可操作。
 
+**根因已在 2026-12 定位**（见 `docs/keys.md` 第 7、8 节）：`A3KeysDxe` 只装了
+`EFI_SIMPLE_TEXT_INPUT_PROTOCOL`，而 GRUB 2.12 读的是
+`EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL`，ConSplitter 又只把带 Ex 协议的设备加进
+`TextInExList` —— 这个实例对 GRUB 完全不可见。另外 `MtkGpioDxe.GpioGetDir()`
+读错寄存器（读 DIN 而不是 DIR，且极性相反），电平判定恒为"按下"。两者都已修。
+
 影响：**不能依赖人工选条目**。远程调试时尤其如此。
 因此：
 

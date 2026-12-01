@@ -116,3 +116,62 @@ mm 0x10005220     # GPIO94 的 DIN，按住音量下应看到 bit30 = 0
 如果 DIN 不变化，说明引脚模式没配对（检查 0x320/0x3b0 的 mode 字段是否被其它
 驱动改回）；如果 DIN 正确变化但菜单不动，说明 ConSplitter 没聚合到我们的实例，
 看 `dmem` 或把 `A3KeysDxe` 的 Depex 改成依赖 ConSplitter。
+
+## 7. 为什么必须同时提供 SimpleTextInputEx（源码依据）
+
+只装 `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` 时，**GRUB 完全看不到这些键**，症状就是
+"菜单里按键无反应"，而固件自己的菜单（用 SimpleTextInput）却是好的。
+
+两段源码决定了这件事：
+
+1. GRUB 2.12 的 EFI 终端读的是 **Ex** 协议。
+   `grub-core/term/efi/console.c`，`grub_efi_console_input_init()`：
+
+   ```c
+   text_input = grub_efi_open_protocol (grub_efi_system_table->console_in_handler,
+                                        &text_input_ex_guid,       /* SimpleTextInputEx */
+                                        GRUB_EFI_OPEN_PROTOCOL_GET_PROTOCOL);
+   ```
+
+   只有这个 open 失败，`grub_console_getkey()` 才回落到
+   `con_in->read_key_stroke()`（`grub_console_getkey_con`）。
+
+2. EDK2 的 ConSplitter 是**两张独立的表**。
+   `MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitter.c`：
+   - `ConSplitterConInDriverBindingStart()` 先 `ConSplitterTextInAddDevice()`，
+     然后**仅当**该 handle 也有 SimpleTextInputEx 时才
+     `ConSplitterTextInExAddDevice()`；
+   - `ConSplitterTextInExReadKeyStrokeEx()` 只遍历 `Private->TextInExList`。
+
+   所以只装 SimpleTextInput 的设备进了 `TextInList`，Ex 读取路径永远碰不到它。
+
+结论：`A3KeysDxe` 必须把两个协议装在**同一个 handle**上（同一份队列、两个
+WaitForKey 事件）。顺带两个实现细节：
+
+- `SetState` 要返回 `EFI_SUCCESS`：`ConSplitterTextInSetState()` 会把第一个子设备
+  的错误原样返回，返回 `EFI_UNSUPPORTED` 会让整个控制台报错。
+- `RegisterKeyNotify` 必须真的成功：`ConSplitterTextInExAddDevice()` 会把聚合器上
+  已注册的每个热键重新注册到新设备，任何一个失败就**放弃添加这个设备**，键会静默
+  失效。
+
+## 8. MtkGpioDxe 的 `GpioGetDir()` 曾经是坏的
+
+`Silicon/MediaTek/MediaTekPkg/Drivers/MtkGpioDxe/MtkGpioDxe.c` 里原实现：
+
+```c
+Offset = PlatformInfo.DataInOffset + PIN_SG_OFFSET (Pin);   /* 读的是 DIN，不是 DIR */
+*Direction = (GpioReg & (1 << (Pin % 32))) ? 0 : 1;         /* 极性还反了 */
+```
+
+于是 `GpioGet()`（先问方向，再决定读 DIN 还是 DOUT）在引脚为输入且线上为高
+（键松开、外部上拉）时走 DOUT 分支，读到的是没有驱动过的 DOUT 位 = 0，永远
+报告"按下"。修好后方向读 `DirOffset + (Pin / 32) * 0x10`，位 `Pin % 32`。
+
+同文件另外两处一并修了：
+
+- `PIN_MODE_BIT(P)` 原为 `((P > 8) ? (P % 8) * 4 : P * 4)`，`P == 8` 时移位 32
+  （u32 未定义）。正确式 `(P % 8) * 4`，与厂商 pin 表一致
+  （`mode_bit[8] = 0`、`[20] = 16`、`[94] = 24`）。
+- `GpioSetPupd()` 在本 SoC 上 `PupdTable[]` 是空表（`MtkGpioImplLib.c:19`），
+  查找必然落空，`PinInfo` 未初始化就被 `MmioRead32/MmioWrite32` 当地址用。
+  已加"找不到就返回"。`A3KeysDxe` 也不再调用它 —— 板上是外部上拉。
