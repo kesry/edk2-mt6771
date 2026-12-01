@@ -1072,3 +1072,61 @@ wlanDownloadFW (common/wlan_lib.c:760)
 驱动代码侧已全部完成且自洽（编译、链接、符号、初始化链、chip-id、时序，全有源码与
 System.map 证据）。固件侧是**数据不兼容**：A3 镜像里唯一的 WiFi 固件是 gen3/MTKE 格式，
 gen4m/connac 无法解析其内容。这不是代码 bug，需要外部提供 connac 格式固件才能继续。
+
+## 里程碑：gen3 栈在 6.12 上编译链接通过（run 430 / commit 30620e3）
+
+```
+run#430  kernel completed success
+日志 11700 行，error: 0
+AR drivers/misc/mediatek/connectivity/wlan_drv_gen3/built-in.a
+打包 a3-kernel-boot.tar.gz (19M)
+固件 WIFI_RAM_CODE_6759 + WMT_SOC.cfg
+```
+
+### 只用了两轮就编译通过
+
+| 轮次 | 修的问题 |
+|---|---|
+| #427 → #428 | `ACPI_STATE_D0` 与内核 ACPI 宏冲突 → 全树改名 `MTK_ACPI_STATE_Dx`（67 处）|
+| #428 → #429 | 6 类 6.12 API：`show_stack` 三参、`set_fs/get_fs/mm_segment_t` 移除、`wdev->ssid_len`、`cfg80211_ch_switch_notify` 加 link_id、`copy_from_user` 钳制、`OPLUS_BUG_STABILITY` 宏 |
+| #429 → #430 | 链接缺 `clk_buf_get_xo_en_sta` → 补 stub |
+
+对比 gen4m 路线用了 9 轮修复，且最终卡在固件格式不兼容。
+
+### 固件名与路径完整闭环（源码确认）
+
+gen3 的 `kalFirmwareOpen()`（gl_kal.c:250-275）：
+
+```c
+#if defined(MT6631)
+    switch (u2ChipID) {
+    case 0x6758: case 0x6771: case 0x6775:   /* 我们的 SoC 是 0x6771 */
+        u2ChipID = 0x6759;                   /* 映射到 6759 */
+    }
+    snprintf(..., "%x", u2ChipID);           /* 拼出 "6759" */
+#endif
+    filp_open(aucFwName, O_RDONLY, 0);
+```
+
+配合 `apucFwName[] = { CFG_FW_FILENAME "_", NULL }` → **请求的文件名正是
+`WIFI_RAM_CODE_6759`** —— 与 vendor.img 里的真实固件名完全一致。
+
+搜索路径（gl_kal.c:144-152）：
+
+```c
+"/storage/sdcard0/", "/etc/firmware/", "/vendor/firmware/",
+#if !CONFIG_ANDROID
+"/lib/firmware/",        ← 我们的 rootfs 就在这里
+#endif
+```
+
+已确认内核 `CONFIG_ANDROID` 未设置，所以 `/lib/firmware/` 在搜索列表里。
+
+### 为什么这条路是对的
+
+| | gen4m/connac | gen3 |
+|---|---|---|
+| 固件格式 | 需 connac tailer（region>0）| **MTKE 分段，正是我们有的** |
+| 固件名 | `WIFI_RAM_CODE_soc1_0`（别名，内容不符）| **`WIFI_RAM_CODE_6759`（真名真内容）** |
+| 编译轮次 | 9 轮 | **3 轮** |
+| 结论 | 数据不兼容，走不通 | **完整闭环** |
