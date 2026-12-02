@@ -161,3 +161,57 @@ buffer 分配失败，再考虑在 DTB 里补节点（需要正确的地址和�
 
 GRUB **发现不了**"内核加载成功但随后挂住/panic"——这种情况下只能断电重开，
 或者用 fastboot 重刷。
+
+## 6.18 实测进展（2026-12-02）
+
+模块、固件、设备节点都就位，`systemctl start a3-wifi` 走到最后一步 `echo 1 > /dev/wmtWifi`
+返回 EIO。逐层拆开后的实测结论：
+
+### 已排除的
+
+| 项 | 证据 |
+|---|---|
+| 模块安装 | `modinfo -n wmt_drv` → `/lib/modules/6.18.58/.../wmt_drv.ko`；`lsmod` 里 btif / wmt_drv / wmt_chrdev_wifi / wlan_drv_gen3 全在 |
+| 固件就位 | `WMT_SOC.cfg`、`WIFI_RAM_CODE_soc1_0{,.bin}`、`ROMv4_be_patch_1_{0,1}_hdr.bin` 全部存在 |
+| 设备节点 | `/dev/wmtWifi`（153,0）、`/dev/stpwmt` 都创建成功 |
+| CONSYS 上电 | `CONSYS-HW-PWR-ON, finish(0)`，无 `Maybe has a consys power on issue` |
+| 芯片 ID | `polling_consys_chipid:retry(8)consys chipId(0x00000788)`——`0x0788` 正是源码里的期望值（`mt6771.c` 的 `polling_consys_chipid()` 只在等于它时 break） |
+| EMI 映射 | `Reset EMI(0xF0080000 ~ 0xF0080400)` 成功，`EMIaddr:0x25fe` |
+| ROM patch 文件解析 | launcher 报告 seq 1 地址 `0x008007f0`、seq 2 地址 `0x00800900`，与 header 里 `(count<<4)\|seq` 一致 |
+
+### 故障现象
+
+上电后约 1 秒固件 assert，然后驱动收集 coredump、整芯片复位，**每 3 秒重复一轮**：
+
+```
+{asser_type=4} / {WIFI_ST=0xFFFFFFFF} / [CONSYS]core dump start
+[STP-BTM] _stp_btm_handler: whole chip reset start!
+```
+
+`echo 1 > /dev/wmtWifi` 的 EIO 来自 `adaptor/wmt_cdev_wifi.c:304`：`retval` 初值 -EIO，
+只有 `mtk_wcn_wmt_func_on(WMTDRV_TYPE_WIFI)` 成功才改成 `count`。
+
+### 之前一直在盲查的原因
+
+`common_main/include/wmt_exp.h` 把 WMT 核心层的日志全部包在 `#ifdef DEBUG_LOGGING` 里，
+stock 源码是 `//#define DEBUG_LOGGING` 注释状态，`#else` 分支把所有宏变成
+`do { } while (false)`——**连 `WMT_ERR_FUNC` 都被抹掉**。
+
+所以日志里只有 `[STP]` 和 `[WMT-PLAT]` / `[WMT-CONSYS-HW]` 前缀，**一条 `[WMT-CORE]` 都没有**。
+`mtk_wcn_soc_patch_dwn()` 里三条必然打印的日志（`valid patch found`、
+`[ConsysPatch]BuiltTime`、`patch dwn:%d frag`）全都不见，就是这个原因，
+不能据此推断"下载函数没被调用"。
+
+修复：`common/Kbuild` 里加 `ccflags-y += -D DEBUG_LOGGING`（commit `5f56d73`）。
+代价只是镜像大一点，等 WiFi 稳定后可以去掉。
+
+### 下一步
+
+装带日志的模块后重跑，看 `[WMT-CORE]` 段落，重点确认：
+
+1. `mtk_wcn_soc_init` 是否走到 `patch info perpare` 之后
+2. `wmt_power_on_dlm_table` / `set_mcuclk_table_*` / `init_table_3` 是否通过
+3. `mtk_wcn_soc_patch_dwn` 是否执行、STP 事务是否成功
+4. 固件 assert 是在下载 ROM patch 之前还是之后
+
+这三种情况的修法完全不同：脚本表不匹配、ROM patch 与芯片 ROM 版本不配套、STP 事务超时。
