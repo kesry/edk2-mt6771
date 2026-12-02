@@ -53,6 +53,21 @@
 #define DEFAULT_PATCH_FRAG_SIZE (1000)
 
 /*
+ * [A3] Experiment switch, ON for this build - never tested before.
+ *
+ * The last fragment is the only one that differs from the other 314: 94 bytes of
+ * data, 79 bytes on the wire, FRAG_LAST. Every other fragment carries 1005 bytes
+ * and is acknowledged with a WMT packet; the last one is not, and the chip then
+ * hangs (consys_hang_debug_info runs) and the driver times out.
+ *
+ * With 1 the patch body is zero-filled up to a whole DEFAULT_PATCH_FRAG_SIZE, so
+ * every fragment is 1005 bytes on the wire and only the FRAG_LAST flag marks the
+ * end. If the ROM wants uniform fragments, this is the fix; if it still hangs,
+ * fragment size is not the discriminator and this must go back to 0.
+ */
+#define A3_PAD_PATCH_TO_FRAG 1
+
+/*
  * [A3] Experiment switch, ON for this build.
  *
  * The MT6771 ROM acknowledges fragments 0..313 and then goes silent on the last
@@ -3186,11 +3201,13 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	/* patch file with header:
 	 * |<-patch header: 28 Bytes->|<-patch body: X Bytes ----->|
 	 */
-	pPatchBuf = osal_malloc(patchSize);
+	/* [A3] room for the padded tail plus the 5-byte command headroom */
+	pPatchBuf = osal_malloc(patchSize + DEFAULT_PATCH_FRAG_SIZE + sizeof(WMT_PATCH_CMD));
 	if (pPatchBuf == NULL) {
 		WMT_ERR_FUNC("vmalloc pPatchBuf for patch download fail\n");
 		return -2;
 	}
+	osal_memset(pPatchBuf, 0, patchSize + DEFAULT_PATCH_FRAG_SIZE + sizeof(WMT_PATCH_CMD));
 	osal_memcpy(pPatchBuf, pBuf, patchSize);
 	/* check patch file information */
 	patchHdr = (P_WMT_PATCH) pPatchBuf;
@@ -3221,6 +3238,20 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	}
 	patchSize -= sizeof(WMT_PATCH);
 	pPatchBuf += sizeof(WMT_PATCH);
+
+#if A3_PAD_PATCH_TO_FRAG
+	{
+		UINT32 paddedSize;
+
+		paddedSize = ((patchSize + DEFAULT_PATCH_FRAG_SIZE - 1) / DEFAULT_PATCH_FRAG_SIZE) *
+			     DEFAULT_PATCH_FRAG_SIZE;
+		if (paddedSize != patchSize) {
+			WMT_INFO_FUNC("[A3] padding patch body %u -> %u so every fragment is %u bytes\n",
+				      patchSize, paddedSize, DEFAULT_PATCH_FRAG_SIZE);
+			patchSize = paddedSize;
+		}
+	}
+#endif
 
 	if (wmt_ic_ops_soc.icId == 0x6765 ||
 	    wmt_ic_ops_soc.icId == 0x3967 ||
