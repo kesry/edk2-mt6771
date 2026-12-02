@@ -855,14 +855,15 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 			if (regulator_enable(reg_VCN33_BT))
 				WMT_PLAT_PR_ERR("WMT do BT PMIC on fail!\n");
 			else
-				WMT_PLAT_PR_DBG("WMT do BT PMIC on\n");
+				WMT_PLAT_PR_INFO("WMT do BT PMIC on, vcn33 enabled=%d\n",
+						 regulator_is_enabled(reg_VCN33_BT));
 		} else {
 			WMT_PLAT_PR_ERR("WMT do BT PMIC on: no vcn33 regulator\n");
 		}
 	} else {
 		if (reg_VCN33_BT)
 			regulator_disable(reg_VCN33_BT);
-		WMT_PLAT_PR_DBG("WMT do BT PMIC off\n");
+		WMT_PLAT_PR_INFO("WMT do BT PMIC off\n");
 	}
 #endif
 	return 0;
@@ -892,14 +893,15 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 			if (regulator_enable(reg_VCN33_BT))
 				WMT_PLAT_PR_ERR("WMT do WIFI PMIC on fail!\n");
 			else
-				WMT_PLAT_PR_DBG("WMT do WIFI PMIC on\n");
+				WMT_PLAT_PR_INFO("WMT do WIFI PMIC on, vcn33 enabled=%d\n",
+						 regulator_is_enabled(reg_VCN33_BT));
 		} else {
 			WMT_PLAT_PR_ERR("WMT do WIFI PMIC on: no vcn33 regulator\n");
 		}
 	} else {
 		if (reg_VCN33_BT)
 			regulator_disable(reg_VCN33_BT);
-		WMT_PLAT_PR_DBG("WMT do WIFI PMIC off\n");
+		WMT_PLAT_PR_INFO("WMT do WIFI PMIC off\n");
 	}
 #endif
 	return 0;
