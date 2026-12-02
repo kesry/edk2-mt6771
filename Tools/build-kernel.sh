@@ -328,15 +328,6 @@ if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
   echo "   packaged tools/a3_peek.ko"
 fi
 
-# a3-try ships with the bundle: install.sh copies it from ./tools, which is the only
-# path it can rely on (SELF_ROOT is a build-time variable and does not exist on the
-# device).
-if [ -f "$SELF_ROOT/Tools/a3-try.sh" ]; then
-  mkdir -p "$STAGE/tools"
-  cp "$SELF_ROOT/Tools/a3-try.sh" "$STAGE/tools/a3-try"
-  chmod +x "$STAGE/tools/a3-try"
-  echo "   packaged tools/a3-try"
-fi
 
 if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
   mkdir -p "$STAGE/fnnas"
@@ -365,30 +356,17 @@ R=$1
 VER=$(ls -d lib/modules/*/ | head -1 | xargs basename)
 echo "kernel release: $VER"
 [ -d "$R/lib/modules/$VER" ] && mv "$R/lib/modules/$VER" "$R/lib/modules/$VER.bak.$(date +%s)" || true
-# The kernel under test goes to the TRIAL SLOT, never over /boot/Image:
-#
-#   /boot/Image          the kernel that works - untouched by this script
-#   /boot/new/Image      this build, booted only when the trial flag is armed
-#
-# Arm it from the running system with "a3-try", reboot, and GRUB clears the flag
-# before handing over (Tools/mkesp.sh). If the new kernel does not come up, the
-# boot after it goes back to /boot/Image on its own.
-mkdir -p "$R/boot/new"
-cp -v boot/Image          "$R/boot/new/Image"
-cp -v boot/a3.dtb         "$R/boot/new/a3.dtb"
-if [ ! -f "$R/boot/Image" ]; then
-  # Nothing to fall back to: make this one the known-good kernel instead.
-  cp -v boot/Image        "$R/boot/Image"
-  cp -v boot/a3.dtb       "$R/boot/a3.dtb"
-  echo "   no previous kernel found, this build is now /boot/Image"
+# Never delete the kernel that is already there: keep it as *.prev so GRUB entry
+# "A2) Previous kernel from rootfs /boot/Image.prev" can boot it. A kernel that
+# loads and then panics is invisible to GRUB ("linux" already succeeded), so this
+# is the only fallback that costs a reboot instead of a reflash.
+if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
+  cp -v "$R/boot/Image" "$R/boot/Image.prev"
+  [ -f "$R/boot/a3.dtb" ] && cp -v "$R/boot/a3.dtb" "$R/boot/a3.dtb.prev"
+  echo "   kept the previous kernel as /boot/Image.prev"
 fi
-# a3-try ships in the bundle; SELF_ROOT is a build-time variable and does not
-# exist here, so the path is relative to the unpacked bundle.
-if [ -f tools/a3-try ]; then
-  install -m 0755 tools/a3-try "$R/usr/local/sbin/a3-try"
-  echo "   installed /usr/local/sbin/a3-try (arms the trial slot)"
-fi
-echo "   installed to /boot/new; run 'a3-try' then reboot to test it"
+cp -v boot/Image          "$R/boot/Image"
+cp -v boot/a3.dtb         "$R/boot/a3.dtb"
 if [ -f boot/a3-otg.dtb ]; then cp -v boot/a3-otg.dtb "$R/boot/a3-otg.dtb"; fi
 if [ -f boot/a3-host.dtb ]; then cp -v boot/a3-host.dtb "$R/boot/a3-host.dtb"; fi
 cp -v boot/config-$VER    "$R/boot/"

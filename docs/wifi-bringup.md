@@ -148,13 +148,16 @@ buffer 分配失败，再考虑在 DTB 里补节点（需要正确的地址和�
 
 ## 自动兜底的前提
 
-试验标志是 ESP `grubenv` 里的 `a3trial`，**由 GRUB 在交出控制权之前清零**
-（`Tools/mkesp.sh` 的菜单 A），用户态不参与。前提只有两条：
+现在**没有**"标志位自动回退"机制。原因是固件限制：EDK2 的 eMMC 块设备驱动
+`A3BlkWriteBlocks` 无条件返回 `EFI_WRITE_PROTECTED`，GRUB 写不了盘，所以任何
+"GRUB 自己清标志位"的设计都不成立（详见 `docs/boot-flow.md` 最后一节）。
 
-| 组件 | 要求 | 缺了会怎样 |
+保留的两条路：
+
+| 机制 | 触发条件 | 需要什么 |
 |---|---|---|
-| ESP | `/boot/grub/grubenv` 是**一个整簇**（mkesp 用 `-s 8` 建盘、文件 4096 字节） | `save_env` 报 `sparse file not allowed`，标志清不掉 → 每次开机都进试验内核 |
-| rootfs | `/boot/Image` 存在 | 没有可回退的内核，菜单 A 会退到 ESP 上的 6.12 |
+| 菜单 A 的 `fallback` | `linux /boot/Image` **加载失败**（返回错误）时，同一次启动内改启动 ESP 上的内核 | 无需操作 |
+| 菜单 A2 | 手动选 `/boot/Image.prev`（上一份内核） | 实体按键可用 |
 
-回退内核只要能挂上 rootfs 就行，**不需要挂 ESP，也不需要清任何标记**——这是相对旧
-`a3_counter` 方案（要求回退内核带 `CONFIG_VFAT_FS`，否则死锁）最大的改进。
+GRUB **发现不了**"内核加载成功但随后挂住/panic"——这种情况下只能断电重开，
+或者用 fastboot 重刷。

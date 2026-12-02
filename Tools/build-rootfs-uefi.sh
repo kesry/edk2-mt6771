@@ -249,10 +249,9 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
-# No boot marker is maintained in userspace. GRUB owns the trial flag: it lives in
-# the ESP grubenv and entry A clears it before handing over (Tools/mkesp.sh). The
-# rootfs ships nothing for this; the only userspace piece is Tools/a3-try.sh, which
-# arms the flag on demand and is installed by install.sh, not by this build.
+# No boot marker is maintained anywhere. GRUB cannot write to the eMMC in this
+# firmware (A3BlkWriteBlocks returns EFI_WRITE_PROTECTED), so there is no counter to
+# keep and nothing for userspace to clear. See docs/boot-flow.md.
 
 # ---------------------------------------------------------------------------
 # 2f. load the cosmo CONSYS connectivity stack at boot

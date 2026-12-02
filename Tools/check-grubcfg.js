@@ -6,7 +6,6 @@
  *      parser.y  ifcmd: "if" ifclause "fi" ,  ifclause: ... | "elif" ifclause)
  *   3. set default= and set fallback= name an entry that actually exists
  *   4. no unsupported constructs (function definitions, arrays, $((...)))
- *   5. save_env is only reachable when the envfile exists
  */
 const fs=require("fs");
 
@@ -52,18 +51,6 @@ for(const v of ["default","fallback"]){
 ck("no shell arithmetic $((...))", !/\$\(\(/.test(cfg), "");
 ck("no function definitions", !/^\s*[A-Za-z_]\w*\s*\(\)\s*\{/m.test(cfg), "");
 ck("no array syntax", !/\w+\[\d+\]=/.test(cfg), "");
-
-// 5: save_env guarded by an envfile existence test
-const saveIdx=lines.findIndex(l=>!/^\s*#/.test(l) && /\bsave_env\b/.test(l));
-if(saveIdx<0) ck("save_env guarded", true, "not used");
-else {
-  const before=lines.slice(0,saveIdx).join("\n");
-  const guarded=/if \[ -f \(\$a3esp\)\/boot\/grub\/grubenv \]/.test(before)
-             && /load_env -f \(\$a3esp\)\/boot\/grub\/grubenv/.test(before);
-  ck("save_env only after the grubenv exists", guarded, "line "+(saveIdx+1));
-  ck("save_env uses -f FILE", /save_env -f \(\$a3esp\)\/boot\/grub\/grubenv/.test(cfg), "");
-  ck("no non-existent envfile variable", !/set envfile=/.test(cfg), "");
-}
 
 // extra: menuentry titles must be unique
 ck("menuentry titles unique", titles.size===entries.length, "");

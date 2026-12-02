@@ -438,12 +438,10 @@ jobs:
           grep -q "Memory:" /tmp/qemu-boot.log || { echo "FAIL: no Memory: line - the kernel died during early setup" >&2; exit 1; }
           echo "OK: kernel reached userspace hand-off (or stopped at VFS, which is expected on virt)"
 
-      # The GRUB config and the grubenv are the two things that can make the phone
-      # unbootable, and neither is exercised by a normal build. Fail here instead.
-      - name: Check the GRUB config and the ESP envblk
-        run: |
-          node Tools/check-grubcfg.js Tools/mkesp.sh
-          node Tools/check-grubenv.js
+      # The GRUB config is one of the few things that can make the phone unbootable
+      # and it is not exercised by a normal build. Fail here instead.
+      - name: Check the GRUB config
+        run: node Tools/check-grubcfg.js Tools/mkesp.sh
 
       - name: Show kernel bundle
         run: ls -lh "$GITHUB_WORKSPACE/out-kernel"

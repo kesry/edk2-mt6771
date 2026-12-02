@@ -259,165 +259,43 @@ GRUB 只能发现"内核加载失败"（`linux` 返回错误），**发现不了
 EFI stub → 解压 → MMU → 串口 → initcall → VFS 整条早期路径是通的。
 这一步失败时设备完全没被碰过。
 
-## 内核进不去用户态时怎么自动回退
+## 为什么放弃了"标志位 + GRUB 自动回退"
 
-用**一次性试验位**，不需要键盘，也不需要 GRUB 写裸分区。
+试过一版：在 ESP 的 grubenv 里放 `a3trial`，`a3-try` 从用户态写 1，GRUB 读 1 →
+启动 `/boot/new/Image` 前先 `save_env` 写回 0，这样坏内核只试一次。
 
-### 为什么不用 expdb 分区
-
-GRUB 没有任何写裸扇区的命令（没有 dd 之类），`save_env` 是它唯一的写路径，而
-`save_env` 只能写"它自己读出来的那个文件"。所以"GRUB 清空 expdb"做不到。
-
-但 `save_env` 在 ESP 上**可以**工作——之前失败的原因是文件大小和簇大小不匹配：
+真机上卡在最后一步。用内核参数把 GRUB 内部的值带出来（`a3diag_*`）后定位到：
 
 ```
-grub-core/commands/loadenv.c
-  check_blocklists(): if (total_length != grub_file_size (file))
-                          return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
+a3diag_esp=hd1,gpt43      ESP 路径正确
+a3diag_trial=0            load_env 读到了 1（随后被清零）
+a3diag_save=FAIL          save_env 失败
 ```
 
-ESP 是 400 MB 的 FAT32，默认簇 4096 字节。一个 1024 字节的 grubenv 实际占 4096 字节，
-`total_length`(4096) ≠ 文件大小(1024) → 直接失败。这就是当年 `a3_counter` 永远停在 2 的原因。
-
-现在 `Tools/mkesp.sh` 用 `mkfs.vfat -F32 -s 8` 固定 4096 字节簇，并把 grubenv 写成**正好
-4096 字节**（一个整簇），于是 blocklist 覆盖范围等于文件大小，`save_env` 可以工作。
-
-### 为什么当年 `save_env -f` 也失败
-
-不是 `-f` 的问题。老实现（commit `2401432`）写的是：
-
-```
-envsize=$(wc -c < "$ENVWORK")
-while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; ...; done   ← 1024 字节
-```
-
-而 ESP 的簇是 **4096 字节**（`mkfs.vfat` 对 400 MB 卷的默认值，现在显式写成 `-s 8`）。
-一个 1024 字节的文件在磁盘上占满 4096，于是 `check_blocklists()`：
+`load_env` 能读，`save_env` 写不回去。原因在固件：
 
 ```c
-if (total_length != grub_file_size (file))     /* 4096 != 1024 */
-    return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
+/* Silicon/MediaTek/MediaTekPkg/Drivers/Mt6771MmcHostDxe/Mt6771MmcHostDxe.c:1292 */
+STATIC EFI_STATUS EFIAPI
+A3BlkWriteBlocks (...)
+{
+  return EFI_WRITE_PROTECTED;      /* eMMC 块设备写操作是空壳 */
+}
 ```
 
-`save_env` 在**写之前**就返回错误，值当然永远不动。现在 grubenv 正好 4096 字节（一个整簇），
-`total_length` 与文件大小相等，这一关才过。
+EDK2 的 eMMC 块设备驱动**不支持写**，所以 GRUB 的 `save_env` 永远失败。
+而 `mBlkMedia.ReadOnly` 又是 0，GRUB 会先尝试写、再拿到 `EFI_WRITE_PROTECTED`。
 
-顺带确认 `-f` 在出厂 GRUB 里确实可用——从 `esp-dvd-510` 的镜像里直接读到这些字符串：
+结论：**在固件支持写之前，任何"GRUB 自己清标志位"的方案都不可能成立。**
 
-```
-sparse file not allowed
-invalid blocklist
-environment block too small
-Load variables from environment block file.
-[-f FILE] [-s|--skip-sig] [variable_name_to_whitelist] [...]
-```
+写路径的其余部分其实都在（`SendCommand` 已处理 CMD24/CMD25、
+`Mt6771MmcWriteBlockData`、`MsdcPioWrite` 的 FIFO 与完成等待），
+缺的只是 `A3BlkWriteBlocks` 的函数体。**但目前不打算动固件**——写 eMMC 属于
+一旦出错会损坏分区的操作，不值得为了一个试验标志位去冒这个险。
 
-`-f FILE` 在用法串里，`sparse file not allowed` 也在里面，说明 `loadenv` 模块是编译进去的，
-两条错误路径都真实存在。
+所以 ESP 先回到不带标志位的版本，回退机制保留两条不需要写盘的路：
 
-即便如此，入口 A 仍然把 `save_env` 的返回值当条件：**清不掉标志位就不启动试验内核**，
-所以万一以后 `-f` 或 blocklist 再出问题，最坏结果是"试验槽永远不生效"，不会变成重启循环。
-
-### 协议
-
-| 角色 | 动作 |
+| 机制 | 条件 |
 |---|---|
-| `Tools/mkesp.sh` | 生成 4096 字节的 `/boot/grub/grubenv`，初始 `a3trial=0` |
-| 运行中的系统 | `a3-try` 把 `a3trial` 那个字节从 `0` **原地改成** `1`（`Tools/a3-try.sh`） |
-| **GRUB 菜单 A** | `a3trial=1` → **先清零并 `save_env`**，然后启动 `/boot/new/Image`；否则启动 `/boot/Image`；`/boot/new/Image` 不存在也启动 `/boot/Image` |
-
-**清零发生在交出控制权之前**，所以哪怕新内核在第一行 C 代码就挂，标志位也已经是 0，
-下一次开机必然回到 `/boot/Image`。这就是"进不去也能自己回退"。
-
-### a3-try 只写一个字节
-
-`a3trial=0` 里的那个 `0`，就是文件里的一个字节：
-
-```sh
-off=$(grep -abo 'a3trial=' "$ENVF" | head -1 | cut -d: -f1)
-printf '1' | dd of="$ENVF" bs=1 seek=$((off + 8)) conv=notrunc
-```
-
-不重建 envblk、不建临时文件、不改文件大小——因为 GRUB 的 `save_env` 要求文件的
-**分配大小 == 文件长度**（`check_blocklists`），任何让文件大小变化或碎片化的写法都可能
-把这条弄坏。
-
-写之前把能查的都查一遍，任一不过就报错退出、**一个字节都不写**：
-
-| 检查 | 不过时 |
-|---|---|
-| 文件存在 | 提示重刷 ESP |
-| 前 24 字节是 `# GRUB Environment Block` | 提示重刷 ESP |
-| 文件大小是整簇（4096 的整数倍） | 提示重刷 ESP |
-| 有 `a3trial=` 条目 | 提示重刷 ESP |
-| 值是 `0` 或 `1` | 提示重刷 ESP |
-| 值后面紧跟换行 | 提示布局不符，重刷 ESP |
-
-**老 ESP（1024 字节 grubenv）会被拒绝，不会自动修。** 半修好的 envblk 比没武装更糟。
-
-
-### 试验槽需要哪两个文件
-
-```
-/boot/new/Image     新内核（必须有，否则 GRUB 清掉标志位后照样启动 /boot/Image）
-/boot/new/a3.dtb    配对的设备树（可选）
-```
-
-设备树的回退顺序（`Tools/mkesp.sh` 菜单 A）：
-
-```
-/boot/new/a3.dtb  →  /boot/a3.dtb  →  ($a3esp)/a3.dtb
-```
-
-**不能直接掉到 ESP 那棵树**：ESP 上的 `a3.dtb` 是配 6.12 的，拿来启动 6.18 只会失败。
-所以 `a3-try --status` 会把这两个文件都报出来：
-
-```
-trial kernel /boot/new/Image present
-trial dtb    /boot/new/a3.dtb missing, GRUB will use /boot/a3.dtb
-```
-
-另外 cmdline 会标明启动的是哪个槽，`dmesg | grep a3_kernel` 一看就知道：
-
-| 槽 | `a3_kernel=` |
-|---|---|
-| `/boot/Image`（已知可用） | `prod` |
-| `/boot/new/Image`（试验） | `test` |
-| ESP 上的 6.12（兜底） | `rollback` |
-| `/boot/Image.prev` | `prev` |
-
-### 用法
-
-```sh
-# 1. 装新内核（install.sh 会把这次的构建放进试验槽）
-#    /boot/Image       已知可用，不动
-#    /boot/new/Image   这次的构建
-
-# 2. 先只读确认（不改任何东西）
-a3-try --status
-a3-try --selftest     # 验证设备上的 grep/dd/od 可用
-
-# 3. 预演一次，再确认一个字节都没动
-a3-try --dry-run
-a3-try --status
-
-# 4. 真正武装并重启
-a3-try
-reboot
-
-# 5. 新内核没起来 → 断电重开 → 自动回到 /boot/Image
-a3-try --status       # 应已回到 a3trial 0
-```
-
-`--status` 的输出长这样，四条都要对：
-
-```
-esp          /dev/mmcblk0p43
-grubenv      4096 bytes, cluster 4096 bytes
-signature    # GRUB Environment Block
-a3trial      0 (byte 33)
-trial slot   /boot/new/Image present
-```
-
-第一次装（`/boot/Image` 还不存在）时，install.sh 会把这次构建直接当成 `/boot/Image`，
-避免没有可回退的内核。
+| 菜单 A 的 `fallback` | `linux /boot/Image` **加载失败**时，同一次启动内改启动 ESP 上的内核 |
+| 菜单 A2 | 手动选 `/boot/Image.prev`（上一份内核），需要实体按键可用 |
