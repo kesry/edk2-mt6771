@@ -158,18 +158,42 @@ static void __iomem *consys_infra_prot;	/* INFRACFG_AO, bus protect */
 static struct regmap *a3_pmic_regmap(VOID)
 {
 	static struct regmap *map;
-	struct device *dev;
+	struct device_node *np;
+	struct platform_device *pdev;
 
 	if (map)
 		return map;
-	dev = bus_find_device_by_name(&platform_bus_type, NULL, "mt6358-pmic");
-	if (!dev) {
-		WMT_PLAT_PR_ERR("A3: no mt6358-pmic device, cannot reach VCN33 bits\n");
+
+	/*
+	 * Locate the PMIC by its device tree node, not by name. Measured: asking the
+	 * platform bus for "mt6358-pmic" fails on this board
+	 *
+	 *   a3_pmic_regmap: A3: no mt6358-pmic device, cannot reach VCN33 bits
+	 *
+	 * even though /proc/device-tree/pwrap@1000d000/mt6358-pmic/ exists, so the
+	 * platform device carries some other name. of_find_device_by_node() does not
+	 * care about the name: the node is the pwrap child, compatible "mediatek,mt6357",
+	 * which the live tree confirms.
+	 */
+	np = of_find_node_by_path("/pwrap@1000d000/mt6358-pmic");
+	if (!np) {
+		WMT_PLAT_PR_ERR("A3: no /pwrap@1000d000/mt6358-pmic node\n");
 		return NULL;
 	}
-	map = dev_get_regmap(dev, NULL);
-	if (!map)
-		WMT_PLAT_PR_ERR("A3: mt6358-pmic has no regmap\n");
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev) {
+		WMT_PLAT_PR_ERR("A3: mt6358-pmic node has no platform device\n");
+		return NULL;
+	}
+
+	map = dev_get_regmap(&pdev->dev, NULL);
+	if (map)
+		WMT_PLAT_PR_INFO("A3: PMIC regmap from device '%s'\n", dev_name(&pdev->dev));
+	else
+		WMT_PLAT_PR_ERR("A3: '%s' has no regmap\n", dev_name(&pdev->dev));
+	put_device(&pdev->dev);
+
 	return map;
 }
 
@@ -178,8 +202,10 @@ static VOID a3_vcn33_dump(const char *tag)
 	struct regmap *map = a3_pmic_regmap();
 	unsigned int op_en = 0, op_cfg = 0, ana = 0, bt = 0, wifi = 0;
 
-	if (!map)
+	if (!map) {
+		WMT_PLAT_PR_ERR("A3 VCN33[%s] no regmap, cannot read the LDO state\n", tag);
 		return;
+	}
 	regmap_read(map, 0x1d1e, &op_en);
 	regmap_read(map, 0x1d24, &op_cfg);
 	regmap_read(map, 0x1c1c, &ana);
