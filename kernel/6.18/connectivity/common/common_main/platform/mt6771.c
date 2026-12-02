@@ -213,7 +213,7 @@ static VOID a3_vcn33_dump(const char *tag)
 {
 	struct regmap *map = a3_pmic_regmap();
 	unsigned int v33_op = 0, v33_cfg = 0, v33_ana = 0;
-	unsigned int bt = 0, wifi = 0, v18 = 0, v28 = 0, v18_ana = 0, v18_op = 0;
+	unsigned int bt = 0, wifi = 0, v18 = 0, v28 = 0, v18_ana = 0, v18_op = 0, swcid = 0;
 
 	if (!map) {
 		WMT_PLAT_PR_ERR("A3 PMIC[%s] no regmap, cannot read the LDO state\n", tag);
@@ -239,8 +239,18 @@ static VOID a3_vcn33_dump(const char *tag)
 	regmap_read(map, 0x1a5a, &v18_op);
 	regmap_read(map, 0x1c44, &v18_ana);
 	regmap_read(map, 0x1b88, &v28);
-	WMT_PLAT_PR_INFO("A3 PMIC[%s] V33OP=0x%x V33CFG=0x%x V33ANA=0x%x BT=0x%x WIFI=0x%x V18=0x%x V18OP=0x%x V18ANA=0x%x V28=0x%x\n",
-			 tag, v33_op, v33_cfg, v33_ana, bt, wifi, v18, v18_op, v18_ana, v28);
+	/*
+	 * [A3] Which PMIC is this, really? MT6357_SWCID and MT6358_SWCID are both
+	 * register 0x0a, and mt6397-core takes the chip id from bits [15:8]
+	 * (cid_shift = 8 for mt6357). The device tree says mediatek,mt6357 and
+	 * mt6397-core bound it as such, but the vendor mt6771 headers use MT6358
+	 * register names for the same LDOs at a 0x200 higher address, so print the id
+	 * and stop guessing: 0x57 => MT6357, 0x58 => MT6358.
+	 */
+	regmap_read(map, 0xa, &swcid);
+	WMT_PLAT_PR_INFO("A3 PMIC[%s] SWCID=0x%04x (id 0x%02x) V33OP=0x%x V33CFG=0x%x V33ANA=0x%x BT=0x%x WIFI=0x%x V18=0x%x V18OP=0x%x V18ANA=0x%x V28=0x%x\n",
+			 tag, swcid, (swcid >> 8) & 0xff, v33_op, v33_cfg, v33_ana, bt, wifi,
+			 v18, v18_op, v18_ana, v28);
 }
 
 static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
