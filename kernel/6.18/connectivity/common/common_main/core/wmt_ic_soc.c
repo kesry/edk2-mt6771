@@ -3153,14 +3153,36 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 
 	/* remove patch header:
 	 * |<-patch body: X Bytes (X=patchSize)--->|
+	 *
+	 * The header is the full struct wmt_rom_patch (48 bytes), not the 28-byte
+	 * WMT_PATCH. The ROMv4 files this board ships lay themselves out that way,
+	 * and it is the layout everything else here already assumes:
+	 *
+	 *   offset 16  ucPLat        "1803"
+	 *   offset 20  u2HwVer       0x8a00
+	 *   offset 22  u2SwVer       0x8a00
+	 *   offset 24  u4PatchAddr   what wcn_launcher.c reads for the EMI offset
+	 *   offset 28  u4PatchType
+	 *   offset 32  u4CRC[4]
+	 *
+	 * Stripping only 28 bytes left u4PatchType and the four CRCs at the front of
+	 * the body and declared patchSize 20 bytes larger than the real body. The
+	 * firmware therefore never reached the length it was waiting for: every
+	 * fragment was acknowledged except the last, where
+	 * mtk_wcn_soc_normal_patch_dwn() waits for WMT_PATCH_EVT and times out with
+	 * "read WMT_PATCH_EVT length(5, 0) fail(-1) frag(314, 94)".
+	 *
+	 * gp_soc_patch_info below stays a WMT_PATCH copy - that one is only handed to
+	 * the coredump path via WMT_CTRL_SET_STP_DBG_INFO, it is not part of the
+	 * download protocol.
 	 */
-	if (patchSize < sizeof(WMT_PATCH)) {
+	if (patchSize < sizeof(struct wmt_rom_patch)) {
 		WMT_ERR_FUNC("error patch size\n");
 		iRet = -1;
 		goto done;
 	}
-	patchSize -= sizeof(WMT_PATCH);
-	pPatchBuf += sizeof(WMT_PATCH);
+	patchSize -= sizeof(struct wmt_rom_patch);
+	pPatchBuf += sizeof(struct wmt_rom_patch);
 
 	if (wmt_ic_ops_soc.icId == 0x6765 ||
 	    wmt_ic_ops_soc.icId == 0x3967 ||
