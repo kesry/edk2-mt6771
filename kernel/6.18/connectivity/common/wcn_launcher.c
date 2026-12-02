@@ -114,18 +114,22 @@ static INT32 wcn_srh_patch(VOID)
 		}
 		info[seq - 1].dowloadSeq = seq;
 		/*
-		 * Bytes 25..27 of a ROMv4 patch are its target address, stored big
-		 * endian (0x80 0x07 0xf0 -> 0x008007f0), while the WMT address command
-		 * carries the value little endian: in the very same command the length
-		 * field is written with osal_memcpy(&WMT_PATCH_CMD[2], &cmdLen, 2) and
-		 * goes on the wire as e9 03 for 1001, which the ROM accepts for 314
-		 * fragments. So the address has to be byte-swapped on the way in,
-		 * otherwise the ROM is told to write the patch at 0xf0078000.
+		 * The target address is the 4 bytes at offset 0x18 of a patch header, with
+		 * the low byte cleared. Reference: hataketsu/redmi9-lancelot-mainline
+		 * src/wmt_loader.c, read_patch_addr() reads offset 0x18 and then does
+		 * info.addRess[0] = 0, because that low byte encodes sequence/type rather
+		 * than an address bit - on that board all four patch files end in 0x11 while
+		 * pointing at four different targets. Ours are 0x21 and 0x22, i.e.
+		 * (count << 4 | seq), which is also the nibble pair read just above.
+		 *
+		 * Do NOT byte-swap: the vendor wmt_launcher reads the field straight from
+		 * the file ("read patch info:0x%02x,..." against raw header bytes) and the
+		 * kernel hands addressByte[0..3] to the command unchanged.
 		 */
-		info[seq - 1].addRess[0] = fw->data[27];
-		info[seq - 1].addRess[1] = fw->data[26];
-		info[seq - 1].addRess[2] = fw->data[25];
-		info[seq - 1].addRess[3] = 0;
+		info[seq - 1].addRess[0] = 0;
+		info[seq - 1].addRess[1] = fw->data[25];
+		info[seq - 1].addRess[2] = fw->data[26];
+		info[seq - 1].addRess[3] = fw->data[27];
 		strscpy(info[seq - 1].patchName, wcn_patches[i], sizeof(info[seq - 1].patchName));
 		pr_info("wcn-launcher: %s seq %u address %02x %02x %02x %02x (%zu bytes)\n",
 			wcn_patches[i], seq, info[seq - 1].addRess[0], info[seq - 1].addRess[1],
