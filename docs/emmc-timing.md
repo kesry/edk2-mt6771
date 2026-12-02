@@ -1,6 +1,6 @@
 # eMMC 速度：现状、依据与分步计划
 
-## 1. 现状：26 MHz，8-bit，legacy 速度
+## 1. 现状：25 MHz，8-bit，legacy 速度
 
 启动用的 `a3.dtb` 里 eMMC 节点 `msdc@11230000` 只有这 12 个属性：
 
@@ -18,7 +18,8 @@ max-frequency non-removable phandle reg status vmmc-supply
 | 3 | `drivers/mmc/core/mmc.c:203-267` | `mmc_select_card_type()` 逐项比对 caps 与卡的 `card_type`；全不匹配 → `avail_type=0`，`hs_max_dtr=hs200_max_dtr=0` |
 | 4 | `drivers/mmc/core/mmc.c:1006-1014` | `mmc_set_clock()` 落到 `card->csd.max_dtr`（CSD TRAN_SPEED，默认 26 MHz） |
 
-结论：**26 MHz × 8 bit SDR ≈ 26 MB/s 理论带宽**，实际十几 MB/s。
+结论：**名义默认速度 26 MHz，控制器整数分频后实际 25 MHz × 8 bit SDR ≈ 25 MB/s 理论带宽**，
+实测 21.5 MB/s。
 总线宽度不受 caps 限制，`mmc_select_bus_width()`（`mmc.c:1855`）照常跑，所以仍是 8-bit。
 
 LK 初始化时的速度不影响 Linux——Linux 会重新 CMD0/CMD1 走一遍识别和模式选择。
@@ -45,7 +46,29 @@ dd 读 cache 分区         200 MiB / 9.747 s = 21.5 MB/s   (iflag=direct)
 **反证第 1 步还没生效**——这次跑的是 run 515 及更早的 DTB，里面没有
 `cap-mmc-highspeed`。52 MHz 若生效，读数应在 40 MB/s 以上。
 
-决定性证据是这行 dmesg：
+设备上读到的 `/sys/kernel/debug/mmc1/ios`（debugfs 挂载后）：
+
+```
+clock:          25000000 Hz
+actual clock:   25000000 Hz
+vdd:            21 (3.3 ~ 3.4 V)
+bus mode:       2 (push-pull)
+chip select:    0 (don't care)
+power mode:     2 (on)
+bus width:      3 (8 bits)
+timing spec:    0 (legacy)
+signal voltage: 0 (3.30 V)
+driver type:    0 (driver type B)
+```
+
+两点值得注意：
+
+- **实际 25 MHz**，不是名义的 26 MHz——控制器整数分频的结果。按 25 MHz 算理论 25 MB/s，
+  实测 21.5 MB/s 正好是 86%，吻合。
+- **`signal voltage: 0 (3.30 V)`**——现在跑在 3.3V 信号下。这正是 1.8V 各档（DDR52 /
+  HS200 / HS400）必须先解决 VCCQ 的原因，见第 3 节。
+
+另外这行 dmesg 也独立印证（见第 1 节表格）：
 
 ```
 mmc1: new MMC card at address 0001
