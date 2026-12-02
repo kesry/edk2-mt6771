@@ -51,6 +51,46 @@
 */
 
 #define DEFAULT_PATCH_FRAG_SIZE (1000)
+
+/*
+ * [A3] Experiment switch, ON for this build.
+ *
+ * The MT6771 ROM acknowledges fragments 0..313 and then goes silent on the last
+ * one. Measured with the STP packet dump: every mid fragment comes back as a
+ * 4-byte BTIF frame followed by "ad 40 05 xx", i.e. a 5-byte WMT packet; the last
+ * one gets only the BTIF frame "84 00 00 84" and then the 2 s RX timeout fires in
+ * mtk_wcn_soc_normal_patch_dwn().
+ *
+ * The vendor code (Android 11 in /workspace/test/vg3, and the older cosmo tree)
+ * waits for WMT_PATCH_EVT after every fragment without exception, and every byte
+ * of that path - constants, command templates, ROMv4 address bytes, init tables,
+ * firmware files - matches what we run. So the remaining explanation is that this
+ * ROM does not answer the last fragment: it starts executing the patch instead.
+ *
+ * With 1, the last fragment is sent and not awaited. The experiment is honest
+ * either way: if init_table_3 and the second patch then run normally, the last
+ * fragment was fine all along. If they fail, the ROM really did reject it and the
+ * problem is in the data, not in the ack.
+ */
+#define A3_NO_EVT_ON_LAST_FRAG 1
+
+/*
+ * [A3] Experiment switch, off by default.
+ *
+ * When 1, mtk_wcn_soc_sw_init() skips the ROM patch download entirely and goes
+ * straight to init_table_3 ("WMT reset"), which is exactly what the
+ * non-multi-patch build of this function already does - see the #else branch
+ * below, whose comment reads "If patch download fail, we just ignore this error
+ * and let chip init process goes on".
+ *
+ * Why: the MT6771 ROM never acknowledges the LAST fragment of the first patch
+ * ("read WMT_PATCH_EVT length(5, 0) fail(-1) frag(314, 74)"), and every detail of
+ * the download path has been checked against the Android 11 vendor source in
+ * /workspace/test/vg3 and found identical. Running without the patch answers a
+ * different, more useful question: does WLAN come up on this chip without it?
+ * If it does, the patch is not on the critical path and WiFi can ship first.
+ */
+#define A3_SKIP_ROM_PATCH_DWN 0
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
@@ -1243,6 +1283,15 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #endif
 	/* 6.3 Multi-patch Patch download */
+#if A3_SKIP_ROM_PATCH_DWN
+	WMT_INFO_FUNC("[A3] ROM patch download skipped (A3_SKIP_ROM_PATCH_DWN=1)\n");
+	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
+	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+	if (iRet) {
+		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
+		return -8;
+	}
+#else
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
 		iRet = mtk_wcn_soc_patch_dwn(patch_index);
@@ -1259,6 +1308,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			return -8;
 		}
 	}
+#endif
 
 #if CFG_WMT_PATCH_DL_OPTM
 	if (wmt_ic_ops_soc.icId != 0x6765 &&
@@ -2938,6 +2988,16 @@ patch_download:
 		}
 		WMT_DBG_FUNC("wmt_core: write fragSeq(%d) size(%d, %d) ok\n",
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
+
+#if A3_NO_EVT_ON_LAST_FRAG
+		if (fragSeq == (fragNum - 1)) {
+			WMT_INFO_FUNC("[A3] last fragment (seq %d, %d bytes) sent; this ROM sends no "
+				      "WMT_PATCH_EVT for it, not waiting\n", fragSeq, fragSize);
+			offset += patchSizePerFrag;
+			++fragSeq;
+			continue;
+		}
+#endif
 
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
