@@ -992,12 +992,16 @@ static INT32 consys_hw_vcn28_ctrl(UINT32 enable)
 			if (regulator_enable(reg_VCN28))
 				WMT_PLAT_PR_ERR("WMT do VCN28 PMIC on fail!\n");
 		}
-		WMT_PLAT_PR_INFO("turn on vcn28 for fm/gps usage in co-clock mode\n");
+		WMT_PLAT_PR_INFO("turn on vcn28 for fm/gps usage in co-clock mode, enabled=%d\n",
+				 reg_VCN28 ? regulator_is_enabled(reg_VCN28) : -1);
+		/* the efuse rail is the last one enabled before RF calibration runs */
+		a3_vcn33_dump("vcn28 on");
 	} else {
 		/*in co-clock mode,need to turn off vcn28 when fm off */
 		if (reg_VCN28)
 			regulator_disable(reg_VCN28);
 		WMT_PLAT_PR_INFO("turn off vcn28 for fm/gps usage in co-clock mode\n");
+		a3_vcn33_dump("vcn28 off");
 	}
 #endif
 	return 0;
