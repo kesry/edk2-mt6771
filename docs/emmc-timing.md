@@ -30,6 +30,25 @@ cat /sys/kernel/debug/mmc0/ios
 # clock: 26000000 Hz / bus width: 3 (8 bits) / timing spec: 0 (legacy)
 ```
 
+### 实测（2026-12-02，6.18.58 首次启动）
+
+```
+uname -r                6.18.58
+/proc/cmdline           a3_kernel=prod
+dd 读 cache 分区         200 MiB / 9.747 s = 21.5 MB/s   (iflag=direct)
+```
+
+21.5 MB/s 与 26 MHz × 8 bit 的理论 26 MB/s 吻合（约 83% 效率），
+**反证第 1 步还没生效**——这次跑的是 run 515 及更早的 DTB，里面没有
+`cap-mmc-highspeed`。52 MHz 若生效，读数应在 40 MB/s 以上。
+
+两项待补：
+
+- `/sys/kernel/debug/mmc0/ios` 当时不存在（debugfs 未挂载），
+  `mount -t debugfs none /sys/kernel/debug` 后才能读 `clock` / `timing spec`
+- 写测试当时写到了 `/tmp`，865 MB/s 说明那是 tmpfs（内存），数字无效；
+  要写 eMMC 上的路径才有意义。**写测试eMMC 会消耗寿命，只在需要时做，且用小文件。**
+
 ## 2. 厂商板级 DTS 是怎么配的
 
 `oppo-source/A3-8.1-kernel-source`，
