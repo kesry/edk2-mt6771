@@ -104,3 +104,12 @@ CONFIG_EFI_ESRT=y
 CONFIG_EFI_EARLYCON=y
 CONFIG_EFI_VARS_PSTORE=y
 CONFIG_EFIVAR_FS=m
+
+# Framebuffer console. Neither the 6.12 nor the 6.18 config has any fbdev driver,
+# so the screen keeps showing whatever GRUB drew and a booting kernel looks like a
+# hang. The flat device tree carries LK's framebuffer (simple-framebuffer at
+# 0x77440000, 1080x2280, stride 4352) and the EFI stub can pass the GOP one, so
+# simpledrm gives us a text console on the panel from early boot on.
+CONFIG_SYSFB=y
+CONFIG_SYSFB_SIMPLEFB=y
+CONFIG_DRM_SIMPLEDRM=y
