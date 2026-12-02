@@ -238,6 +238,50 @@ static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
 	regmap_update_bits(map, 0x1d1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
 }
 
+
+/*
+ * [A3] Measured state before this existed (run550):
+ *
+ *   ANA=0x0  BT(CON0_0 0x1b1c)=0x1   WIFI(CON0_1 0x1b2a)=0xc000
+ *
+ * The BT rail is in software control (bit0 = 1, no HW bits) and is on. The WiFi rail
+ * has bits 14 and 15 set and bit0 clear, and mt6357-regulator uses
+ * enable_reg 0x1b2a with enable_mask BIT(0) - so the software enable is being
+ * ignored and that is exactly why regulator_enable() returned 0 while
+ * regulator_is_enabled() read back 0.
+ *
+ * This walks the possibilities once and logs each step, instead of assuming which of
+ * bits 14/15 is the gate:
+ *
+ *   1. read CON0_1
+ *   2. set bit0 (software enable) and read back
+ *   3. if bit0 still clear, drop bits 14|15 and set bit0 again, then read back
+ *
+ * The pair of values says whether the HW bits gate the SW enable, and whether
+ * clearing them lets the rail come up.
+ */
+static VOID a3_vcn33_wifi_probe(VOID)
+{
+	struct regmap *map = a3_pmic_regmap();
+	unsigned int v = 0;
+
+	if (!map)
+		return;
+	regmap_read(map, 0x1b2a, &v);
+	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 before=0x%x\n", v);
+
+	regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
+	regmap_read(map, 0x1b2a, &v);
+	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after sw-en=0x%x\n", v);
+
+	if (!(v & (0x1 << 0))) {
+		regmap_update_bits(map, 0x1b2a, (0x1 << 14) | (0x1 << 15), 0);
+		regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
+		regmap_read(map, 0x1b2a, &v);
+		WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after hwclr+sw-en=0x%x\n", v);
+	}
+}
+
 #if CONSYS_PMIC_CTRL_ENABLE
 struct regulator *reg_VCN18;
 struct regulator *reg_VCN28;
@@ -1001,6 +1045,7 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 	if (enable) {
 		a3_vcn33_hw_mode(MTK_WCN_BOOL_TRUE);
 		a3_vcn33_dump("wifi on");
+		a3_vcn33_wifi_probe();
 		if (reg_VCN33_BT) {
 			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
 			if (regulator_enable(reg_VCN33_BT))
