@@ -90,7 +90,7 @@
  * different, more useful question: does WLAN come up on this chip without it?
  * If it does, the patch is not on the critical path and WiFi can ship first.
  */
-#define A3_SKIP_ROM_PATCH_DWN 1
+#define A3_SKIP_ROM_PATCH_DWN 0
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
