@@ -194,12 +194,6 @@ function wireConsys(root) {
     pmic.children.push(regs);
   }
 
-  // Remove the vendor container: its children carry the same phandles as the
-  // clones above, and a duplicated phandle makes of_find_node_by_phandle()
-  // return whichever node it reaches first - the old one, which mt6357-regulator
-  // still cannot match. Keeping both is worse than keeping neither.
-  if (lkRegs) pmic.children = pmic.children.filter((c) => c !== lkRegs);
-
   const want = [
     ["vcn18-supply", "ldo_vcn18", "ldo-vcn18"],
     ["vcn28-supply", "ldo_vcn28", "ldo-vcn28"],
@@ -228,6 +222,24 @@ function wireConsys(root) {
     setProp(consys, prop, b);
     done.push(prop + "=0x" + h.toString(16));
   }
+  // Drop only the three LK nodes that were cloned above, not the whole vendor
+  // container: 39 other children (ldo_vemc, ldo_vmch, ldo_vmc, the bucks, ...)
+  // have no mainline-named counterpart here and are still referenced by phandle
+  // from elsewhere in the tree -
+  //
+  //   msdc@11240000   vmmc-supply  -> ldo_vmch
+  //   msdc@11240000   vqmmc-supply -> ldo_vmc
+  //   ufshci@11270000 vcc-supply   -> ldo_vemc
+  //
+  // Removing the whole container would leave those dangling. The clones reuse
+  // their source phandles, so the originals of exactly those three must go or
+  // of_find_node_by_phandle() may return the vendor-named node instead.
+  if (lkRegs) {
+    const cloned = new Set(["ldo_vcn18", "ldo_vcn28", "ldo_vcn33_wifi"]);
+    lkRegs.children = lkRegs.children.filter((c) => !cloned.has(c.name));
+  }
+
+
   return done.length ? done.join(" ") : "no regulators found";
 }
 

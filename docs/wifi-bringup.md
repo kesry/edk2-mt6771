@@ -216,6 +216,7 @@ stock 源码是 `//#define DEBUG_LOGGING` 注释状态，`#else` 分支把所有
 
 这三种情况的修法完全不同：脚本表不匹配、ROM patch 与芯片 ROM 版本不配套、STP 事务超时。
 
+
 ## 7. CONSYS 电源为什么没打开（2026-12-02 定位）
 
 `systemctl start a3-wifi` 失败，内核日志里这三行是根：
@@ -282,11 +283,23 @@ for_each_available_child_of_node(search, child) {
    `ldo-vcn18` / `ldo-vcn28` / `ldo-vcn33-wifi`，保留原 phandle
    （树里别处已经在引用这些 phandle），并去掉 `compatible = "regulator-fixed"`
    —— 留着会让 fixed-regulator 驱动抢先认领，而不是 mt6357-regulator
-3. **删掉** LK 的 `mt6358regulator` 整棵子树
+3. 只**删掉**被克隆的那 3 个 vendor 节点（`ldo_vcn18` / `ldo_vcn28` /
+   `ldo_vcn33_wifi`），**保留** `mt6358regulator` 容器和其余 39 个子节点
 4. 把 consys 的三个 supply 指向新节点
 
 第 3 步是必须的：新旧节点 phandle 相同，重复的 phandle 会让
 `of_find_node_by_phandle()` 返回先遍历到的那个（旧的），等于没修。
+
+但**不能整棵删**。`mt6358regulator` 下另外 39 个子节点（`ldo_vemc`、`ldo_vmch`、
+`ldo_vmc`、各个 buck）在 mainline 里没有对应节点，而树里别处还在按 phandle 引用它们：
+
+```
+msdc@11240000    vmmc-supply  -> ldo_vmch  (0x1c)
+msdc@11240000    vqmmc-supply -> ldo_vmc   (0x1d)
+ufshci@11270000  vcc-supply   -> ldo_vemc  (0x14)
+```
+
+整棵删会让这三处悬空，SD 卡和 UFS 拿不到电源。第一版就是这么写的，本地检查发现后改成精确删除。
 
 ### 本地验证
 
