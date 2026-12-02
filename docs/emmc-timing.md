@@ -69,7 +69,7 @@ mmc1: new MMC card at address 0001
 
 两项待补：
 
-- `/sys/kernel/debug/mmc0/ios` 当时不存在（debugfs 未挂载），
+- `/sys/kernel/debug/mmc0/ios` 当时不存在——路径写错了，主机是 mmc1；debugfs 也已挂载，
   `mount -t debugfs none /sys/kernel/debug` 后才能读 `clock` / `timing spec`
 - 写测试当时写到了 `/tmp`，865 MB/s 说明那是 tmpfs（内存），数字无效；
   要写 eMMC 上的路径才有意义。**写测试eMMC 会消耗寿命，只在需要时做，且用小文件。**
