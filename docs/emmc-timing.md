@@ -233,3 +233,22 @@ DDR 模式本身不改电压，VCCQ 还是 3.3 V，所以不撞 VCCQ 那道墙�
 节点无 `vqmmc-supply`，而 `mtk-sd` 在没有 vqmmc 时会假装切换成功。
 
 **在确认 VCCQ 由谁供电之前不做。**
+
+## 8. 暂停点（2026-12-02）
+
+第 1 步已生效并验证，eMMC 从 **21.5 MB/s → 43.2 MB/s**（25 → 50 MHz，8-bit，high speed，3.3V）。
+
+**停在这里，暂时不继续。** 原因：
+
+- 选项 A（`mmc-ddr-3_3v`）虽然有源码依据，但卡的 EXT_CSD 是否声明 DDR 能力未知，
+  属于"试了才知道"的一类，不适合在推进 WiFi 的同时并行改启动路径。
+- 选项 B（HS200/HS400）卡在 VCCQ 1.8 V，需要先定位那个电源。
+
+将来继续时，从第 7 节的选项 A 开始。验证方式不变：
+
+```sh
+dmesg | grep "mmc1:"                                    # new high speed DDR MMC card ?
+mount -t debugfs debugfs /sys/kernel/debug
+cat /sys/kernel/debug/mmc1/ios                          # timing spec: 2 = DDR52
+dd if=/dev/disk/by-partlabel/cache of=/dev/null bs=1M count=200 iflag=direct 2>&1 | tail -1
+```
