@@ -424,17 +424,63 @@ static INT32 consys_clock_buffer_ctrl(MTK_WCN_BOOL enable)
 	return 0;
 }
 
+/*
+ * [A3] CONSYS A-die pinmux, direct register form.
+ *
+ * The vendor consys_set_if_pinmux() calls mt_set_gpio_mode(GPIO113..121, 1) at
+ * power-on and mode 0 at power-off, which lands in the IOCFG mode registers
+ * 0x100053e0 (pins 113..119) and 0x100053f0 (pins 120..127): 3-bit field,
+ * 4-bit stride, so pin N sits at (N / 8) * 0x10 + 0x300 with a bit offset of
+ * (N % 8) * 4. Verified against the vendor pinctrl-mtk-mt6771.h function
+ * table: CONN_TOP_CLK/DATA, CONN_BT_CLK/DATA, CONN_WF_HB0..2, CONN_WB_PTA and
+ * CONN_HRST_B are all function 1 on those pins.
+ */
+#define A3_GPIO_MODE_BASE	0x10005000
+#define A3_GPIO_MODE_SIZE	0x1000
+#define A3_CONN_PIN_FIRST	113
+#define A3_CONN_PIN_LAST	121
+#define A3_CONN_PIN_MODE	1
+
+static void __iomem *consys_a3_gpio_base;
+
+static VOID consys_set_if_pinmux_direct(MTK_WCN_BOOL enable)
+{
+	UINT32 pin, reg, bit, val;
+
+	if (!consys_a3_gpio_base) {
+		consys_a3_gpio_base = ioremap(A3_GPIO_MODE_BASE, A3_GPIO_MODE_SIZE);
+		if (!consys_a3_gpio_base) {
+			WMT_PLAT_PR_ERR("A-die pinmux: cannot map GPIO controller\n");
+			return;
+		}
+	}
+
+	for (pin = A3_CONN_PIN_FIRST; pin <= A3_CONN_PIN_LAST; pin++) {
+		reg = 0x300 + (pin / 8) * 0x10;
+		bit = (pin % 8) * 4;
+		val = readl(consys_a3_gpio_base + reg);
+		val &= ~(0x7U << bit);
+		val |= ((enable ? A3_CONN_PIN_MODE : 0U) & 0x7U) << bit;
+		writel(val, consys_a3_gpio_base + reg);
+	}
+	WMT_PLAT_PR_INFO("A-die pinmux: GPIO%d-%d -> mode %d (direct)\n",
+			 A3_CONN_PIN_FIRST, A3_CONN_PIN_LAST,
+			 enable ? A3_CONN_PIN_MODE : 0);
+}
+
 static VOID consys_set_if_pinmux(MTK_WCN_BOOL enable)
 {
 	/*
 	 * [port 6.18] Stock writes GPIO_MODE 0x100053e0/0x3f0 directly: pins
 	 * GPIO113-121 to mode 1 (CONN_*) on, mode 0 off. The DT "on"/"off"
 	 * pin states hold the same muxes; the pinctrl driver owns the registers.
+	 * [A3] When no pinctrl provider exists the mux is written directly, as
+	 * stock does (see consys_set_if_pinmux_direct()).
 	 */
 	struct pinctrl_state *st = enable ? consys_if_pins_on : consys_if_pins_off;
 
 	if (!consys_if_pinctrl || IS_ERR_OR_NULL(st)) {
-		WMT_PLAT_PR_ERR("A-die pinmux states missing\n");
+		consys_set_if_pinmux_direct(enable);
 		return;
 	}
 	if (pinctrl_select_state(consys_if_pinctrl, st))
@@ -996,8 +1042,19 @@ static INT32 consys_read_reg_from_dts(struct platform_device *pdev)
 		consys_if_pins_off = pinctrl_lookup_state(consys_if_pinctrl, "off");
 	}
 	if (!consys_if_pinctrl || IS_ERR(consys_if_pins_on) || IS_ERR(consys_if_pins_off)) {
-		WMT_PLAT_PR_ERR("A-die pinmux states on/off missing\n");
-		return -1;
+		/*
+		 * [A3] Not fatal any more. The OPPO A3 board port has no pinctrl
+		 * provider for the MT6771 pin controller (drivers/pinctrl/
+		 * mediatek/pinctrl-a3.c only registers a gpio_chip), so the DT
+		 * "on"/"off" states cannot be resolved. Stock did not use DT
+		 * states either: consys_set_if_pinmux() below programs the
+		 * GPIO_MODE registers itself, exactly like the vendor
+		 * mt_set_gpio_mode() calls.
+		 */
+		WMT_PLAT_PR_WARN("A-die pinmux states on/off missing, using direct GPIO_MODE writes\n");
+		consys_if_pinctrl = NULL;
+		consys_if_pins_on = NULL;
+		consys_if_pins_off = NULL;
 	}
 
 	return 0;

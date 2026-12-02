@@ -237,17 +237,33 @@ KMOD_DIR="$SELF_ROOT/fnnas/kmod"
 [ -d "$KMOD_DIR" ] || KMOD_DIR="$PKG/fnnas/kmod"
 if [ -d "$KMOD_DIR" ]; then
   echo "== building the fnOS trim_acl_shim module =="
+  # A stale .ko from an earlier kernel version must never be packaged: its
+  # vermagic would not match and fnOS would silently lose the xattr/trashbin
+  # support. Delete it first so "did it build" is answered by this run alone.
+  rm -f "$KMOD_DIR/trim_acl_shim.ko"
+  FNOS_LOG=$PWD/fnnas-kmod-build.log
   if make -C "$SRC" ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
-          M="$KMOD_DIR" modules >/dev/null 2>&1; then
+          M="$KMOD_DIR" modules >"$FNOS_LOG" 2>&1; then
     FNOS_KO=$(find "$KMOD_DIR" -name 'trim_acl_shim.ko' 2>/dev/null | head -1)
-    if [ -n "$FNOS_KO" ]; then
-      echo "   built $FNOS_KO"
-    else
-      echo "   WARNING: trim_acl_shim.ko not produced"
-    fi
-  else
-    echo "   WARNING: trim_acl_shim build failed; fnOS ACL shim will be missing"
   fi
+  if [ -z "$FNOS_KO" ]; then
+    # The module is part of the shipped product (system.trim_acl xattr and
+    # /dev/trim-trashbin), so a silent skip is not acceptable: fail the job and
+    # print the compiler output that used to go to /dev/null.
+    echo "   ERROR: trim_acl_shim.ko was not built; see $FNOS_LOG" >&2
+    tail -n 40 "$FNOS_LOG" >&2 || true
+    exit 1
+  fi
+  echo "   built $FNOS_KO"
+  # Prove the module matches the kernel in this bundle; a mismatch means the
+  # build used the wrong tree and the module would refuse to load.
+  FNOS_VERMAGIC=$(grep -ao 'vermagic=[[:print:]]*' "$FNOS_KO" | head -1 | cut -d= -f2)
+  echo "   vermagic: $FNOS_VERMAGIC"
+  case "$FNOS_VERMAGIC" in
+    "$KVER"*) ;;
+    *) echo "   ERROR: trim_acl_shim vermagic '$FNOS_VERMAGIC' does not start with $KVER" >&2
+       exit 1 ;;
+  esac
 else
   echo "   note: no fnnas/kmod sources, skipping the fnOS shim"
 fi

@@ -102,3 +102,38 @@ The abandoned vendor gen3/gen4m glue is gone: the A3_* diagnostic drivers
 Kconfig/Makefile entries were removed. Only two headers stay under
 `drivers/net/wireless/mediatek/` because the cosmo stack includes them by bare
 name: `mtk_wcn_cmb_stub.h` and `wmt_build_in_adapter.h`.
+
+## A3 adaptations inside the vendored connectivity stack
+
+`kernel/6.18/connectivity/` is cosmo's delta, copied verbatim except for the
+changes below. Each one is marked `[A3]` in the source so a future cosmo update
+can be diffed against them.
+
+1. `common/common_main/platform/mt6771.c`, `consys_read_reg_from_dts()`:
+   the DT `pinctrl-names = "on","off"` states are no longer mandatory. Cosmo's
+   board file supplies them because its device tree sits on `mt8183.dtsi` with
+   the mainline MT8183 pin controller. This port has no pinctrl *provider* for
+   MT6771 (`drivers/pinctrl/mediatek/pinctrl-a3.c` registers a gpio_chip and
+   debugfs only), so `devm_pinctrl_get()` cannot resolve the states and the old
+   `return -1` aborted the whole CONSYS probe.
+
+2. `common/common_main/platform/mt6771.c`, `consys_set_if_pinmux()`: falls back
+   to programming the IOCFG mode registers directly, which is what the vendor
+   kernel does. GPIO113-121 land in `0x100053e0` / `0x100053f0`: 3-bit field,
+   4-bit stride, `reg = 0x300 + (pin / 8) * 0x10`, `bit = (pin % 8) * 4`.
+   Power-on writes mode 1, power-off mode 0.
+
+   Evidence for the mode value and the register layout:
+   - vendor `drivers/pinctrl/mediatek/pinctrl-mtk-mt6771.h` (ALPS tree):
+     GPIO113 `CONN_TOP_CLK`, 114 `CONN_TOP_DATA`, 115 `CONN_BT_CLK`,
+     116 `CONN_BT_DATA`, 117-119 `CONN_WF_HB0..2`, 120 `CONN_WB_PTA`,
+     121 `CONN_HRST_B` — all function **1**.
+   - the stock `odmdtbo.img` overlays carry `gpio_init_default` with
+     GPIO113-121 at mode 0, i.e. LK leaves them as GPIO, so Linux must mux
+     them itself (this is why the fallback is needed, not cosmetic).
+
+Everything else the driver needs is already in `mt6771-oppo-a3.dts`:
+`consys@18070000` (4 register windows, 2 interrupts, `memory-region`,
+`resets`/`reset-names = "mcu"`, `vcn18/vcn28/vcn33-supply`), `btif@1100c000`,
+and `wifi@180f0000` (`compatible = "mediatek,wifi"`, `hardware-values =
+<0x788 0xa5800 0xa5800>`, `wifi-dma` clock).
