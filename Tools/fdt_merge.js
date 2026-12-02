@@ -143,6 +143,16 @@ function main() {
   const lkRM = find(lk.root, "reserved-memory");
   if (!lkRM) throw new Error("vendor tree has no reserved-memory node");
 
+  // Drop duplicates left behind by an earlier merge over an already patched
+  // bundle (the kernel build is cached, so the input tarball can already carry
+  // a previous run's result). Keep the first of each name.
+  const seenNames = new Set();
+  oursRM.children = oursRM.children.filter((c) => {
+    if (seenNames.has(c.name)) return false;
+    seenNames.add(c.name);
+    return true;
+  });
+
   const have = new Set(oursRM.children.map((c) => c.name));
   let added = 0, skipped = 0;
   for (const child of lkRM.children) {
@@ -156,8 +166,10 @@ function main() {
   }
 
   // pstore region of our own, high in RAM: the vendor one at 0x54410000 is
-  // overwritten by the firmware every boot
-  if (!have.has("ramoops")) {
+  // overwritten by the firmware every boot. Keyed on the full node name so
+  // re-running the merge over an already patched bundle (which happens whenever
+  // the kernel build is a cache hit) does not stack a second copy.
+  if (!have.has("ramoops@13f000000")) {
     const u32buf = (...vals) => {
       const b = Buffer.alloc(vals.length * 4);
       vals.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4));
