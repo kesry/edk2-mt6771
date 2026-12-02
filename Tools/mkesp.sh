@@ -83,35 +83,61 @@ set a3fb=0
 # A kernel that loads and then panics is NOT covered: 'linux' already succeeded, so
 # GRUB never sees the panic. That case needs a persistent success marker.
 # ---------------------------------------------------------------------------
-menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
+menuentry "A) A3 kernel (trial slot when armed)" {
     insmod part_gpt
     insmod ext2
     insmod fat
     insmod search
-    if [ ! -f ($a3esp)/a3-try-new ]; then
-        echo "A3: the trial kernel has not confirmed a boot, using the ESP kernel"
-        echo "    (re-arm it with: touch /mnt/a3-try-new on the ESP, then reboot)"
-        devicetree ($a3esp)/a3.dtb
-        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else if [ "$a3fb" = "0" ]; then
-        if search --no-floppy --file --set=root /boot/Image; then
-            if [ -f /boot/a3.dtb ]; then
-                devicetree /boot/a3.dtb
-            else
-                devicetree ($a3esp)/a3.dtb
-            fi
-            set a3fb=1
-            linux /boot/Image a3_kernel=new init=/usr/local/sbin/a3-arm-init root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        else
-            echo "A3: /boot/Image not found, booting the ESP kernel"
-            devicetree ($a3esp)/a3.dtb
-            linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-        fi
-    else
-        echo "A3: /boot/Image did not load, booting the ESP kernel"
-        devicetree ($a3esp)/a3.dtb
-        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+
+    # Trial slot, one shot, no keyboard needed.
+    #
+    # Arming: from the running system write a3trial=1 into the ESP grubenv
+    # (Tools/a3-try.sh does it) and put the kernel under test in /boot/new/.
+    # GRUB clears the flag *before* handing over, so a kernel that dies anywhere -
+    # even before the first userspace process - is tried exactly once and the next
+    # boot lands on /boot/Image.
+    #
+    # The flag lives in a FAT file rather than a raw partition because GRUB has no
+    # command that writes raw sectors; save_env is its only write path, and it only
+    # works when the envblk file's blocklist covers exactly its size - i.e. the file
+    # must be one whole cluster (Tools/mkesp.sh formats with -s 8 and writes a 4096
+    # byte grubenv). A 1024-byte grubenv in 4K clusters is what made the old
+    # a3_counter fail: check_blocklists returns "sparse file not allowed".
+    set a3trial=0
+    if [ -f ($a3esp)/boot/grub/grubenv ]; then
+        set envfile=($a3esp)/boot/grub/grubenv
+        load_env a3trial
     fi
+    if [ "$a3trial" = "" ]; then
+        set a3trial=0
+    fi
+
+    if search --no-floppy --file --set=root /boot/Image; then
+        set a3slot=/boot/Image
+        set a3dtb=/boot/a3.dtb
+        if [ "$a3trial" = "1" ]; then
+            if [ -f /boot/new/Image ]; then
+                echo "A3: trial slot armed, booting /boot/new/Image once"
+                set a3slot=/boot/new/Image
+                set a3dtb=/boot/new/a3.dtb
+                set a3trial=0
+                save_env a3trial
+            else
+                echo "A3: trial armed but /boot/new/Image is missing, using /boot/Image"
+                set a3trial=0
+                save_env a3trial
+            fi
+        fi
+        if [ -f $a3dtb ]; then
+            devicetree $a3dtb
+        else
+            devicetree ($a3esp)/a3.dtb
+        fi
+        linux $a3slot a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo "A3: /boot/Image not found, booting the ESP kernel"
+        devicetree ($a3esp)/a3.dtb
+        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     fi
 }
 
@@ -203,19 +229,24 @@ fi
 echo "== creating ${SIZE_MB}MB FAT32 image: $OUT =="
 rm -f "$OUT"
 dd if=/dev/zero of="$OUT" bs=1M count="$SIZE_MB" status=none
-mkfs.vfat -F32 -n A3ESP "$OUT" >/dev/null
+# -s 8 = 4096-byte clusters on purpose: GRUB's save_env only works when the
+# grubenv file's blocklist covers exactly its size (grub-core/commands/loadenv.c
+# check_blocklists -> "sparse file not allowed" otherwise), so the file below is
+# written as one whole cluster.
+mkfs.vfat -F32 -s 8 -n A3ESP "$OUT" >/dev/null
 
 mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
-# Trial marker for entry A. Its presence means "the kernel in /boot may be
-# booted"; a3-arm-init.sh removes it as the first userspace process and
-# a3-boot-ok.service puts it back only after the system is fully up. GRUB can
-# only test for a file, and save_env does not work on this ESP, so presence is
-# the whole protocol.
-: > "$WORK/a3-try-new"
-mcopy -o -i "$OUT" "$WORK/a3-try-new" ::/a3-try-new
+# grubenv: one whole 4096-byte cluster, so save_env's blocklist covers the file
+# exactly. Seeded with a3trial=0; Tools/a3-try.sh sets it to 1 to arm the trial.
+printf '# GRUB Environment Block\n' > "$WORK/grubenv"
+printf 'a3trial=0\n' >> "$WORK/grubenv"
+while [ "$(wc -c < "$WORK/grubenv")" -lt 4096 ]; do
+  printf '#' >> "$WORK/grubenv"
+done
+mcopy -o -i "$OUT" "$WORK/grubenv"   ::/boot/grub/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg

@@ -261,48 +261,52 @@ EFI stub → 解压 → MMU → 串口 → initcall → VFS 整条早期路径�
 
 ## 内核进不去用户态时怎么自动回退
 
-前提：GRUB **不能**在这个 ESP 上可靠地写文件。之前的 `a3_counter` 用的是
-`save_env`，而 `save_env` 要把 envblk 通过文件的 blocklist 写回
-（`grub-core/commands/loadenv.c` 的 `check_blocklists` 要求 `total_length == 文件大小`），
-在这块 ESP 上静默失败——现象就是计数器永远停在 2。所以"GRUB 自己记数"这条路走不通。
+用**一次性试验位**，不需要键盘，也不需要 GRUB 写裸分区。
 
-改成**用一个文件的存废当状态**，因为 GRUB 读文件是可靠的：
+### 为什么不用 expdb 分区
+
+GRUB 没有任何写裸扇区的命令（没有 dd 之类），`save_env` 是它唯一的写路径，而
+`save_env` 只能写"它自己读出来的那个文件"。所以"GRUB 清空 expdb"做不到。
+
+但 `save_env` 在 ESP 上**可以**工作——之前失败的原因是文件大小和簇大小不匹配：
+
+```
+grub-core/commands/loadenv.c
+  check_blocklists(): if (total_length != grub_file_size (file))
+                          return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
+```
+
+ESP 是 400 MB 的 FAT32，默认簇 4096 字节。一个 1024 字节的 grubenv 实际占 4096 字节，
+`total_length`(4096) ≠ 文件大小(1024) → 直接失败。这就是当年 `a3_counter` 永远停在 2 的原因。
+
+现在 `Tools/mkesp.sh` 用 `mkfs.vfat -F32 -s 8` 固定 4096 字节簇，并把 grubenv 写成**正好
+4096 字节**（一个整簇），于是 blocklist 覆盖范围等于文件大小，`save_env` 可以工作。
+
+### 协议
 
 | 角色 | 动作 |
 |---|---|
-| ESP 镜像（`Tools/mkesp.sh`） | 生成空文件 `/a3-try-new` |
-| GRUB 菜单 A | `/a3-try-new` **存在** → 启动 `/boot/Image`（试新内核，带 `init=/usr/local/sbin/a3-arm-init`）；**不存在** → 启动 ESP 上的 6.12 |
-| `a3-arm-init`（新内核的 PID 1） | 作为**第一个用户态进程**先删掉 `/a3-try-new`，然后 `exec /sbin/init` |
-| `a3-boot-ok.service`（新内核 multi-user 之后） | 把 `/a3-try-new` 重新创建出来，**但只在 `a3_kernel=new` 时** |
+| `Tools/mkesp.sh` | 生成 4096 字节的 `/boot/grub/grubenv`，初始 `a3trial=0` |
+| 运行中的系统 | `a3-try` 把 `a3trial` 写成 1（`Tools/a3-try.sh`） |
+| **GRUB 菜单 A** | `a3trial=1` → **先清零并 `save_env`**，然后启动 `/boot/new/Image`；否则启动 `/boot/Image`；`/boot/new/Image` 不存在也启动 `/boot/Image` |
 
-于是：
+**清零发生在交出控制权之前**，所以哪怕新内核在第一行 C 代码就挂，标志位也已经是 0，
+下一次开机必然回到 `/boot/Image`。这就是"进不去也能自己回退"。
 
-```
-新内核能跑到 a3-arm-init        → 标记被删 → 之后任何地方挂掉
-                               → 下次开机 GRUB 看不到标记 → 启动 ESP 上的 6.12
-                               → 系统可用，标记保持不存在，不会再来一次
-新内核正常起来                  → 标记被删又被 a3-boot-ok 重建 → 下次继续用新内核
-当前跑的是 ESP 的 6.12          → cmdline 是 a3_kernel=rollback，不重建标记
-```
-
-**代价是一次开机。不需要键盘，不需要 GRUB 写盘。**
-
-想再试一次新内核（比如换了新构建），在能用的系统里一条命令即可：
+### 用法
 
 ```sh
-mount /dev/disk/by-partlabel/cache /mnt && touch /mnt/a3-try-new && umount /mnt && reboot
+# 1. 装新内核（install.sh 或刷 rootfs 都会装到试验槽）
+#    /boot/Image       已知可用，不动
+#    /boot/new/Image   这次的构建
+
+# 2. 在能用的系统里：
+a3-try
+reboot
+
+# 3. 新内核没起来 → 断电重开 → 自动回到 /boot/Image
+a3-try --status     # 查看当前标志位
 ```
 
-### 剩下的盲区（说清楚）
-
-`a3-arm-init` 是内核跑起来之后才执行的。如果新内核**在第一个用户态进程之前**
-就挂（早期 initcall、eMMC 枚举、rootfs 挂载），标记还没被删，会重复进入新内核。
-
-这一段只能靠"别把坏内核发出去"来防：
-
-- CI 的 QEMU 冒烟测试（`build.yml` 的 "Smoke-test the kernel on QEMU virt"）
-- `verify-run.js` 的产物级检查（Image 头、config、DTB 不变量）
-- 默认 DTB 就是 6.12 能启动的那棵树，不是我们反编译的版本
-
-要彻底覆盖早期挂死，只能把计数放进**固件**（EDK2 在 GRUB 之前跑，可以自由读写 ESP），
-那是下一步的事，需要刷 `boot-uefi`。
+第一次装（`/boot/Image` 还不存在）时，install.sh 会把这次构建直接当成 `/boot/Image`，
+避免没有可回退的内核。
