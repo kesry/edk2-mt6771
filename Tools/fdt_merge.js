@@ -157,14 +157,74 @@ function wireConsys(root) {
   if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
   const consys = findPath(root, ["consys@18070000"]);
   if (!consys) return "no consys node";
-  const regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
-  if (!regs) return "no mt6358regulator node";
-  const map = [["vcn18-supply", "ldo_vcn18"], ["vcn28-supply", "ldo_vcn28"], ["vcn33-supply", "ldo_vcn33_wifi"]];
+
+  // The LK tree carries the PMIC regulators the way the vendor driver wanted
+  // them: a "mt6358regulator" container whose children are ldo_vcn18 /
+  // ldo_vcn28 / ldo_vcn33_wifi. Mainline's mt6357-regulator never looks there:
+  //
+  //   drivers/regulator/of_regulator.c:478-518  regulator_of_get_init_node()
+  //     search = of_get_child_by_name(dev->of_node, desc->regulators_node)
+  //     name   = child->name                    (no regulator-compatible prop)
+  //     if (!strcmp(desc->of_match, name)) return child;
+  //
+  // mt6357-regulator.c declares regulators_node = "regulators" and uses hyphens
+  // in every of_match string: "ldo-vcn18", "ldo-vcn28", "ldo-vcn33-wifi"
+  // (mt6357-regulator.c:360-362, 397-398).
+  //
+  // Neither the container name nor the child names match, so
+  // devm_regulator_get() returns -ENODEV, reg_VCN18/28/33 all stay NULL, and
+  // every regulator_enable() in consys_hw_vcn18_ctrl() / consys_hw_vcn28_ctrl()
+  // is skipped by its own "if (reg_X)" guard. CONSYS then runs with its 1.8 V,
+  // 2.8 V and 3.3 V rails never enabled - exactly what the bring-up log showed:
+  //
+  //   [E]consys_pmic_get_from_dts(396):Regulator_get VCN_1V8 fail
+  //   [E]consys_pmic_get_from_dts(401):Regulator_get VCN_2V8 fail
+  //   [E]consys_pmic_get_from_dts(406):Regulator_get VCN33 fail
+  //
+  // Build the container mainline wants and give it correctly named children,
+  // cloning each LK node so its phandle - already referenced elsewhere in the
+  // tree - keeps pointing at a node that still exists.
+  const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+  if (!pmic) return "no mt6358-pmic node";
+  const lkRegs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
+
+  let regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "regulators"]);
+  if (!regs) {
+    regs = { name: "regulators", props: [], children: [] };
+    pmic.children.push(regs);
+  }
+
+  // Remove the vendor container: its children carry the same phandles as the
+  // clones above, and a duplicated phandle makes of_find_node_by_phandle()
+  // return whichever node it reaches first - the old one, which mt6357-regulator
+  // still cannot match. Keeping both is worse than keeping neither.
+  if (lkRegs) pmic.children = pmic.children.filter((c) => c !== lkRegs);
+
+  const want = [
+    ["vcn18-supply", "ldo_vcn18", "ldo-vcn18"],
+    ["vcn28-supply", "ldo_vcn28", "ldo-vcn28"],
+    ["vcn33-supply", "ldo_vcn33_wifi", "ldo-vcn33-wifi"],
+  ];
   const done = [];
-  for (const [prop, name] of map) {
-    const h = phandleOf(regs.children.find((c) => c.name.split("@")[0] === name));
+  for (const [prop, lkName, mlName] of want) {
+    let node = regs.children.find((c) => c.name === mlName);
+    if (!node) {
+      const src = lkRegs && lkRegs.children.find((c) => c.name === lkName);
+      if (!src) continue;
+      // Drop the vendor "regulator-fixed" compatible: it would make the fixed
+      // regulator driver claim the node as a GPIO-switched rail instead of
+      // letting mt6357-regulator bind it as an LDO. Keep phandle/voltages.
+      node = {
+        name: mlName,
+        props: src.props.filter(([n]) => n !== "compatible"),
+        children: [],
+      };
+      regs.children.push(node);
+    }
+    const h = phandleOf(node);
     if (h === null) continue;
-    const b = Buffer.alloc(4); b.writeUInt32BE(h, 0);
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(h, 0);
     setProp(consys, prop, b);
     done.push(prop + "=0x" + h.toString(16));
   }

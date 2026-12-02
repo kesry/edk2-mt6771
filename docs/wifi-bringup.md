@@ -215,3 +215,110 @@ stock 源码是 `//#define DEBUG_LOGGING` 注释状态，`#else` 分支把所有
 4. 固件 assert 是在下载 ROM patch 之前还是之后
 
 这三种情况的修法完全不同：脚本表不匹配、ROM patch 与芯片 ROM 版本不配套、STP 事务超时。
+
+## 7. CONSYS 电源为什么没打开（2026-12-02 定位）
+
+`systemctl start a3-wifi` 失败，内核日志里这三行是根：
+
+```
+[WMT-CONSYS-HW][E]consys_pmic_get_from_dts(396):Regulator_get VCN_1V8 fail
+[WMT-CONSYS-HW][E]consys_pmic_get_from_dts(401):Regulator_get VCN_2V8 fail
+[WMT-CONSYS-HW][E]consys_pmic_get_from_dts(406):Regulator_get VCN33 fail
+```
+
+`mt6771.c:386` 的 `consys_pmic_get_from_dts()` 三个 `devm_regulator_get()` 全部返回
+`-ENODEV`，`reg_VCN18/28/33` 都成了 NULL。而 `consys_hw_vcn18_ctrl()` 和
+`consys_hw_vcn28_ctrl()` 里每个 `regulator_enable()` 都包在 `if (reg_X)` 里：
+
+```c
+if (reg_VCN18) {
+        regulator_set_voltage(reg_VCN18, 1800000, 1800000);
+        if (regulator_enable(reg_VCN18)) ...
+}
+```
+
+**所以 CONSYS 的 1.8 V / 2.8 V / 3.3 V 从头到尾一次都没被使能过**，固件在缺电状态下跑起来。
+
+### 为什么取不到
+
+`devm_regulator_get()` 走 `regulator_of_get_init_node()`
+（`drivers/regulator/of_regulator.c:478-518`）：
+
+```c
+if (desc->regulators_node)
+        search = of_get_child_by_name(dev->of_node, desc->regulators_node);
+...
+for_each_available_child_of_node(search, child) {
+        name = of_get_property(child, "regulator-compatible", NULL);
+        if (!name) name = child->name;              /* 没有该属性就用节点名 */
+        if (!strcmp(desc->of_match, name)) return child;
+}
+```
+
+`mt6357-regulator.c` 声明的 `regulators_node = "regulators"`，`of_match` 全部用连字符：
+`"ldo-vcn18"`、`"ldo-vcn28"`、`"ldo-vcn33-wifi"`（:360-362、:397-398）。
+
+而我们启动的 DTB 里是什么：LK 的 vendor 树把它写成厂商驱动的形状，
+`mt6358regulator` 容器 + 下划线子节点：
+
+| LK / vendor 写法 | mainline 要求 |
+|---|---|
+| 容器 `mt6358regulator` | 容器 `regulators` |
+| `ldo_vcn18` | `ldo-vcn18` |
+| `ldo_vcn28` | `ldo-vcn28` |
+| `ldo_vcn33_wifi`（且无 compatible） | `ldo-vcn33-wifi` |
+
+**容器名和子节点名一个都对不上**，所以每次查找都失败。
+
+补充事实：基线 blob（`a3-v186-tgpio.dtb`）里 `mt6358-pmic` 下**完全没有子节点**，
+这些 regulator 节点全部来自 LK 的 `lk-vendor.dtb`，经 `Tools/fdt_merge.js` 并进来的。
+
+### 修法
+
+`Tools/fdt_merge.js` 的 `wireConsys()` 现在会：
+
+1. 在 `mt6358-pmic` 下建 `regulators` 容器
+2. 把 LK 的 `ldo_vcn18` / `ldo_vcn28` / `ldo_vcn33_wifi` **克隆**成
+   `ldo-vcn18` / `ldo-vcn28` / `ldo-vcn33-wifi`，保留原 phandle
+   （树里别处已经在引用这些 phandle），并去掉 `compatible = "regulator-fixed"`
+   —— 留着会让 fixed-regulator 驱动抢先认领，而不是 mt6357-regulator
+3. **删掉** LK 的 `mt6358regulator` 整棵子树
+4. 把 consys 的三个 supply 指向新节点
+
+第 3 步是必须的：新旧节点 phandle 相同，重复的 phandle 会让
+`of_find_node_by_phandle()` 返回先遍历到的那个（旧的），等于没修。
+
+### 本地验证
+
+```
+regulators 子节点: 3
+   ldo-vcn18          ph=0x79
+   ldo-vcn28          ph=0x7c
+   ldo-vcn33-wifi     ph=0x89
+旧的 mt6358regulator 还在吗: 已移除 ✓
+consys supplies 解析:
+   vcn18-supply -> //pwrap@1000d000/mt6358-pmic/regulators/ldo-vcn18 ✓
+   vcn28-supply -> //pwrap@1000d000/mt6358-pmic/regulators/ldo-vcn28 ✓
+   vcn33-supply -> //pwrap@1000d000/mt6358-pmic/regulators/ldo-vcn33-wifi ✓
+```
+
+幂等性：二次 merge 后仍是 3 个节点，旧容器不再出现。
+
+`a3-stock.dtb`（`NO_CONSYS_WIRING=1`）不受影响：没有 `regulators` 容器、旧容器保留、
+consys 的 supply 数为 0。
+
+### 上机后怎么确认
+
+```sh
+journalctl -k -b --no-pager | grep -E "Regulator_get|VCN|consys_pmic"
+```
+
+修好之后这三条 `Regulator_get ... fail` **应该消失**。然后看：
+
+```sh
+journalctl -k -b --no-pager | grep -E "WMT-IC|WMT-CORE" | head -40
+```
+
+如果 ROM patch 下载不再中途失败（不再出现
+`read WMT_PATCH_EVT length(5, 0) fail(-1)` 和 `patch dwn:-1 frag(314, 94) fail`），
+说明电源确实是那个原因。
