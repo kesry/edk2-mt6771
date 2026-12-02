@@ -1,10 +1,14 @@
 #!/bin/sh
 # Mark the boot good in GRUB's environment block once userspace is up.
 #
-# GRUB resets boot_success to 0 at every menu and counts a3_counter down while a
-# kernel is on trial, so a boot that never reaches userspace falls back to the ESP
-# kernel. This script is the other half of that contract: set boot_success=1 and drop
-# the counter, exactly like Fedora's greenboot-grub2-set-success.
+# GRUB bumps a3trial before every attempt at /boot/Image and boots the ESP kernel
+# once two attempts in a row go unconfirmed (Tools/mkesp.sh). This script is the
+# other half of that contract: a boot that reaches userspace clears the counter.
+#
+# Only the kernel we are actually testing may clear it. If /proc/cmdline says
+# a3_kernel=esp or a3_kernel=rollback, the ESP kernel booted - i.e. we already fell
+# back - and clearing the counter would send the next boot straight back into the
+# broken kernel.
 set -u
 
 # The ESP is the board's "cache" partition; try the partition label first, then
@@ -30,7 +34,14 @@ if [ -z "$ESP" ]; then
 	done
 fi
 [ -n "$ESP" ] || { echo "a3-boot-ok: cannot find the ESP"; exit 0; }
-echo "a3-boot-ok: ESP is $ESP"
+# Which kernel is running? a3_kernel=new is the one on trial.
+KERNEL=$(sed -n 's/.*a3_kernel=\([a-z]*\).*/\1/p' /proc/cmdline 2>/dev/null | head -1)
+[ -n "$KERNEL" ] || KERNEL=unknown
+echo "a3-boot-ok: ESP is $ESP (booted kernel: $KERNEL)"
+if [ "$KERNEL" != "new" ]; then
+	echo "a3-boot-ok: not the kernel on trial, leaving the trial counter alone"
+	exit 0
+fi
 
 MNT=/run/a3-esp
 mkdir -p "$MNT"
@@ -51,8 +62,9 @@ TMP="$MNT/boot/grub/grubenv.new"
 	# a boot that reached userspace sets boot_success=1 and drops the trial
 	# counter, which is what stops GRUB counting down to a fallback.
 	grep -v '^#' "$ENVF" | grep -v '^[[:space:]]*$' \
-		| grep -v '^a3_counter=' | grep -v '^boot_success=' || true
+		| grep -v '^a3_counter=' | grep -v '^boot_success=' | grep -v '^a3trial=' || true
 	printf 'boot_success=1\n'
+	printf 'a3trial=0\n'
 } > "$TMP"
 
 # grubenv is a fixed 1024-byte block padded with '#'

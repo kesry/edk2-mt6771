@@ -258,3 +258,45 @@ GRUB 只能发现"内核加载失败"（`linux` 返回错误），**发现不了
 `VFS: Cannot open root device`；只要打出了 `Linux version` 和 `Memory:` 就说明
 EFI stub → 解压 → MMU → 串口 → initcall → VFS 整条早期路径是通的。
 这一步失败时设备完全没被碰过。
+
+### 没有方向键怎么办
+
+三条路，从最省事到最保险：
+
+**1. 音量键就是方向键**（`Silicon/MediaTek/MediaTekPkg/Drivers/A3KeysDxe`）
+
+| 实体键 | GRUB 里等效于 |
+|---|---|
+| 音量上 | `Up` |
+| 音量下 | `Down` |
+| 电源 | `Enter` |
+
+驱动把三个键做成 `EFI_SIMPLE_TEXT_INPUT(_EX)_PROTOCOL` 注册进 ConIn，所以 GRUB 菜单
+和 UEFI Shell 都能用。不生效时的排查见 `docs/keys.md` 第 6 节：
+
+```
+mm 0x10005200     # GPIO20（音量上）的 DIN，按住应看到 bit20 = 0
+mm 0x10005220     # GPIO94（音量下）的 DIN，按住应看到 bit30 = 0
+```
+
+**2. 完全不用按键：GRUB 自动回退**
+
+`Tools/mkesp.sh` 生成的 `grub.cfg` 现在带一个试验计数器：
+
+```
+每次启动 → 读 ESP 上的 grubenv a3trial
+         → 先 +1 写回，然后启动 /boot/Image
+         → 如果 a3trial 已经是 2（连续两次没被确认），改启动 ESP 上的 6.12 内核
+```
+
+`/boot/Image` 成功进到用户态后，rootfs 里的 `a3-boot-ok.service` 调
+`Tools/a3-boot-ok.sh` 把 `a3trial` 清零——**只有 `a3_kernel=new`（正在试的那个内核）
+才允许清零**；如果当前跑的是 `a3_kernel=esp` / `rollback`，说明已经回退了，脚本会
+保留计数器，避免下次又跳回坏内核。
+
+于是：坏内核 → 两次尝试失败 → 自动回退到 ESP 上的 6.12 → 系统可用，**一次都不用按键**。
+
+grubenv 缺失、`load_env`/`save_env` 失败时都退回"直接启动 /boot/Image"，也就是旧行为，
+不会因为计数器机制本身把机器搞成不能启动。
+
+**3. 手动指定**：`/boot/Image.prev` 是上一份内核，菜单项 `A2` 直接启动它。

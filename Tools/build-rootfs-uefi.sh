@@ -248,12 +248,29 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 [ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
-# debug helper for reading physical addresses (VPU firmware probing)
-# No boot-success marker is shipped. The ESP fallback is GRUB's built-in
-# 'fallback', which re-runs entry F) in the same boot when 'linux /boot/Image'
-# returns an error, and persists nothing - so every power-on retries /boot/Image and
-# there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
-# fnnas/a3-boot-ok.service stay in the tree but are not installed.
+# Boot-success marker. GRUB bumps a3trial in the ESP grubenv before every attempt
+# at /boot/Image and falls back to the released kernel on the ESP after two
+# unconfirmed attempts, so a kernel that loads and then panics cannot loop forever.
+# This unit is the other half: it clears the counter once userspace is up.
+install -m 0755 "$SELF_ROOT/Tools/a3-boot-ok.sh" "$ROOT/usr/local/sbin/a3-boot-ok"
+cat > "$ROOT/etc/systemd/system/a3-boot-ok.service" <<BOOTOKUNIT
+[Unit]
+Description=A3: clear the GRUB kernel trial counter
+After=local-fs.target
+Wants=local-fs.target
+ConditionPathExists=/proc/cmdline
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a3-boot-ok
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+BOOTOKUNIT
+mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+ln -sf ../a3-boot-ok.service "$ROOT/etc/systemd/system/multi-user.target.wants/a3-boot-ok.service"
+echo "== a3-boot-ok installed (clears the GRUB trial counter after a good boot)"
 
 # ---------------------------------------------------------------------------
 # 2f. load the cosmo CONSYS connectivity stack at boot
