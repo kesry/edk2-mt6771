@@ -8,9 +8,12 @@
 set -eu
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TAR=${1:?bundle tarball}
-# Prefer the DTB built by build-kernel.sh from our patched source: it carries
-# the CONSYS reset/memory/supply wiring the cosmo WiFi stack needs. The stock
-# blob is only a fallback for bundles produced by older scripts.
+# The default board tree is the vendor blob (Platform/OPPO/A3Pkg/Blob/
+# a3-v186-tgpio.dtb): it is the tree the 6.12 kernel boots with, carrying the
+# 29 mainline compatibles and the rewritten clock/div properties that the
+# decompiled mt6771-oppo-a3.dts lost. We add the CONSYS supplies to it here.
+# The DTB compiled from our own DTS is shipped as a3-custom.dtb for comparison.
+# An explicit second argument still overrides the base tree.
 if [ -n "${2:-}" ] && [ -f "$2" ]; then
   SRC_DTB="$2"
 else
@@ -27,13 +30,24 @@ tar -C "$WORK" -xzf "$TAR"
 BOOT=$WORK/boot
 [ -d "$BOOT" ] || { echo "bundle has no boot/ dir" >&2; exit 1; }
 
-# Always start from an unmerged tree. When no explicit SRC_DTB was given,
-# use the bundle's own DTB (built from our source) rather than the stock blob.
-if [ -z "$SRC_DTB" ]; then
-  [ -f "$BOOT/a3.dtb" ] || { echo "bundle has no a3.dtb and no pristine DTB given" >&2; exit 1; }
-  echo "using the bundle's own DTB as the pristine tree"
-else
+# Keep the DTB compiled from our own DTS as a3-custom.dtb, then build a3.dtb
+# from the known-good base tree.
+BLOB=$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb
+if [ -f "$BOOT/a3.dtb" ]; then
+  mv "$BOOT/a3.dtb" "$BOOT/a3-custom.dtb"
+  echo "   compiled DTS kept as a3-custom.dtb"
+fi
+if [ -n "$SRC_DTB" ]; then
   cp "$SRC_DTB" "$BOOT/a3.dtb"
+  echo "   base tree: $SRC_DTB"
+elif [ -f "$BLOB" ]; then
+  cp "$BLOB" "$BOOT/a3.dtb"
+  echo "   base tree: known-good vendor blob (a3-v186-tgpio.dtb)"
+elif [ -f "$BOOT/a3-custom.dtb" ]; then
+  cp "$BOOT/a3-custom.dtb" "$BOOT/a3.dtb"
+  echo "   WARNING: no vendor blob, falling back to the compiled tree"
+else
+  echo "no base device tree available" >&2; exit 1
 fi
 
 # Binary FDT merge (no dtc): vendor reserved-memory + our own ramoops region.
@@ -54,7 +68,6 @@ fi
 # A/B reference: the known-good tree the 6.12 kernel booted with (the vendor blob
 # with the port patches applied) plus the same LK merge. Lets a boot failure be
 # split into "device tree" vs "kernel" without rebuilding anything.
-BLOB=$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb
 if [ -f "$BLOB" ]; then
   cp "$BLOB" "$BOOT/.stock.dtb"
   node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/.stock.dtb" "$LKDTB" "$BOOT/a3-stock.dtb"

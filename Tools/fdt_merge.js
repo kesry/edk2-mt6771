@@ -125,6 +125,49 @@ function serialize({ root, rsv }) {
   return Buffer.concat([hdr, rsvEntries, structBlock, stringsBlock]);
 }
 
+
+/*
+ * Wire the CONSYS node for the vendored connectivity stack.
+ *
+ * The known-good board tree (the vendor blob the 6.12 kernel boots with) has
+ * consys@18070000 with reg/interrupts/memory-region, but no supply properties:
+ * the vendor driver poked the PMIC directly. The cosmo stack asks for named
+ * regulators, so point it at the mt6358 LDO children that are already in the
+ * tree. Idempotent, and a no-op when the node or the regulators are absent.
+ */
+function findPath(root, segs) {
+  let n = root;
+  for (const seg of segs) {
+    n = n.children.find((c) => c.name.split("@")[0] === seg.split("@")[0]);
+    if (!n) return null;
+  }
+  return n;
+}
+function phandleOf(node) {
+  const p = node && node.props.find(([n]) => n === "phandle" || n === "linux,phandle");
+  return p ? p[1].readUInt32BE(0) : null;
+}
+function setProp(node, name, buf) {
+  node.props = node.props.filter(([n]) => n !== name);
+  node.props.push([name, buf]);
+}
+function wireConsys(root) {
+  const consys = findPath(root, ["consys@18070000"]);
+  if (!consys) return "no consys node";
+  const regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
+  if (!regs) return "no mt6358regulator node";
+  const map = [["vcn18-supply", "ldo_vcn18"], ["vcn28-supply", "ldo_vcn28"], ["vcn33-supply", "ldo_vcn33_wifi"]];
+  const done = [];
+  for (const [prop, name] of map) {
+    const h = phandleOf(regs.children.find((c) => c.name.split("@")[0] === name));
+    if (h === null) continue;
+    const b = Buffer.alloc(4); b.writeUInt32BE(h, 0);
+    setProp(consys, prop, b);
+    done.push(prop + "=0x" + h.toString(16));
+  }
+  return done.length ? done.join(" ") : "no regulators found";
+}
+
 function find(node, name) {
   return node.children.find((c) => c.name.split("@")[0] === name);
 }
@@ -190,9 +233,11 @@ function main() {
     added++;
   }
 
+  const wired = wireConsys(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
+  console.log(`consys wiring: ${wired}`);
   return 0;
 }
 

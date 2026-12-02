@@ -180,3 +180,23 @@ LK's own carve-outs (ATF, TEE, SPM, SCP, modem, framebuffer, ccci, vpu) are not
 declared there: `Tools/patch-bundle-dtb.sh` merges them out of
 `Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb` into whichever DTB the bundle carries,
 and duplicating an LK no-map region hangs early boot.
+
+## Which device tree the bundle boots
+
+`boot/a3.dtb` is built from the **vendor blob**
+(`Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb`) plus the LK reserved-memory
+merge, not from `mt6771-oppo-a3.dts`. The blob is the tree the 6.12 kernel
+boots with: it carries the 29 mainline compatibles and the rewritten clock
+properties that the decompiled DTS lost (307 property differences in total,
+including the i2c `clocks`/`clock-div`/`clock-frequency` sets).
+`Tools/fdt_merge.js` additionally injects the CONSYS `vcn18/vcn28/vcn33-supply`
+properties so the connectivity stack can power the chip.
+
+`boot/a3-custom.dtb` is the DTB compiled from `mt6771-oppo-a3.dts` — kept for
+comparison, not booted. `boot/a3-stock.dtb` is the same base tree without the
+supply injection (pure A/B reference).
+
+Because the base tree has no reset provider for CONSYS (its `toprgu` keeps the
+vendor compatible), `consys_hw_reset_bit_set()` and `consys_set_if_pinmux()`
+write TOPRGU / IOCFG themselves, exactly like stock: `0x10007018`, bit 12,
+key `0x88000000` (the sequence mainline `mtk_wdt.c` uses).

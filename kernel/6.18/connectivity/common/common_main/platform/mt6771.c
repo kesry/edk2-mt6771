@@ -487,15 +487,55 @@ static VOID consys_set_if_pinmux(MTK_WCN_BOOL enable)
 		WMT_PLAT_PR_ERR("A-die pinmux %s failed\n", enable ? "on" : "off");
 }
 
+/*
+ * [A3] TOPRGU software reset, direct form.
+ *
+ * The board tree this kernel boots with (the vendor blob) keeps the vendor
+ * compatible on toprgu@10007000, so no reset provider exists and there is no
+ * "resets" property to look up. Stock programmed the register itself, and
+ * drivers/watchdog/mtk_wdt.c:150-178 shows the exact sequence: read
+ * WDT_SWSYSRST (offset 0x18), set/clear BIT(id), OR in the 0x88000000 key,
+ * write back. MT8183_TOPRGU_CONN_MCU_SW_RST is 12.
+ */
+#define A3_TOPRGU_BASE		0x10007000
+#define A3_TOPRGU_SIZE		0x100
+#define A3_TOPRGU_SWSYSRST	0x18
+#define A3_TOPRGU_KEY		0x88000000
+#define A3_TOPRGU_CONN_MCU	12
+
+static void __iomem *consys_a3_toprgu;
+
+static VOID consys_hw_reset_bit_set_direct(MTK_WCN_BOOL enable)
+{
+	UINT32 v;
+
+	if (!consys_a3_toprgu) {
+		consys_a3_toprgu = ioremap(A3_TOPRGU_BASE, A3_TOPRGU_SIZE);
+		if (!consys_a3_toprgu) {
+			WMT_PLAT_PR_ERR("CONN MCU reset: cannot map TOPRGU\n");
+			return;
+		}
+	}
+	v = readl(consys_a3_toprgu + A3_TOPRGU_SWSYSRST);
+	if (enable)
+		v |= (1U << A3_TOPRGU_CONN_MCU);
+	else
+		v &= ~(1U << A3_TOPRGU_CONN_MCU);
+	writel(v | A3_TOPRGU_KEY, consys_a3_toprgu + A3_TOPRGU_SWSYSRST);
+}
+
 static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable)
 {
 	/*
 	 * [port 6.18] TOPRGU 0x10007018 bit 12 with key 0x88 << 24, as stock,
 	 * through the mtk_wdt reset controller (same read-modify-write, under
-	 * the watchdog driver's lock).
+	 * the watchdog driver's lock). [A3] Fall back to the register write when
+	 * the board tree has no reset provider.
 	 */
-	if (!consys_mcu_rst)
+	if (!consys_mcu_rst) {
+		consys_hw_reset_bit_set_direct(enable);
 		return;
+	}
 	if (enable)
 		reset_control_assert(consys_mcu_rst);
 	else
@@ -1029,9 +1069,13 @@ static INT32 consys_read_reg_from_dts(struct platform_device *pdev)
 
 	consys_mcu_rst = devm_reset_control_get_exclusive(&pdev->dev, "mcu");
 	if (IS_ERR(consys_mcu_rst)) {
-		WMT_PLAT_PR_ERR("CONN MCU reset line missing\n");
+		/*
+		 * [A3] Not fatal: the board tree keeps the vendor compatible on
+		 * toprgu, so there is no reset provider. consys_hw_reset_bit_set()
+		 * then writes TOPRGU itself, exactly like stock did.
+		 */
+		WMT_PLAT_PR_WARN("CONN MCU reset line missing, using direct TOPRGU writes\n");
 		consys_mcu_rst = NULL;
-		return -1;
 	}
 
 	consys_if_pinctrl = devm_pinctrl_get(&pdev->dev);
