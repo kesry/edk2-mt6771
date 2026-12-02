@@ -90,6 +90,20 @@
 #define A3_NO_EVT_ON_LAST_FRAG 0
 
 /*
+ * [A3] Experiment switch: continue past a failed RF calibration.
+ *
+ * Calibration is currently the last step that fails (patch download and the WMT
+ * reset both pass now). Failing here costs the whole power-on, so there is no way to
+ * see whether WiFi firmware download, /dev/wmtWifi and wlan0 would work without it.
+ *
+ * This does not fake success: it logs loudly, still powers the paldo rails down the
+ * same way, and lets sw_init continue. A WiFi that comes up this way is uncalibrated
+ * (RF power/frequency response is not trimmed) - good enough to prove the rest of the
+ * path and to compare against, not good enough to ship.
+ */
+#define A3_SKIP_RF_CALIBRATION 1
+
+/*
  * [A3] Experiment switch, off by default.
  *
  * When 1, mtk_wcn_soc_sw_init() skips the ROM patch download entirely and goes
@@ -1548,6 +1562,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_core_ctrl(WMT_CTRL_SOC_PALDO_CTRL, &ctrlPa1, &ctrlPa2);
 
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_BT_WIFI_CALIBRATION);
+#if A3_SKIP_RF_CALIBRATION
+	WMT_ERR_FUNC("[A3] RF calibration skipped (A3_SKIP_RF_CALIBRATION=1) - the WiFi that comes up is UNCALIBRATED\n");
+#else
 	iRet = wmt_core_init_script(calibration_table, osal_array_size(calibration_table));
 	if (iRet) {
 		/* pwrap_read(0x0210,&ctrlPa1); */
@@ -1556,6 +1573,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		WMT_ERR_FUNC("calibration_table fail(%d)\n", iRet);
 		return -9;
 	}
+#endif
 
 	ctrlPa1 = BT_PALDO;
 	ctrlPa2 = PALDO_OFF;
