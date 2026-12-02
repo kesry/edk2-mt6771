@@ -213,6 +213,7 @@ static VOID a3_vcn33_dump(const char *tag)
 {
 	struct regmap *map = a3_pmic_regmap();
 	unsigned int op_en = 0, op_cfg = 0, ana = 0, bt = 0, wifi = 0;
+	unsigned int v18 = 0, v28 = 0;
 
 	if (!map) {
 		WMT_PLAT_PR_ERR("A3 VCN33[%s] no regmap, cannot read the LDO state\n", tag);
@@ -223,8 +224,12 @@ static VOID a3_vcn33_dump(const char *tag)
 	regmap_read(map, 0x1c1c, &ana);
 	regmap_read(map, 0x1b1c, &bt);
 	regmap_read(map, 0x1b2a, &wifi);
-	WMT_PLAT_PR_INFO("A3 VCN33[%s] OP_EN=0x%x OP_CFG=0x%x ANA=0x%x BT=0x%x WIFI=0x%x\n",
-			 tag, op_en, op_cfg, ana, bt, wifi);
+	/* ldo-vcn18 -> MT6357_LDO_VCN18_CON0 0x1a58, ldo-vcn28 -> VCN28_CON0 0x1b88
+	 * (mt6357-regulator.c:397-398, registers.h:1132,1258); both use BIT(0) */
+	regmap_read(map, 0x1a58, &v18);
+	regmap_read(map, 0x1b88, &v28);
+	WMT_PLAT_PR_INFO("A3 PMIC[%s] OP_EN=0x%x OP_CFG=0x%x ANA=0x%x VCN33_BT=0x%x VCN33_WIFI=0x%x VCN18=0x%x VCN28=0x%x\n",
+			 tag, op_en, op_cfg, ana, bt, wifi, v18, v28);
 }
 
 static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
