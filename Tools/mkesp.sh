@@ -58,13 +58,6 @@ cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
 set default="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
 
-# Text terminal works with the firmware GOP; Debian kernels also have
-# CONFIG_FB_EFI=y and draw on the same framebuffer. Without this line GRUB
-# drew nothing at all after the firmware handed over - the LK logo was the
-# last thing on the panel. It was dropped by accident in 0be5c5b, whose
-# message only talks about menu entries.
-terminal_output console
-
 # If entry A returns an error - 'linux /boot/Image' cannot open or load the file -
 # GRUB re-runs the entries named in 'fallback' in the SAME boot
 # (grub-core/normal/menu.c:416-448). It is the same entry on purpose: A uses the flag
