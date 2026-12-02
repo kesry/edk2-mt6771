@@ -61,19 +61,331 @@ index 2e567a7d8..26ca43a89 100644
 +
 +endmenu
 diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
-index b50799b2a..c5211f343 100644
+index b50799b2a..3e4894442 100644
 --- a/arch/arm64/boot/dts/mediatek/Makefile
 +++ b/arch/arm64/boot/dts/mediatek/Makefile
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,13 @@
  # SPDX-License-Identifier: GPL-2.0
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt2712-evb.dtb
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6755-evb.dtb
 +dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3.dtb
 +# -@ emits /__symbols__, required so LK can apply the vendor odmdtbo overlay
 +DTC_FLAGS_mt6771-oppo-a3 := -@
++# Experimental second board file: mt8183.dtsi as the SoC description. Built so it
++# cannot rot, not installed by default (Tools/build-kernel.sh stages a3.dtb only).
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3-mainline.dtb
++DTC_FLAGS_mt6771-oppo-a3-mainline := -@
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
+new file mode 100644
+index 000000000..192b71ad2
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) - mainline-style board file.
++ *
++ * This is the SECOND device tree for this board, built alongside a3.dtb but not
++ * used by default. It exists to test the approach the cosmo-linux618 port takes:
++ * describe the board on top of the upstream MT8183 SoC description
++ * (arch/arm64/boot/dts/mediatek/mt8183.dtsi + mt6358.dtsi) instead of the flat
++ * vendor DTB decompile, because MT6771 is register compatible with MT8183
++ * (cosmo-linux618 README, docs/hardware-map.md: 97/108 nodes at identical
++ * addresses, same pin table, same PLL offsets).
++ *
++ * Why bother: with mt8183.dtsi the eMMC, PMIC, pinctrl, clock and display
++ * plumbing come from upstream drivers, and the MT8183 pin controller gives a
++ * real pinctrl *provider* - which the vendored cosmo connectivity stack wants
++ * (consys pinctrl-names = "on","off"). The flat a3.dtb has no pinctrl provider,
++ * so that stack has to mux the A-die pins with direct register writes instead.
++ *
++ * Scope of this file today: CPUs/GIC/timer/UART (from the dtsi), eMMC, USB,
++ * PMIC regulators, the CONSYS/BTIF/WiFi trio and the DSI panel. Touch and the
++ * charger are deliberately absent - see the TODO block at the bottom, they need
++ * a hardware fact (i2c bus + slave address) that has not been established yet,
++ * and guessing it would just produce a node that silently never binds.
++ *
++ * reserved-memory: LK's own carve-outs (ATF, TEE, SPM, SCP, modem, framebuffer,
++ * ccci, vpu) are NOT declared here. Tools/patch-bundle-dtb.sh merges them out
++ * of Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb into whichever DTB the bundle
++ * carries, and a duplicate no-map reservation of an LK region hangs early boot
++ * (cosmo-linux618 hit exactly that on the Gemini). Only the regions that belong
++ * to *our* software stack are declared below.
++ *
++ * Trying it on hardware: install boot/a3-mainline.dtb as /boot/a3.dtb in the
++ * rootfs (keep the old one as /boot/a3-vendor.dtb) and reboot; GRUB passes
++ * whatever /boot/a3.dtb is. Nothing else changes.
++ */
++
++/dts-v1/;
++
++#include "mt8183.dtsi"
++#include "mt6358.dtsi"
++
++/ {
++	model = "OPPO A3 (PADT00)";
++	compatible = "oppo,a3", "mediatek,mt6771", "mediatek,mt8183";
++	chassis-type = "handset";
++
++	aliases {
++		serial0 = &uart0;
++		mmc0 = &mmc0;
++	};
++
++	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		/* UART0 is the debug console on this board (pins from LK). */
++		stdout-path = "serial0:921600n8";
++
++		/*
++		 * Only the consoles: GRUB passes the real command line
++		 * (root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad ...) and the
++		 * kernel uses the bootloader's line, so this property is a
++		 * fallback for a bare "booti" only.
++		 */
++		bootargs = "console=tty0 console=ttyS0,921600n8";
++	};
++
++	/* 0x40000000 + 0x1e605000, as the stock DTB and LK report it. */
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0 0x40000000 0 0x1e605000>;
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		/*
++		 * SSPM/SCP share windows. No mainline driver claims these
++		 * compatibles, but the firmware LK started still owns the
++		 * memory, so they must stay reserved or Linux will hand those
++		 * pages to the allocator.
++		 *
++		 * Deliberately not here: the vendor zone_movable_cma window
++		 * (nothing in mainline consumes it), the gen4m
++		 * wifi-reserve-memory node (the gen3 stack uses the CONSYS EMI
++		 * window below instead) and ramoops (patch-bundle-dtb.sh adds a
++		 * pstore region itself).
++		 */
++		reserve-memory-sspm_share {
++			compatible = "mediatek,reserve-memory-sspm_share";
++			no-map;
++			status = "okay";
++			size = <0 0x510000>;
++			alignment = <0 0x10000>;
++			alloc-ranges = <0 0x40000000 0 0x60000000>;
++		};
++
++		reserve-memory-scp_share {
++			compatible = "mediatek,reserve-memory-scp_share";
++			no-map;
++			size = <0 0x1400000>;
++			alignment = <0 0x1000000>;
++			alloc-ranges = <0 0x40000000 0 0x50000000>;
++		};
++
++		/*
++		 * CONSYS EMI window: the connectivity stack looks this up through
++		 * the consys node's memory-region phandle and clears it before
++		 * power-on. Size/alignment are the stock DT values.
++		 */
++		consys_mem: consys-reserve-memory {
++			compatible = "mediatek,consys-reserve-memory";
++			no-map;
++			size = <0 0x200000>;
++			alignment = <0 0x200000>;
++			alloc-ranges = <0 0x40000000 0 0x80000000>;
++		};
++	};
++
++	/*
++	 * eMMC supply. The board feeds the card from a fixed 3.3 V rail and has
++	 * no switchable vmmc, but mmc core leaves ocr_avail at 0 without a
++	 * supply node, so every attach fails with "no support for card's
++	 * volts". Same reason as in a3.dtb.
++	 */
++	vmmc: regulator-vmmc {
++		compatible = "regulator-fixed";
++		regulator-name = "vmmc";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	/*
++	 * CONSYS (A-die MT6631 Wi-Fi/BT/GPS). reg order is the stock one:
++	 * CONN_MCU_CONFIG, TOP_RGU, INFRACFG_AO, SPM - the driver maps, never
++	 * claims, the shared windows.
++	 */
++	consys@18070000 {
++		compatible = "mediatek,mt6771-consys";
++		reg = <0 0x18070000 0 0x1000>,
++		      <0 0x10007000 0 0x0100>,
++		      <0 0x10001000 0 0x1000>,
++		      <0 0x10006000 0 0x1000>;
++		interrupts = <GIC_SPI 289 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 291 IRQ_TYPE_LEVEL_LOW>;
++		memory-region = <&consys_mem>;
++		resets = <&watchdog MT8183_TOPRGU_CONN_MCU_SW_RST>;
++		reset-names = "mcu";
++		vcn18-supply = <&mt6358_vcn18_reg>;
++		vcn28-supply = <&mt6358_vcn28_reg>;
++		vcn33-supply = <&mt6358_vcn33_reg>;
++		pinctrl-names = "on", "off";
++		pinctrl-0 = <&consys_pins_on>;
++		pinctrl-1 = <&consys_pins_off>;
++	};
++
++	/* AP <-> CONSYS MCU transport (STP/BTIF). */
++	btif@1100c000 {
++		compatible = "mediatek,btif";
++		reg = <0 0x1100c000 0 0x1000>,
++		      <0 0x11000a80 0 0x80>,
++		      <0 0x11000b00 0 0x80>;
++		interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 139 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 140 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&infracfg CLK_INFRA_BTIF>,
++			 <&infracfg CLK_INFRA_AP_DMA>;
++		clock-names = "btifc", "apdmac";
++	};
++
++	/*
++	 * CONSYS Wi-Fi data path. hardware-values is what the driver compares
++	 * against WCIR (hw code 0x0788 = MT6631 on MT6771) and where it loads
++	 * the firmware; a mismatch aborts the WLAN probe.
++	 */
++	wifi@180f0000 {
++		compatible = "mediatek,wifi";
++		reg = <0 0x180f0000 0 0x1100>,
++		      <0 0x10212180 0 0x006c>,
++		      <0 0x10001000 0 0x1000>,
++		      <0 0x180e0000 0 0x0070>;
++		interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 118 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&infracfg CLK_INFRA_CQ_DMA>;
++		clock-names = "wifi-dma";
++		hardware-values = <0x00000788>,
++				  <0x000a5800>,
++				  <0x000a5800>;
++	};
++};
++
++/* Debug console. LK muxes the UART0 pins before handoff. */
++&uart0 {
++	status = "okay";
++};
++
++/*
++ * eMMC. mt8183.dtsi supplies reg/clocks/interrupts for the mt8183-mmc binding;
++ * the board adds the width, the fixed supply and the speed cap the port has
++ * been using (HS400 needs 200 MHz plus tuning, which is not validated here).
++ */
++&mmc0 {
++	status = "okay";
++	bus-width = <8>;
++	max-frequency = <200000000>;
++	non-removable;
++	vmmc-supply = <&vmmc>;
++};
++
++/*
++ * USB. Role switch with peripheral as the default: powering the host IP at
++ * probe hangs this board (see the mtu3 patches), so the host side is brought
++ * up on demand by the role switch instead.
++ */
++&ssusb {
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
++};
++
++/*
++ * MMSYS: use the MT6771 driver data (MT8183 pipeline without the dither
++ * block) that the board patches add under the mt6765-mmsys compatible. Kept
++ * "syscon" so the display nodes can still reach the register window.
++ */
++&mmsys {
++	compatible = "mediatek,mt6765-mmsys", "syscon";
++};
++
++/*
++ * DSI + panel. The port's panel driver is hardcoded (4 lanes, 1080x2280, video
++ * burst), so the node only needs the compatible and reg.
++ *
++ * resets and power-domains are deleted on purpose: the mt6765-mmsys driver data
++ * has no reset controller (writing MT8183 reset offsets on MT6771 hangs the
++ * display bus), and the MT8183 power-domain IDs are not valid on MT6771.
++ */
++&dsi0 {
++	status = "okay";
++	/delete-property/ resets;
++	/delete-property/ power-domains;
++
++	panel@0 {
++		compatible = "oppo,a3-nt36672";
++		reg = <0>;
++	};
++};
++
++/*
++ * CONSYS A-die pinmux. Same muxes as the vendor consys_set_if_pinmux(): mode 1
++ * on GPIO113-121 at power-on, back to GPIO at power-off. With mt8183.dtsi's pin
++ * controller these are real pinctrl states, so the connectivity stack selects
++ * them through pinctrl instead of writing the IOCFG registers itself.
++ */
++&pio {
++	consys_pins_on: consys-on-pins {
++		pins-conn {
++			pinmux = <PINMUX_GPIO113__FUNC_CONN_TOP_CLK>,
++				 <PINMUX_GPIO114__FUNC_CONN_TOP_DATA>,
++				 <PINMUX_GPIO115__FUNC_CONN_BT_CLK>,
++				 <PINMUX_GPIO116__FUNC_CONN_BT_DATA>,
++				 <PINMUX_GPIO117__FUNC_CONN_WF_HB0>,
++				 <PINMUX_GPIO118__FUNC_CONN_WF_HB1>,
++				 <PINMUX_GPIO119__FUNC_CONN_WF_HB2>,
++				 <PINMUX_GPIO120__FUNC_CONN_WB_PTA>,
++				 <PINMUX_GPIO121__FUNC_CONN_HRST_B>;
++		};
++	};
++
++	consys_pins_off: consys-off-pins {
++		pins-conn {
++			pinmux = <PINMUX_GPIO113__FUNC_GPIO113>,
++				 <PINMUX_GPIO114__FUNC_GPIO114>,
++				 <PINMUX_GPIO115__FUNC_GPIO115>,
++				 <PINMUX_GPIO116__FUNC_GPIO116>,
++				 <PINMUX_GPIO117__FUNC_GPIO117>,
++				 <PINMUX_GPIO118__FUNC_GPIO118>,
++				 <PINMUX_GPIO119__FUNC_GPIO119>,
++				 <PINMUX_GPIO120__FUNC_GPIO120>,
++				 <PINMUX_GPIO121__FUNC_GPIO121>;
++		};
++	};
++};
++
++/*
++ * TODO - not described yet, on purpose:
++ *
++ *  - Touch. drivers/input/touchscreen/a3-nt36672.c binds "nova-nt36672" on an
++ *    i2c bus, but the stock overlays show this model ships more than one touch
++ *    vendor (oppo,tp_noflash / mediatek,cap_touch@0x5d / Goodix-gt9886@0x5d),
++ *    so the bus and slave address have to be read off the device before a node
++ *    can be written. A guessed address binds nothing and looks like a driver
++ *    bug.
++ *  - Charger (bq24190) and the fuel gauge: same problem, the i2c bus/address
++ *    are not in the stock DTS (the vendor driver has them compiled in).
++ *  - GPU (panfrost needs the MFG power domains; CONFIG_A3_GPU_PWR exists for
++ *    the flat DTB path) and audio.
++ */
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 new file mode 100644
 index 000000000..6141222f5
