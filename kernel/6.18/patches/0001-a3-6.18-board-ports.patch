@@ -80,10 +80,10 @@ index b50799b2a..3e4894442 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
 new file mode 100644
-index 000000000..192b71ad2
+index 000000000..ab2c23a3f
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,344 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) - mainline-style board file.
@@ -303,6 +303,7 @@ index 000000000..192b71ad2
 + * up on demand by the role switch instead.
 + */
 +&ssusb {
++	status = "okay";
 +	dr_mode = "otg";
 +	usb-role-switch;
 +	role-switch-default-mode = "peripheral";
@@ -371,6 +372,47 @@ index 000000000..192b71ad2
 +		};
 +	};
 +};
++
++
++/*
++ * Power domains. The MT8183 controller drives this SoC (cosmo-linux618 runs it
++ * the same way: the DISP bits it sets are bits LK already set), with two
++ * adjustments:
++ *  - CONN is disabled: the CONSYS driver switches the CONN MTCMOS itself, as
++ *    stock does, so letting genpd own it would fight the connectivity stack.
++ *  - the ISP/VDEC/VENC/VPU sub-domains under DISP do not exist on MT6771.
++ */
++&spm {
++	power-domain@MT8183_POWER_DOMAIN_CONN {
++		status = "disabled";
++	};
++
++	power-domain@MT8183_POWER_DOMAIN_DISP {
++		/delete-node/ power-domain@MT8183_POWER_DOMAIN_ISP;
++		/delete-node/ power-domain@MT8183_POWER_DOMAIN_VDEC;
++		/delete-node/ power-domain@MT8183_POWER_DOMAIN_VENC;
++		/delete-node/ power-domain@MT8183_POWER_DOMAIN_VPU_TOP;
++	};
++};
++
++/*
++ * Blocks this board does not use. They are enabled by default in mt8183.dtsi,
++ * and probing them would touch register windows that MT6771 does not implement
++ * (or that LK/ATF owns). Same list cosmo-linux618 disables for its MT6771.
++ */
++&ovl_2l1 { status = "disabled"; };
++&rdma1 { status = "disabled"; };
++&vcodec_dec { status = "disabled"; };
++&vcodec_enc { status = "disabled"; };
++&venc_jpg { status = "disabled"; };
++&svs { status = "disabled"; };
++&pwm0 { status = "disabled"; };
++&larb1 { status = "disabled"; };
++&larb2 { status = "disabled"; };
++&larb3 { status = "disabled"; };
++&larb4 { status = "disabled"; };
++&larb5 { status = "disabled"; };
++&larb6 { status = "disabled"; };
 +
 +/*
 + * TODO - not described yet, on purpose:

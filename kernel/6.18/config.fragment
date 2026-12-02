@@ -80,3 +80,9 @@ CONFIG_NLS_UTF8=y
 # CONFIG_RTC_DRV_MT6397 for #ifdef, so wmt_detect_pwr.c falls back to a vendor-only
 # mtk_rtc.h that we do not ship. Built-in y is what cosmo uses.
 CONFIG_RTC_DRV_MT6397=y
+
+# eFuse: the DSI PHY (mipi_tx0) takes its calibration data from
+# nvmem-cells = <&mipi_tx_calibration> on the MT8183 efuse node, so the display
+# path of the experimental mt8183.dtsi board file cannot probe without this.
+# Harmless for the flat a3.dtb, which has no efuse consumer.
+CONFIG_NVMEM_MTK_EFUSE=y

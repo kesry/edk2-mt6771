@@ -137,3 +137,37 @@ Everything else the driver needs is already in `mt6771-oppo-a3.dts`:
 `resets`/`reset-names = "mcu"`, `vcn18/vcn28/vcn33-supply`), `btif@1100c000`,
 and `wifi@180f0000` (`compatible = "mediatek,wifi"`, `hardware-values =
 <0x788 0xa5800 0xa5800>`, `wifi-dma` clock).
+
+## Experimental second board file (`a3-mainline.dtb`)
+
+`arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts` describes the same
+board on top of the upstream MT8183 SoC description (`mt8183.dtsi` +
+`mt6358.dtsi`), which is the approach cosmo-linux618 uses: MT6771 is register
+compatible with MT8183, so eMMC, PMIC, clocks, the pin controller and the
+display pipeline come from upstream drivers instead of the vendor-shaped flat
+tree.
+
+It is **built but not installed by default**: `Tools/build-kernel.sh` stages
+`boot/a3.dtb` (the flat tree) and additionally `boot/a3-mainline.dtb`. GRUB
+keeps booting `a3.dtb`. To try the experimental one on hardware:
+
+```sh
+cp /boot/a3.dtb /boot/a3-vendor.dtb      # keep the working one
+cp /boot/a3-mainline.dtb /boot/a3.dtb
+reboot
+```
+
+What it contains: eMMC (`&mmc0`, 8-bit, fixed 3.3 V, 200 MHz cap), USB role
+switch (`&ssusb`, peripheral default), DSI panel (`oppo,a3-nt36672` on
+`&dsi0`), the CONSYS/BTIF/WiFi trio with real pinctrl states from
+`mediatek,mt8183-pinctrl`, and the reserved-memory regions that belong to our
+software stack (SSPM/SCP share, CONSYS EMI).
+
+Deliberately absent, because a hardware fact is missing rather than because it
+was forgotten: touch and charger nodes (the i2c bus and slave address are not
+in the stock DTS and the vendor driver had them compiled in), and GPU/audio.
+
+LK's own carve-outs (ATF, TEE, SPM, SCP, modem, framebuffer, ccci, vpu) are not
+declared there: `Tools/patch-bundle-dtb.sh` merges them out of
+`Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb` into whichever DTB the bundle carries,
+and duplicating an LK no-map region hangs early boot.
