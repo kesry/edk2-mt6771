@@ -39,6 +39,7 @@
 #include <linux/delay.h>
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include "osal_typedef.h"
 #include "mt6771.h"
 #include "mtk_wcn_consys_hw.h"
@@ -131,6 +132,74 @@ static void __iomem *consys_infra_prot;	/* INFRACFG_AO, bus protect */
 #define CONSYS_MTCMOS_POLL		1000	/* x 10 us; stock polls forever */
 
 /* PMIC part */
+/*
+ * [A3] VCN33 mode control.
+ *
+ * The stock paldo hooks do three things and the port dropped all of them when it
+ * disabled the bodies for want of hwPowerOn():
+ *
+ *   regulator_set_voltage / regulator_enable
+ *   KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN,  1)
+ *   KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0)
+ *
+ * Registers, from the vendor headers (mt6771 upmu_hw.h:14934-14951 and 1543-1546):
+ *
+ *   0x1d1e bit1  LDO_VCN33_OP_EN   = HW0_OP_EN
+ *   0x1d24 bit1  LDO_VCN33_OP_CFG  = HW0_OP_CFG
+ *   0x1b1c       LDO_VCN33_CON0_0  BT enable
+ *   0x1b2a       LDO_VCN33_CON0_1  WiFi enable
+ *   0x1c1c       VCN33_ANA_CON0    bits 0x300 gate the software enable
+ *
+ * Measured on device before this existed: regulator_enable() returned 0 while
+ * regulator_is_enabled() read 0, so the software enable never took effect. This
+ * drives the mode bits through the PMIC regmap the mt6358 MFD already owns and logs
+ * the raw registers, so the next run shows what really happened.
+ */
+static struct regmap *a3_pmic_regmap(VOID)
+{
+	static struct regmap *map;
+	struct device *dev;
+
+	if (map)
+		return map;
+	dev = bus_find_device_by_name(&platform_bus_type, NULL, "mt6358-pmic");
+	if (!dev) {
+		WMT_PLAT_PR_ERR("A3: no mt6358-pmic device, cannot reach VCN33 bits\n");
+		return NULL;
+	}
+	map = dev_get_regmap(dev, NULL);
+	if (!map)
+		WMT_PLAT_PR_ERR("A3: mt6358-pmic has no regmap\n");
+	return map;
+}
+
+static VOID a3_vcn33_dump(const char *tag)
+{
+	struct regmap *map = a3_pmic_regmap();
+	unsigned int op_en = 0, op_cfg = 0, ana = 0, bt = 0, wifi = 0;
+
+	if (!map)
+		return;
+	regmap_read(map, 0x1d1e, &op_en);
+	regmap_read(map, 0x1d24, &op_cfg);
+	regmap_read(map, 0x1c1c, &ana);
+	regmap_read(map, 0x1b1c, &bt);
+	regmap_read(map, 0x1b2a, &wifi);
+	WMT_PLAT_PR_INFO("A3 VCN33[%s] OP_EN=0x%x OP_CFG=0x%x ANA=0x%x BT=0x%x WIFI=0x%x\n",
+			 tag, op_en, op_cfg, ana, bt, wifi);
+}
+
+static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
+{
+	struct regmap *map = a3_pmic_regmap();
+
+	if (!map)
+		return;
+	/* HW0_OP_CFG stays 0; HW0_OP_EN follows the vendor: 1 when on, 0 when off */
+	regmap_update_bits(map, 0x1d24, 0x1 << 1, 0);
+	regmap_update_bits(map, 0x1d1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
+}
+
 #if CONSYS_PMIC_CTRL_ENABLE
 struct regulator *reg_VCN18;
 struct regulator *reg_VCN28;
@@ -850,6 +919,8 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 	 * no-op. BT PALDO is this rail, and RF calibration powers BT PALDO first.
 	 */
 	if (enable) {
+		a3_vcn33_hw_mode(MTK_WCN_BOOL_TRUE);
+		a3_vcn33_dump("bt on");
 		if (reg_VCN33_BT) {
 			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
 			if (regulator_enable(reg_VCN33_BT))
@@ -858,6 +929,8 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 				WMT_PLAT_PR_INFO("WMT do BT PMIC on, vcn33 enabled=%d\n",
 						 regulator_is_enabled(reg_VCN33_BT));
 		} else {
+		a3_vcn33_hw_mode(MTK_WCN_BOOL_FALSE);
+		a3_vcn33_dump("bt off");
 			WMT_PLAT_PR_ERR("WMT do BT PMIC on: no vcn33 regulator\n");
 		}
 	} else {
@@ -888,6 +961,8 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 	 * the shared rail, so BT and WiFi can both enable and disable it.
 	 */
 	if (enable) {
+		a3_vcn33_hw_mode(MTK_WCN_BOOL_TRUE);
+		a3_vcn33_dump("wifi on");
 		if (reg_VCN33_BT) {
 			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
 			if (regulator_enable(reg_VCN33_BT))
@@ -896,6 +971,8 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 				WMT_PLAT_PR_INFO("WMT do WIFI PMIC on, vcn33 enabled=%d\n",
 						 regulator_is_enabled(reg_VCN33_BT));
 		} else {
+		a3_vcn33_hw_mode(MTK_WCN_BOOL_FALSE);
+		a3_vcn33_dump("wifi off");
 			WMT_PLAT_PR_ERR("WMT do WIFI PMIC on: no vcn33 regulator\n");
 		}
 	} else {
