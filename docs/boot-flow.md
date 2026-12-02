@@ -282,6 +282,42 @@ ESP 是 400 MB 的 FAT32，默认簇 4096 字节。一个 1024 字节的 grubenv
 现在 `Tools/mkesp.sh` 用 `mkfs.vfat -F32 -s 8` 固定 4096 字节簇，并把 grubenv 写成**正好
 4096 字节**（一个整簇），于是 blocklist 覆盖范围等于文件大小，`save_env` 可以工作。
 
+### 为什么当年 `save_env -f` 也失败
+
+不是 `-f` 的问题。老实现（commit `2401432`）写的是：
+
+```
+envsize=$(wc -c < "$ENVWORK")
+while [ "$envsize" -lt 1024 ]; do printf '#' >> "$ENVWORK"; ...; done   ← 1024 字节
+```
+
+而 ESP 的簇是 **4096 字节**（`mkfs.vfat` 对 400 MB 卷的默认值，现在显式写成 `-s 8`）。
+一个 1024 字节的文件在磁盘上占满 4096，于是 `check_blocklists()`：
+
+```c
+if (total_length != grub_file_size (file))     /* 4096 != 1024 */
+    return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
+```
+
+`save_env` 在**写之前**就返回错误，值当然永远不动。现在 grubenv 正好 4096 字节（一个整簇），
+`total_length` 与文件大小相等，这一关才过。
+
+顺带确认 `-f` 在出厂 GRUB 里确实可用——从 `esp-dvd-510` 的镜像里直接读到这些字符串：
+
+```
+sparse file not allowed
+invalid blocklist
+environment block too small
+Load variables from environment block file.
+[-f FILE] [-s|--skip-sig] [variable_name_to_whitelist] [...]
+```
+
+`-f FILE` 在用法串里，`sparse file not allowed` 也在里面，说明 `loadenv` 模块是编译进去的，
+两条错误路径都真实存在。
+
+即便如此，入口 A 仍然把 `save_env` 的返回值当条件：**清不掉标志位就不启动试验内核**，
+所以万一以后 `-f` 或 blocklist 再出问题，最坏结果是"试验槽永远不生效"，不会变成重启循环。
+
 ### 协议
 
 | 角色 | 动作 |
