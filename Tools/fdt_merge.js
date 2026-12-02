@@ -152,6 +152,9 @@ function setProp(node, name, buf) {
   node.props.push([name, buf]);
 }
 function wireConsys(root) {
+  // A/B reference trees are staged with NO_CONSYS_WIRING=1 so they stay a
+  // byte-for-byte copy of what the 6.12 kernel boots with.
+  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
   const consys = findPath(root, ["consys@18070000"]);
   if (!consys) return "no consys node";
   const regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);

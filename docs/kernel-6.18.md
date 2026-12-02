@@ -200,3 +200,46 @@ Because the base tree has no reset provider for CONSYS (its `toprgu` keeps the
 vendor compatible), `consys_hw_reset_bit_set()` and `consys_set_if_pinmux()`
 write TOPRGU / IOCFG themselves, exactly like stock: `0x10007018`, bit 12,
 key `0x88000000` (the sequence mainline `mtk_wdt.c` uses).
+
+## Config parity with the 6.12 build
+
+`kernel/6.18/config.fragment` carries everything the 6.12 build had that the
+6.18 defconfig does not, each block with the reason and the source it came
+from. The list below is the audit trail; the fragment is the source of truth.
+
+| Block | Why | Source |
+|---|---|---|
+| EFI stub (`EFI`, `EFI_STUB`, `EFI_GENERIC_STUB`, `EFI_ARMSTUB_DTB_LOADER`, `EFI_PARAMS_FROM_FDT`, `EFI_ESRT`, `EFI_EARLYCON`, `EFI_VARS_PSTORE`, `EFIVAR_FS`) | GRUB refuses a kernel without a PE/COFF header; it is also what `CONFIG_DMI` needs on arm64 | GRUB `loader/efi/linux.c:106`, `kernel/6.12.115/patches/0006` |
+| `PCI`, `PCI_MSI`, `DMI_SYSFS`, `FW_CFG_SYSFS*` | fnOS identifies the machine through SMBIOS/DMI; without it sysinfo crashes and the Web API answers 502 | `0006` |
+| `SCSI`, `BLK_DEV_SD`, `MD`, `BLK_DEV_DM`, `DM_*`, `TARGET_CORE`, `BTRFS_FS`, `QUOTA`, `QFMT_*`, ext4 ACL/security | fnOS storage stack | `0007` |
+| legacy iptables NAT/filter/mangle | 6.18 moved them behind `NETFILTER_XTABLES_LEGACY` / `IP_NF_IPTABLES_LEGACY`; nftables NAT alone is not parity with 6.12 | `net/ipv4/netfilter/Kconfig:14-22` |
+| `SYSFB`, `SYSFB_SIMPLEFB`, `DRM_SIMPLEDRM` | without an fbdev driver nothing can be printed to the panel, so a booting kernel looks like a hang | the flat DT's `simple-framebuffer` node |
+| `NVMEM_MTK_EFUSE` | the MT8183 DSI PHY reads calibration from efuse | `mt8183.dtsi` `mipi_tx0` |
+| `RTC_DRV_MT6397` | `wmt_detect_pwr.c` takes a vendor-only `mtk_rtc.h` path unless this is `=y` | cosmo's own config |
+
+Deliberate differences from 6.12, with the reason:
+
+- `MTK_COMBO`, `MTK_COMBO_CHIP_CONSYS_6771`, `WLAN_DRV_BUILD_IN`, `MTK_BTIF`,
+  `A3_CONSYS_PWR`: the abandoned vendor gen3 glue; the 6.18 port uses cosmo's
+  `MTK_WCN_CONSYS`/`MTK_WCN_GEN3`/`MTK_WCN_BT_HCI`.
+- `CFG80211_WEXT` / `WEXT_CORE` / `WEXT_PROC`: cosmo ships the stack with WEXT
+  off (the vendored `gl_init.c` / `gl_cfg80211_compat.c` have both paths
+  guarded); enabling it compiles code paths cosmo never tested.
+- `CRC32_SLICEBY8`, `LIBCRC32C`, `CRC64_ROCKSOFT`, `GENERIC_VDSO_TIME_NS`,
+  `RODATA_FULL_DEFAULT_ENABLED`: symbols removed or renamed in 6.18. `CRC32`
+  now provides crc32c as well (`lib/crc/Kconfig:56`).
+- `PROC_PID_CPUSET`, `SYSFS_SYSCALL`: deprecated; `CPUSETS_V1` is off and
+  `SYSFS_SYSCALL` defaults to n.
+
+## Device trees in the bundle
+
+| File | Contents |
+|---|---|
+| `a3.dtb` | **booted by GRUB.** The vendor blob (`a3-v186-tgpio.dtb`) + LK reserved-memory merge + the three CONSYS supplies |
+| `a3-stock.dtb` | the same base tree **without** the supply injection - the byte-for-byte tree the 6.12 kernel boots with (`bb45ac3e…`), for A/B |
+| `a3-custom.dtb` | compiled from `mt6771-oppo-a3.dts`, kept for comparison only |
+| `a3-otg.dtb`, `a3-host.dtb` | `a3.dtb` with `dr_mode` switched |
+| `a3-mainline.dtb` | the experimental `mt8183.dtsi` board file |
+
+The invariant `a3.dtb` = `a3-stock.dtb` + exactly the three supply properties is
+checked by the verifier after every build.

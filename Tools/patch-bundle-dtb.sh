@@ -70,7 +70,9 @@ fi
 # split into "device tree" vs "kernel" without rebuilding anything.
 if [ -f "$BLOB" ]; then
   cp "$BLOB" "$BOOT/.stock.dtb"
-  node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/.stock.dtb" "$LKDTB" "$BOOT/a3-stock.dtb"
+  # NO_CONSYS_WIRING keeps this tree exactly what 6.12 boots with, so an A/B
+  # against a3.dtb isolates the supply injection and nothing else.
+  NO_CONSYS_WIRING=1 node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/.stock.dtb" "$LKDTB" "$BOOT/a3-stock.dtb"
   rm -f "$BOOT/.stock.dtb"
   echo "   a3-stock.dtb staged (known-good 6.12 tree + LK merge)"
 fi
