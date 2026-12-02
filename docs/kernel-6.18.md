@@ -163,9 +163,18 @@ switch (`&ssusb`, peripheral default), DSI panel (`oppo,a3-nt36672` on
 `mediatek,mt8183-pinctrl`, and the reserved-memory regions that belong to our
 software stack (SSPM/SCP share, CONSYS EMI).
 
-Deliberately absent, because a hardware fact is missing rather than because it
-was forgotten: touch and charger nodes (the i2c bus and slave address are not
-in the stock DTS and the vendor driver had them compiled in), and GPU/audio.
+Touch and charger are described with facts from the OPPO A3 Android 8.1 kernel
+source (`oppo-source/A3-8.1-kernel-source`, `oppo6771_18611.dts`):
+`nova_nt36672@62` on `&i2c0` (0x11007000, SDA GPIO82 / SCL GPIO83) and
+`bq25890h-charger@6a` on the controller at 0x11017000. Watch the labels: MT6771
+calls 0x11017000 controller 5 while mt8183.dtsi calls it `i2c11` (its clocks are
+still named I2C5), so the charger sits on `&i2c11`. Both drivers poll when no
+interrupt is described, and the touch driver drives reset/IRQ itself on the same
+pins the vendor DT lists (GPIO42 output, GPIO1 input).
+
+Deliberately absent: the fuel-gauge/battery profile (the vendor board file
+carries a per-model battery table behind an mfd cell that is not instantiated
+from DT yet) and GPU/audio.
 
 LK's own carve-outs (ATF, TEE, SPM, SCP, modem, framebuffer, ccci, vpu) are not
 declared there: `Tools/patch-bundle-dtb.sh` merges them out of

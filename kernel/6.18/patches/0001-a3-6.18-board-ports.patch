@@ -80,10 +80,10 @@ index b50799b2a..3e4894442 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
 new file mode 100644
-index 000000000..01721fcbe
+index 000000000..921a340fe
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dts
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,408 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) - mainline-style board file.
@@ -373,8 +373,63 @@ index 000000000..01721fcbe
 +				 <PINMUX_GPIO121__FUNC_GPIO121>;
 +		};
 +	};
++
++	/*
++	 * i2c buses used by the touch panel and the charger. The stock pin table
++	 * already leaves these pins at mode 1 (decoded from the odmdtbo
++	 * gpio_init_default: GPIO48/49 and GPIO82/83, mode 1, no internal pull),
++	 * so the states below repeat the same mux and add nothing else.
++	 */
++	i2c0_pins: i2c0-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
++				 <PINMUX_GPIO83__FUNC_SCL0>;
++		};
++	};
++
++	i2c5_pins: i2c5-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
++				 <PINMUX_GPIO49__FUNC_SDA5>;
++		};
++	};
 +};
 +
++
++
++/*
++ * Touch and charger. Facts from the OPPO A3 Android 8.1 kernel source
++ * (oppo-source/A3-8.1-kernel-source, oppo6771_18611.dts):
++ *   touch   - nova_nt36672@62 under &i2c0,  i2c@11007000, SDA GPIO82 / SCL GPIO83
++ *   charger - bq25890h-charger@6a under &i2c5, i2c@11017000, SCL GPIO48 / SDA GPIO49
++ *
++ * The vendor's i2c5 is mt8183.dtsi's i2c11: MT6771 and MT8183 number the
++ * controllers differently (0x11017000 is controller 5 on MT6771 and 11 on
++ * MT8183), so the charger hangs off the label that carries the right address.
++ * Both drivers poll when no interrupt is described, and the touch driver drives
++ * reset/IRQ itself (GPIO42 output, GPIO1 input - same pins the vendor DT lists).
++ */
++&i2c0 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c0_pins>;
++
++	touchscreen@62 {
++		compatible = "nova-nt36672";
++		reg = <0x62>;
++	};
++};
++
++&i2c11 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c5_pins>;
++
++	charger@6a {
++		compatible = "ti,bq25890";
++		reg = <0x6a>;
++	};
++};
 +
 +/*
 + * SCP: mt8183.dtsi wants a scp_mem_reserved carve-out that no board
@@ -430,14 +485,10 @@ index 000000000..01721fcbe
 +/*
 + * TODO - not described yet, on purpose:
 + *
-+ *  - Touch. drivers/input/touchscreen/a3-nt36672.c binds "nova-nt36672" on an
-+ *    i2c bus, but the stock overlays show this model ships more than one touch
-+ *    vendor (oppo,tp_noflash / mediatek,cap_touch@0x5d / Goodix-gt9886@0x5d),
-+ *    so the bus and slave address have to be read off the device before a node
-+ *    can be written. A guessed address binds nothing and looks like a driver
-+ *    bug.
-+ *  - Charger (bq24190) and the fuel gauge: same problem, the i2c bus/address
-+ *    are not in the stock DTS (the vendor driver has them compiled in).
++ *  - Fuel gauge / battery profile: the vendor board file carries a per-model
++ *    battery table (bat_setting/oppo_17331_mt6771_battery_prop_ext.dtsi) that
++ *    drivers/power/supply/a3_battery.c expects through the mfd cell; wiring it
++ *    up needs the cell to be instantiated from DT first.
 + *  - GPU (panfrost needs the MFG power domains; CONFIG_A3_GPU_PWR exists for
 + *    the flat DTB path) and audio.
 + */
