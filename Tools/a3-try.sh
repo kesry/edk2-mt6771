@@ -248,10 +248,20 @@ if [ "$ACTION" = status ]; then
 	else
 		echo "a3-try: no grubenv on the ESP"
 	fi
+	# Both files matter: GRUB boots /boot/new/Image and prefers /boot/new/a3.dtb,
+	# falling back to /boot/a3.dtb when the slot has no dtb of its own.
 	if [ -f /boot/new/Image ]; then
-		echo "trial slot   /boot/new/Image present"
+		echo "trial kernel /boot/new/Image present"
 	else
-		echo "trial slot   /boot/new/Image missing"
+		echo "trial kernel /boot/new/Image MISSING - arming would boot /boot/Image"
+	fi
+	if [ -f /boot/new/a3.dtb ]; then
+		echo "trial dtb    /boot/new/a3.dtb present"
+	elif [ -f /boot/a3.dtb ]; then
+		echo "trial dtb    /boot/new/a3.dtb missing, GRUB will use /boot/a3.dtb"
+	else
+		echo "trial dtb    neither /boot/new/a3.dtb nor /boot/a3.dtb - GRUB would"
+		echo "             fall back to the ESP dtb, which is paired with 6.12"
 	fi
 	umount "$MNT"
 	exit 0

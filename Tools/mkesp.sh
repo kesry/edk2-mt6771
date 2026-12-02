@@ -126,6 +126,7 @@ menuentry "A) A3 kernel (trial slot when armed)" {
     if search --no-floppy --file --set=root /boot/Image; then
         set a3slot=/boot/Image
         set a3dtb=/boot/a3.dtb
+        set a3mark=test
         if [ "$a3trial" = "1" ]; then
             # Clear first, boot second, and only boot if clearing worked.
             #
@@ -140,6 +141,7 @@ menuentry "A) A3 kernel (trial slot when armed)" {
                 if [ -f /boot/new/Image ]; then
                     set a3slot=/boot/new/Image
                     set a3dtb=/boot/new/a3.dtb
+                    set a3mark=trial
                     echo "A3: trial armed, booting /boot/new/Image once"
                 else
                     echo "A3: trial armed but /boot/new/Image is missing, using /boot/Image"
@@ -148,12 +150,18 @@ menuentry "A) A3 kernel (trial slot when armed)" {
                 echo "A3: cannot clear the trial flag - refusing to boot the trial kernel"
             fi
         fi
+        # Device tree for whichever slot was picked. /boot/new/a3.dtb belongs to
+        # the kernel under test; if it is missing, /boot/a3.dtb (the rootfs one)
+        # is still a far better match than the ESP dtb, which is paired with the
+        # released 6.12 kernel on the ESP.
         if [ -f "$a3dtb" ]; then
             devicetree "$a3dtb"
+        elif [ -f /boot/a3.dtb ]; then
+            devicetree /boot/a3.dtb
         else
             devicetree ($a3esp)/a3.dtb
         fi
-        linux "$a3slot" a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux "$a3slot" a3_kernel=$a3mark root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "A3: /boot/Image not found, booting the ESP kernel"
         devicetree ($a3esp)/a3.dtb

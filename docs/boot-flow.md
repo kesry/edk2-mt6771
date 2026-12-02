@@ -355,6 +355,36 @@ printf '1' | dd of="$ENVF" bs=1 seek=$((off + 8)) conv=notrunc
 
 **老 ESP（1024 字节 grubenv）会被拒绝，不会自动修。** 半修好的 envblk 比没武装更糟。
 
+
+### 试验槽需要哪两个文件
+
+```
+/boot/new/Image     新内核（必须有，否则 GRUB 清掉标志位后照样启动 /boot/Image）
+/boot/new/a3.dtb    配对的设备树（可选）
+```
+
+设备树的回退顺序（`Tools/mkesp.sh` 菜单 A）：
+
+```
+/boot/new/a3.dtb  →  /boot/a3.dtb  →  ($a3esp)/a3.dtb
+```
+
+**不能直接掉到 ESP 那棵树**：ESP 上的 `a3.dtb` 是配 6.12 的，拿来启动 6.18 只会失败。
+所以 `a3-try --status` 会把这两个文件都报出来：
+
+```
+trial kernel /boot/new/Image present
+trial dtb    /boot/new/a3.dtb missing, GRUB will use /boot/a3.dtb
+```
+
+另外 cmdline 会标明启动的是哪个槽，`dmesg | grep a3_kernel` 一看就知道：
+
+| 槽 | `a3_kernel=` |
+|---|---|
+| `/boot/Image`（已知可用） | `test` |
+| `/boot/new/Image`（试验） | `trial` |
+| ESP 上的 6.12（兜底） | `rollback` |
+| `/boot/Image.prev` | `prev` |
 ### 用法
 
 ```sh
