@@ -381,10 +381,11 @@ trial dtb    /boot/new/a3.dtb missing, GRUB will use /boot/a3.dtb
 
 | 槽 | `a3_kernel=` |
 |---|---|
-| `/boot/Image`（已知可用） | `test` |
-| `/boot/new/Image`（试验） | `trial` |
+| `/boot/Image`（已知可用） | `prod` |
+| `/boot/new/Image`（试验） | `test` |
 | ESP 上的 6.12（兜底） | `rollback` |
 | `/boot/Image.prev` | `prev` |
+
 ### 用法
 
 ```sh

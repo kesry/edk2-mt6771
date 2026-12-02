@@ -126,7 +126,7 @@ menuentry "A) A3 kernel (trial slot when armed)" {
     if search --no-floppy --file --set=root /boot/Image; then
         set a3slot=/boot/Image
         set a3dtb=/boot/a3.dtb
-        set a3mark=test
+        set a3mark=prod
         if [ "$a3trial" = "1" ]; then
             # Clear first, boot second, and only boot if clearing worked.
             #
@@ -141,7 +141,8 @@ menuentry "A) A3 kernel (trial slot when armed)" {
                 if [ -f /boot/new/Image ]; then
                     set a3slot=/boot/new/Image
                     set a3dtb=/boot/new/a3.dtb
-                    set a3mark=trial
+                    # the kernel under test
+                    set a3mark=test
                     echo "A3: trial armed, booting /boot/new/Image once"
                 else
                     echo "A3: trial armed but /boot/new/Image is missing, using /boot/Image"
