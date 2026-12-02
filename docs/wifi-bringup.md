@@ -447,3 +447,39 @@ dangling refs: none
 
 两者现象相似（都是黑屏），但 `a0c6abc` 是启动流程根本没结束，`22879b6` 是会进系统的。
 区分方法只有等足够久 + 看能否联网/串口有输出。
+
+## 8. 进展记录（2026-12-03）
+
+### 已解决：ROM 补丁下载
+
+`WMT_PATCH_FRAG_LAST` 在这颗 ROM 上是 **0x2**，不是厂商代码里的 `0x3`。
+flag=3 被芯片当作非法值拒绝并触发 assert，所以最后一个分片永远没有被确认。
+改成 0x2 之后两个补丁都完整下载（`patch dwn:0 frag(315,94) ok` / `frag(230,306) ok`），
+`init_table_3`（WMT reset）随之通过。
+
+### 已定位：wlan probe 进不去的两道门
+
+1. `opfunc_wlan_probe` 只实现了 SDIO 分支，BTIF 直接落到 `else` 报
+   `not implemented yet hifType: 0x2`。厂商有一个 BTIF 分支：保持 BT 在 BTIF，
+   临时切 SDIO 给 SDIO2 槽上电再调用 probe。移植后该错误消失。
+
+2. **wlan 驱动的所有 DBGLOG 原本被编译掉了**：`include/debug.h:38` 是
+   `#define DBG_DISABLE_ALL_LOG 1`，于是 `DBGLOG(...)` 全部展开成
+   `do { } while (false)`。这就是 probe 返回 -1 却一条日志都没有的原因——
+   那些错误字符串从来没进过二进制。改成 0 之后驱动才具备"说话"的能力，
+   日志量由 `/proc/net/wlan/dbgLevel` 控制（写 `0xff:0x3` 开全部模块 TRACE）。
+
+### 当前卡点
+
+`wlanProbe()` 已经走过 `glBusInit()` / `wlanNetCreate()` / `glBusSetIrq()`
+（`gl_init.c:2269` 的 `update_driver_loaded_status(0)` 在它们之后），
+之后返回 -1。具体原因等 DBGLOG 打开后的日志。
+
+### 已确认但非致命的差异
+
+- 实际启动的 DTB（由 `fdt_merge.js` 从厂商 blob 合并）里 wifi 节点的
+  `clocks = <&topckgen 78>` 是厂商旧编号，主线不认，内核报
+  `of_clk_hw_onecell_get: invalid index 78`。驱动里该错误的
+  `return PTR_ERR(...)` 被注释掉了，所以不影响 probe。
+  主线 DTS 写的正确值是 `<&infracfg CLK_INFRA_CQ_DMA>`。
+- wifi 节点的 `reg`（4 段）与 `interrupts`（2 个 SPI）与实际 DTB 完全一致，不是失败原因。
