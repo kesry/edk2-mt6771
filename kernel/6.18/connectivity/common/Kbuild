@@ -5,6 +5,14 @@ ccflags-y += -D CONFIG_MTK_WCN_ARM64 -D WMT_IDC_SUPPORT=0 -D MTK_WCN_WMT_STP_EXP
 ccflags-y += -D MTK_WCN_SOC_CHIP_SUPPORT -D MTK_WCN_WLAN_GEN3
 ccflags-y += -D WMT_PLAT_ALPS=1 -D WMT_UART_RX_MODE_WORK=0 -D WMT_SDIO_MODE=1 -D WMT_CREATE_NODE_DYNAMIC=1
 ccflags-y += -D WMT_DBG_SUPPORT=1 -D CFG_WMT_STEP
+# The WMT core logs through WMT_INFO_FUNC / WMT_ERR_FUNC, and those macros compile to
+# nothing unless DEBUG_LOGGING is defined (common_main/include/wmt_exp.h:44-83, the
+# stock tree ships with "//#define DEBUG_LOGGING"). Without it the whole core layer is
+# silent - not just info, errors too - which is why the first CONSYS bring-up on this
+# board produced a firmware assert with no explanation: only the STP layer and the
+# platform layer printed anything. Keep this on while WiFi is being brought up; it is
+# three -D worth of text and can be dropped once the stack is stable.
+ccflags-y += -D DEBUG_LOGGING
 ccflags-y += -include $(src)/../include/wcn_compat.h
 ccflags-y += -I$(src) -I$(src)/common_main/linux/include -I$(src)/common_main/linux/pri/include
 ccflags-y += -I$(src)/common_main/platform/include -I$(src)/common_main/core/include
