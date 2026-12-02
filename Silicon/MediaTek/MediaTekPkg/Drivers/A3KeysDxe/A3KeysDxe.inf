@@ -11,8 +11,6 @@
 
 [Packages]
   MdePkg/MdePkg.dec
-  # UefiBootManagerLib.h lives here; it is what declares
-  # EfiBootManagerUpdateConsoleVariable().
   MdeModulePkg/MdeModulePkg.dec
   MediaTekPkg/MediaTekPkg.dec
 
@@ -25,7 +23,6 @@
   PrintLib
   TimerLib
   UefiBootServicesTableLib
-  UefiBootManagerLib
   UefiDriverEntryPoint
   UefiRuntimeServicesTableLib
   UefiLib
