@@ -39,6 +39,9 @@ case "$KCC" in
     ;;
 esac
 SRC=$PWD/work/linux-$KVER
+# Set when we build the DTB from our patched source; empty if a cached kernel
+# skipped the compile. staging falls back to the stock blob in that case.
+OUR_DTB=""
 PKG=$PWD/work/patches
 # Kernel inputs that belong to this board live in the repository, under
 # kernel/<version>/. They used to be cloned from kesry/mainline-linux-mt6771 on
