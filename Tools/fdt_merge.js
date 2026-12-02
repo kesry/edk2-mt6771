@@ -297,6 +297,48 @@ function wireMmcTiming(root) {
   return added.length ? added.join(" ") : "already present";
 }
 
+// ---------------------------------------------------------------------------
+// PMIC: mediatek,mt6357 in the tree, MT6358 in the silicon.
+//
+// The merged tree carries
+//
+//   pwrap@1000d000/mt6358-pmic   compatible = "mediatek,mt6357"
+//
+// and the node name has been right all along. Measured on the device through the
+// pwrap regmap:
+//
+//   A3 PMIC[vcn28 on] SWCID=0x5820 (id 0x58)
+//
+// 0x58 is MT6358_CHIP_ID (include/linux/mfd/mt6397/core.h:19). Getting that wrong
+// costs three things at once:
+//
+//   mt6397-core    builds mt6357_devs cells instead of mt6358_devs
+//   mt6357-regulator  uses the MT6357 register map, which sits exactly 0x200 below
+//                     the MT6358 one (VCN18_CON0 0x1a58 vs 0x1c58, VCN33_CON0_1
+//                     0x1b2a vs 0x1d2a, VCN28_CON0 0x1b88 vs 0x1d88), so every
+//                     regulator write lands on an unrelated register and the
+//                     VCN18/VCN28/VCN33 rails never come up
+//   mtk-pmic-wrap  picks pmic_mt6357 (caps = 0) instead of pmic_mt6358
+//                     (PWRAP_SLV_CAP_SPI | PWRAP_SLV_CAP_DUALIO) and the wrong
+//                     dew_regs
+//
+// Evidence that the MT6358 map is the real one: writing 0x1d1e (the MT6358
+// VCN33_OP_EN) changed that register from 0x1 to 0x3, while the MT6357 address
+// 0x1b1e never moved.
+//
+// This is what kept RF calibration from answering: the connectivity core rail
+// (VCN18) read 0x0 because it was being read, and written, 0x200 low.
+function wirePmicMfd(root) {
+  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
+  const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+  if (!pmic) return "no mt6358-pmic node";
+  const cur = pmic.props.find(([n]) => n === "compatible");
+  const now = cur ? cur[1].toString("latin1").replace(/\0/g, "") : "(none)";
+  if (now === "mediatek,mt6358") return "already mediatek,mt6358";
+  setProp(pmic, "compatible", Buffer.from("mediatek,mt6358\0", "latin1"));
+  return now + " -> mediatek,mt6358";
+}
+
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -358,11 +400,13 @@ function main() {
     added++;
   }
 
+  const pmic = wirePmicMfd(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
+  console.log(`pmic mfd     : ${pmic}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
   return 0;
