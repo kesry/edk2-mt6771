@@ -192,16 +192,6 @@ fi
 
 if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" Image; then
 
-# Build the board DTB from OUR patched source, not the stock blob. The source is
-# a decompilation of the stock DTB plus our CONSYS/WDT/DIR fixes, so it keeps all
-# LK/board properties while carrying the changes the cosmo WiFi stack needs
-# (consys memory-region, reset, vcn supplies, mt8183-wdt compatible).
-if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS"      arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb; then
-  echo "ERROR: failed to build mt6771-oppo-a3.dtb" >&2
-  exit 1
-fi
-OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
-[ -f "$OUR_DTB" ] || { echo "ERROR: $OUR_DTB missing" >&2; exit 1; }
 
   # Image-link diagnostics: objcopy reports "file truncated" when vmlinux
   # carries sections it cannot lay out (a .got.plt/.rela.dyn pair means some
@@ -220,6 +210,17 @@ OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
   ${CROSS_COMPILE}readelf -r vmlinux 2>/dev/null | head -40 || true
   exit 1
 fi
+
+# Build the board DTB from OUR patched source, not the stock blob. The source is
+# a decompilation of the stock DTB plus our CONSYS/WDT/DIR fixes, so it keeps all
+# LK/board properties while carrying the changes the cosmo WiFi stack needs
+# (consys memory-region, reset, vcn supplies, mt8183-wdt compatible).
+if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS"      arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb; then
+  echo "ERROR: failed to build mt6771-oppo-a3.dtb" >&2
+  exit 1
+fi
+OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
+[ -f "$OUR_DTB" ] || { echo "ERROR: $OUR_DTB missing" >&2; exit 1; }
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" modules
 
 
