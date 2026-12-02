@@ -328,6 +328,16 @@ if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
   echo "   packaged tools/a3_peek.ko"
 fi
 
+# a3-try ships with the bundle: install.sh copies it from ./tools, which is the only
+# path it can rely on (SELF_ROOT is a build-time variable and does not exist on the
+# device).
+if [ -f "$SELF_ROOT/Tools/a3-try.sh" ]; then
+  mkdir -p "$STAGE/tools"
+  cp "$SELF_ROOT/Tools/a3-try.sh" "$STAGE/tools/a3-try"
+  chmod +x "$STAGE/tools/a3-try"
+  echo "   packaged tools/a3-try"
+fi
+
 if [ -n "$FNOS_KO" ] && [ -f "$FNOS_KO" ]; then
   mkdir -p "$STAGE/fnnas"
   cp "$FNOS_KO" "$STAGE/fnnas/trim_acl_shim.ko"
@@ -372,8 +382,11 @@ if [ ! -f "$R/boot/Image" ]; then
   cp -v boot/a3.dtb       "$R/boot/a3.dtb"
   echo "   no previous kernel found, this build is now /boot/Image"
 fi
-if [ -f "$SELF_ROOT/Tools/a3-try.sh" ]; then
-  install -m 0755 "$SELF_ROOT/Tools/a3-try.sh" "$R/usr/local/sbin/a3-try" 2>/dev/null || true
+# a3-try ships in the bundle; SELF_ROOT is a build-time variable and does not
+# exist here, so the path is relative to the unpacked bundle.
+if [ -f tools/a3-try ]; then
+  install -m 0755 tools/a3-try "$R/usr/local/sbin/a3-try"
+  echo "   installed /usr/local/sbin/a3-try (arms the trial slot)"
 fi
 echo "   installed to /boot/new; run 'a3-try' then reboot to test it"
 if [ -f boot/a3-otg.dtb ]; then cp -v boot/a3-otg.dtb "$R/boot/a3-otg.dtb"; fi

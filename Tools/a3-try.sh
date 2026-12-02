@@ -82,11 +82,21 @@ TMP="$ENVF.new"
 	grep -av '^#' "$ENVF" | grep -av '^[[:space:]]*$' | grep -av '^a3trial=' || true
 	printf 'a3trial=%s\n' "$VALUE"
 } > "$TMP"
-# pad to the original size with '#', the format GRUB writes
+# pad to the original size with '#', the format GRUB writes. One shot, not a
+# byte-at-a-time loop: this runs on the phone over a FAT partition.
 WANT=$(wc -c < "$ENVF")
-while [ "$(wc -c < "$TMP")" -lt "$WANT" ]; do
-	printf '#' >> "$TMP"
-done
+PAD=$((WANT - $(wc -c < "$TMP")))
+if [ "$PAD" -gt 0 ]; then
+	printf '%*s' "$PAD" '' | tr ' ' '#' >> "$TMP"
+fi
+GOT=$(wc -c < "$TMP")
+if [ "$GOT" -ne "$WANT" ]; then
+	echo "a3-try: refusing to write a $GOT byte envblk (expected $WANT) -" >&2
+	echo "        GRUB's save_env needs the file to occupy exactly one cluster." >&2
+	rm -f "$TMP"
+	umount "$MNT" 2>/dev/null
+	exit 1
+fi
 mv "$TMP" "$ENVF"
 sync
 umount "$MNT"

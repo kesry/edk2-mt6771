@@ -56,14 +56,21 @@ trap 'rm -rf "$WORK"' EXIT
 
 cat > "$WORK/grub.cfg" <<'GRUBCFG'
 set timeout=8
-set default="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
 
-# If entry A returns an error - 'linux /boot/Image' cannot open or load the file -
-# GRUB re-runs the entries named in 'fallback' in the SAME boot
-# (grub-core/normal/menu.c:416-448). It is the same entry on purpose: A uses the flag
-# below to take its ESP branch on the retry, so no fourth entry is needed.
-# The fallback value is consumed on first use, so this retries exactly once.
-set fallback="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
+# The entry A title, spelled out three times on purpose: 'default' and 'fallback'
+# are matched against the menuentry title as a literal string, so a rename in one
+# place silently breaks the other two. Keep these three identical:
+#   set default= / set fallback= / menuentry "..."
+# (GRUB does expand variables in menuentry titles, but relying on that would make a
+# typo in the title boot nothing at all, which is worse than repeating it.)
+set default="A) A3 kernel (trial slot when armed)"
+
+# If entry A returns an error - 'linux' cannot open or load the file - GRUB re-runs
+# the entries named here in the SAME boot (grub-core/normal/menu.c:416-448) and then
+# clears the variable, so it retries exactly once. Entry A takes its ESP branch on
+# the retry, which is what turns a broken /boot/Image into a bootable system without
+# touching the disk.
+set fallback="A) A3 kernel (trial slot when armed)"
 
 # Device this config was loaded from, i.e. the ESP. Captured before any 'search',
 # because 'search --set=root' repoints $root at the rootfs. Paths that must land on
@@ -72,16 +79,17 @@ set a3esp=$root
 set a3fb=0
 
 # ---------------------------------------------------------------------------
-# A) Normal boot: the kernel in the root filesystem /boot.
+# A) Normal boot.
 #
-# Two ways to end up on the ESP kernel instead, both without writing anything to
-# disk, so every power-on starts here again:
-#   - /boot/Image is missing            -> the else branch below boots it directly
-#   - /boot/Image exists but won't load -> 'linux' errors, GRUB's fallback re-runs
-#                                          this entry with a3fb=1
+# Three ways the ESP kernel can end up being booted instead, and the reason each one
+# exists:
+#   - the trial flag is 0                 -> /boot/Image is the one we trust
+#   - /boot/new/Image is missing          -> nothing to try, stay on /boot/Image
+#   - 'linux' fails to load /boot/Image   -> GRUB's fallback re-runs this entry with
+#                                            a3fb=1, which takes the ESP branch
 #
-# A kernel that loads and then panics is NOT covered: 'linux' already succeeded, so
-# GRUB never sees the panic. That case needs a persistent success marker.
+# A kernel that loads and then hangs is covered by the trial flag instead: it is
+# cleared *before* the handover, so such a kernel is never tried twice.
 # ---------------------------------------------------------------------------
 menuentry "A) A3 kernel (trial slot when armed)" {
     insmod part_gpt
@@ -105,8 +113,11 @@ menuentry "A) A3 kernel (trial slot when armed)" {
     # a3_counter fail: check_blocklists returns "sparse file not allowed".
     set a3trial=0
     if [ -f ($a3esp)/boot/grub/grubenv ]; then
-        set envfile=($a3esp)/boot/grub/grubenv
-        load_env a3trial
+        # -f names the file explicitly. There is no "envfile" variable: loadenv.c
+        # open_envblk_file() takes state[0].arg, else $prefix/grubenv - and $prefix
+        # is whatever the firmware started GRUB from, which is not something this
+        # config should depend on.
+        load_env -f ($a3esp)/boot/grub/grubenv a3trial
     fi
     if [ "$a3trial" = "" ]; then
         set a3trial=0
@@ -116,24 +127,33 @@ menuentry "A) A3 kernel (trial slot when armed)" {
         set a3slot=/boot/Image
         set a3dtb=/boot/a3.dtb
         if [ "$a3trial" = "1" ]; then
-            if [ -f /boot/new/Image ]; then
-                echo "A3: trial slot armed, booting /boot/new/Image once"
-                set a3slot=/boot/new/Image
-                set a3dtb=/boot/new/a3.dtb
-                set a3trial=0
-                save_env a3trial
+            # Clear first, boot second, and only boot if clearing worked.
+            #
+            # save_env returns an error when the envblk cannot be written back
+            # (check_blocklists -> "sparse file not allowed"). Ignoring that would
+            # be the one failure mode that matters: the flag would survive and the
+            # trial kernel would be retried forever, which is exactly what this
+            # whole mechanism exists to prevent. Failing the save therefore keeps
+            # the known-good kernel instead of gambling.
+            set a3trial=0
+            if save_env -f ($a3esp)/boot/grub/grubenv a3trial; then
+                if [ -f /boot/new/Image ]; then
+                    set a3slot=/boot/new/Image
+                    set a3dtb=/boot/new/a3.dtb
+                    echo "A3: trial armed, booting /boot/new/Image once"
+                else
+                    echo "A3: trial armed but /boot/new/Image is missing, using /boot/Image"
+                fi
             else
-                echo "A3: trial armed but /boot/new/Image is missing, using /boot/Image"
-                set a3trial=0
-                save_env a3trial
+                echo "A3: cannot clear the trial flag - refusing to boot the trial kernel"
             fi
         fi
-        if [ -f $a3dtb ]; then
-            devicetree $a3dtb
+        if [ -f "$a3dtb" ]; then
+            devicetree "$a3dtb"
         else
             devicetree ($a3esp)/a3.dtb
         fi
-        linux $a3slot a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+        linux "$a3slot" a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     else
         echo "A3: /boot/Image not found, booting the ESP kernel"
         devicetree ($a3esp)/a3.dtb
@@ -237,19 +257,32 @@ mkfs.vfat -F32 -s 8 -n A3ESP "$OUT" >/dev/null
 
 mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
+
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
-# grubenv: one whole 4096-byte cluster, so save_env's blocklist covers the file
-# exactly. Seeded with a3trial=0; Tools/a3-try.sh sets it to 1 to arm the trial.
-printf '# GRUB Environment Block\n' > "$WORK/grubenv"
-printf 'a3trial=0\n' >> "$WORK/grubenv"
-while [ "$(wc -c < "$WORK/grubenv")" -lt 4096 ]; do
-  printf '#' >> "$WORK/grubenv"
-done
-mcopy -o -i "$OUT" "$WORK/grubenv"   ::/boot/grub/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
+
+# grubenv: one whole 4096-byte cluster, so save_env's blocklist covers the file
+# exactly (grub-core/commands/loadenv.c check_blocklists wants total_length ==
+# file size; anything smaller is reported as "sparse file not allowed").
+# Seeded with a3trial=0; Tools/a3-try.sh sets it to 1 to arm the trial and GRUB
+# clears it again before handing over to the kernel.
+# Created here, before the mcopy below that puts it on the ESP.
+ENV_SIZE=4096
+printf '# GRUB Environment Block\n' > "$WORK/grubenv"
+printf 'a3trial=0\n' >> "$WORK/grubenv"
+PAD=$((ENV_SIZE - $(wc -c < "$WORK/grubenv")))
+if [ "$PAD" -gt 0 ]; then
+  printf '%*s' "$PAD" '' | tr ' ' '#' >> "$WORK/grubenv"
+fi
+[ "$(wc -c < "$WORK/grubenv")" -eq "$ENV_SIZE" ] || {
+  echo "grubenv is $(wc -c < "$WORK/grubenv") bytes, expected $ENV_SIZE" >&2
+  exit 1
+}
+mcopy -o -i "$OUT" "$WORK/grubenv"   ::/boot/grub/grubenv
+
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
 if [ -n "$RAMOOPSDTB" ] && [ -f "$RAMOOPSDTB" ]; then
   mcopy -i "$OUT" "$RAMOOPSDTB"      ::/a3-rmem.dtb
