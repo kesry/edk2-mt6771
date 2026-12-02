@@ -1,48 +1,88 @@
 #!/bin/sh
 # Arm the GRUB trial slot from the running system.
 #
-#   a3-try            # arm: the next boot tries /boot/new/Image exactly once
-#   a3-try --clear    # disarm
-#   a3-try --status   # show what the ESP says
+#   a3-try            arm: the next boot tries /boot/new/Image exactly once
+#   a3-try --clear    disarm
+#   a3-try --status   show what the ESP currently says
 #
-# The flag is a3trial in the ESP's grubenv. GRUB reads it at menu time and clears
-# it before handing over (Tools/mkesp.sh), so a kernel that hangs - even before the
-# first userspace process - is never tried twice: the boot after it goes back to
-# /boot/Image.
+# The flag is a3trial in the ESP's grubenv. GRUB reads it at menu time and clears it
+# *before* handing over to the kernel (Tools/mkesp.sh, menu entry A), so a kernel that
+# dies - even before the first userspace process - is tried exactly once and the boot
+# after it goes back to /boot/Image.
 #
-# Why a FAT file and not a raw partition: GRUB has no command that writes raw
-# sectors. save_env is its only write path and it requires the envblk file's
-# blocklist to cover exactly the file size, which is why mkesp.sh formats the ESP
-# with 4096-byte clusters and writes a 4096-byte grubenv.
+# Why a FAT file and not a raw partition: GRUB has no command that writes raw sectors.
+# save_env is its only write path, and save_env refuses a file whose allocated size
+# does not equal its length:
+#
+#   grub-core/commands/loadenv.c  check_blocklists()
+#     if (total_length != grub_file_size (file))
+#       return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
+#
+# On FAT the allocated size is a whole number of clusters, so the envblk has to be
+# padded to a cluster multiple. This script reads the cluster size out of the boot
+# sector and does that, which also repairs an ESP built before that rule existed
+# (those carry a 1024-byte grubenv, which is why the old a3_counter never moved).
 set -u
 
-MNT=/run/a3-try
+MNT=${A3_TRY_MNT:-/run/a3-try}
 ACTION=arm
 case "${1:-}" in
 	--clear)  ACTION=clear ;;
 	--status) ACTION=status ;;
+	-h|--help)
+		sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0 ;;
 	"")       ;;
 	*) echo "usage: $0 [--clear|--status]" >&2; exit 2 ;;
 esac
 
+# The ESP is the board's "cache" partition. /dev/disk/by-partlabel and the A3ESP
+# filesystem label (set by mkfs.vfat -n in Tools/mkesp.sh) are both tried, then a
+# scan for the partition that actually carries boot/grub/grubenv.
 esp_of() {
 	for cand in /dev/disk/by-partlabel/cache /dev/disk/by-label/A3ESP; do
-		[ -e "$cand" ] && readlink -f "$cand" && return 0
+		[ -e "$cand" ] || continue
+		dev=$(readlink -f "$cand" 2>/dev/null) || continue
+		[ -b "$dev" ] && { echo "$dev"; return 0; }
 	done
-	blkid -L A3ESP 2>/dev/null && return 0
+	dev=$(blkid -L A3ESP 2>/dev/null) || dev=""
+	if [ -n "$dev" ] && [ -b "$dev" ]; then
+		echo "$dev"
+		return 0
+	fi
 	for cand in /dev/mmcblk0p* /dev/sd*[0-9]; do
 		[ -b "$cand" ] || continue
 		mkdir -p "$MNT"
-		if mount -o ro "$cand" "$MNT" 2>/dev/null; then
-			if [ -f "$MNT/boot/grub/grubenv" ]; then
-				umount "$MNT"
-				echo "$cand"
-				return 0
-			fi
+		mount -o ro "$cand" "$MNT" 2>/dev/null || continue
+		if [ -f "$MNT/boot/grub/grubenv" ]; then
 			umount "$MNT"
+			echo "$cand"
+			return 0
 		fi
+		umount "$MNT"
 	done
 	return 1
+}
+
+# Bytes per cluster, straight out of the FAT boot sector:
+#   0x0b  u16  bytes per sector
+#   0x0d  u8   sectors per cluster
+# Falls back to 4096 (what mkfs.vfat picks for a 400 MB volume) if the read fails.
+cluster_size() {
+	bps=$(od -An -tu2 -j11 -N2 "$1" 2>/dev/null | tr -dc '0-9')
+	spc=$(od -An -tu1 -j13 -N1 "$1" 2>/dev/null | tr -dc '0-9')
+	if [ -n "$bps" ] && [ -n "$spc" ] && [ "$bps" -gt 0 ] && [ "$spc" -gt 0 ]; then
+		cs=$((bps * spc))
+		# FAT clusters are powers of two from 512 to 32768. Anything else means the
+		# boot sector was not what we expected (wrong device, or a regular file), so
+		# fall back rather than pad the envblk to a nonsense size.
+		case "$cs" in
+			512|1024|2048|4096|8192|16384|32768) echo "$cs" ;;
+			*) echo 4096 ;;
+		esac
+	else
+		echo 4096
+	fi
 }
 
 ESP=$(esp_of || true)
@@ -53,10 +93,15 @@ if [ "$ACTION" = status ]; then
 	mount -o ro "$ESP" "$MNT" 2>/dev/null || { echo "a3-try: cannot mount $ESP" >&2; exit 1; }
 	if [ -f "$MNT/boot/grub/grubenv" ]; then
 		grep -ao 'a3trial=[0-9]*' "$MNT/boot/grub/grubenv" || echo "a3trial=(absent)"
+		echo "grubenv size: $(wc -c < "$MNT/boot/grub/grubenv") bytes, cluster: $(cluster_size "$ESP") bytes"
 	else
 		echo "a3-try: no grubenv on the ESP"
 	fi
-	[ -f "$MNT/a3-try-new" ] && echo "note: legacy marker /a3-try-new still present"
+	if [ -f "$MNT/boot/new/Image" ]; then
+		echo "trial slot: /boot/new/Image present"
+	else
+		echo "trial slot: /boot/new/Image missing"
+	fi
 	umount "$MNT"
 	exit 0
 fi
@@ -78,34 +123,45 @@ fi
 TMP="$ENVF.new"
 {
 	printf '# GRUB Environment Block\n'
-	# keep every other variable, replace a3trial
+	# Keep every other variable, replace a3trial. The '#' padding always starts on
+	# its own line (that is how grub_envblk_set and Tools/mkesp.sh write it), so
+	# dropping '^#' drops the padding and nothing else.
 	grep -av '^#' "$ENVF" | grep -av '^[[:space:]]*$' | grep -av '^a3trial=' || true
 	printf 'a3trial=%s\n' "$VALUE"
 } > "$TMP"
-# pad to the original size with '#', the format GRUB writes. One shot, not a
-# byte-at-a-time loop: this runs on the phone over a FAT partition.
-WANT=$(wc -c < "$ENVF")
-PAD=$((WANT - $(wc -c < "$TMP")))
+
+# Pad to a whole number of clusters, not to the old length: a 1024-byte envblk on a
+# 4096-byte-cluster volume is exactly what makes save_env fail.
+CLUSTER=$(cluster_size "$ESP")
+OLD=$(wc -c < "$ENVF")
+BODY=$(wc -c < "$TMP")
+TARGET=$(( ((BODY + CLUSTER - 1) / CLUSTER) * CLUSTER ))
+PAD=$((TARGET - BODY))
 if [ "$PAD" -gt 0 ]; then
 	printf '%*s' "$PAD" '' | tr ' ' '#' >> "$TMP"
 fi
 GOT=$(wc -c < "$TMP")
-if [ "$GOT" -ne "$WANT" ]; then
-	echo "a3-try: refusing to write a $GOT byte envblk (expected $WANT) -" >&2
-	echo "        GRUB's save_env needs the file to occupy exactly one cluster." >&2
+if [ "$GOT" -ne "$TARGET" ]; then
+	echo "a3-try: refusing to write a $GOT byte envblk (expected $TARGET)" >&2
 	rm -f "$TMP"
-	umount "$MNT" 2>/dev/null
+	umount "$MNT"
 	exit 1
+fi
+if [ "$OLD" -ne "$TARGET" ]; then
+	echo "a3-try: grubenv was $OLD bytes, rewriting it as $TARGET (one cluster)"
 fi
 mv "$TMP" "$ENVF"
 sync
 umount "$MNT"
 
 if [ "$ACTION" = arm ]; then
+	if [ ! -f /boot/new/Image ]; then
+		echo "a3-try: WARNING - /boot/new/Image does not exist, so the flag will be"
+		echo "        cleared and /boot/Image booted anyway. Copy the kernel first:"
+		echo "          mkdir -p /boot/new && cp Image /boot/new/Image && cp a3.dtb /boot/new/a3.dtb"
+	fi
 	echo "a3-try: armed. The next boot runs /boot/new/Image once;"
 	echo "        if it does not come up, the boot after that returns to /boot/Image."
-	# the legacy marker would keep entry A on the ESP kernel; remove it
-	mount -o rw "$ESP" "$MNT" 2>/dev/null && rm -f "$MNT/a3-try-new" && umount "$MNT"
 else
 	echo "a3-try: disarmed, the next boot uses /boot/Image"
 fi
