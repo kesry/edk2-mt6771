@@ -41,6 +41,15 @@ fi
 node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/a3.dtb" "$LKDTB" "$BOOT/.merged.dtb"
 mv "$BOOT/.merged.dtb" "$BOOT/a3.dtb"
 
+# The experimental mt8183.dtsi-based tree needs the same LK carve-outs. Without
+# them the kernel allocates into regions LK, ATF and the modem still own, which
+# is exactly the early-boot reboot the flat tree avoids.
+if [ -f "$BOOT/a3-mainline.dtb" ]; then
+  node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/a3-mainline.dtb" "$LKDTB" "$BOOT/.mainline-merged.dtb"
+  mv "$BOOT/.mainline-merged.dtb" "$BOOT/a3-mainline.dtb"
+  echo "   a3-mainline.dtb merged with the LK reserved-memory map"
+fi
+
 # Variants are derived from the merged tree with dtc (simple textual edits).
 if command -v dtc >/dev/null 2>&1; then
   if python3 "$SELF_ROOT/Tools/mk-otg-dtb.py" "$BOOT/a3.dtb" "$BOOT/a3-otg.dtb" >/dev/null 2>&1; then
