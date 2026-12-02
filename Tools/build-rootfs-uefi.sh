@@ -242,29 +242,18 @@ if [ -n "$PREV_IMG" ]; then
   rm -f "$PREV_IMG" "$PREV_DTB"
   echo "== kept the fnOS kernel as /boot/Image.prev (GRUB entry A2)"
 fi
-# Same split as install.sh: the built kernel lands in the trial slot and only
-# /boot/new/Image is booted when the trial flag is armed. /boot/Image keeps
-# whatever was already there, so a failed trial costs one reboot.
-mkdir -p "$ROOT/boot/new"
-cp "$KB/boot/Image"  "$ROOT/boot/new/Image"
-cp "$KB/boot/a3.dtb" "$ROOT/boot/new/a3.dtb"
-if [ ! -f "$ROOT/boot/Image" ]; then
-  cp "$KB/boot/Image"  "$ROOT/boot/Image"
-  cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
-  echo "== no previous kernel in the image, this build is /boot/Image"
-else
-  echo "== this build installed as /boot/new (trial slot); arm it with 'a3-try'"
-fi
-install -m 0755 "$SELF_ROOT/Tools/a3-try.sh" "$ROOT/usr/local/sbin/a3-try" 2>/dev/null || true
+cp "$KB/boot/Image" "$ROOT/boot/Image"
+cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 [ -f "$KB/boot/a3-otg.dtb" ]  && cp "$KB/boot/a3-otg.dtb"  "$ROOT/boot/a3-otg.dtb"
 [ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
-# The trial flag lives in the ESP grubenv and is cleared by GRUB itself
-# (Tools/mkesp.sh), so nothing in userspace has to maintain it. The only userspace
-# piece is Tools/a3-try.sh, installed above, which arms the flag.
-
-
+# debug helper for reading physical addresses (VPU firmware probing)
+# No boot-success marker is shipped. The ESP fallback is GRUB's built-in
+# 'fallback', which re-runs entry F) in the same boot when 'linux /boot/Image'
+# returns an error, and persists nothing - so every power-on retries /boot/Image and
+# there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
+# fnnas/a3-boot-ok.service stay in the tree but are not installed.
 
 # ---------------------------------------------------------------------------
 # 2f. load the cosmo CONSYS connectivity stack at boot
