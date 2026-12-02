@@ -65,7 +65,7 @@
  * end. If the ROM wants uniform fragments, this is the fix; if it still hangs,
  * fragment size is not the discriminator and this must go back to 0.
  */
-#define A3_PAD_PATCH_TO_FRAG 1
+#define A3_PAD_PATCH_TO_FRAG 0
 
 /*
  * [A3] Experiment switch, ON for this build.
@@ -109,6 +109,24 @@
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
+/*
+ * [A3] Experiment switch.
+ *
+ * Measured: fragments flagged 0x1 and 0x2 are acknowledged, the one flagged 0x3 is
+ * not, and the host then forces a coredump and assert. Zero-filling the body so the
+ * last fragment has exactly the same 1005 bytes on the wire changed nothing, so it is
+ * the flag value itself that the ROM rejects, not the shape of the fragment.
+ *
+ * If this ROM numbers its fragment flags from zero (first 0, middle 1, last 2), then
+ * 0x1 and 0x2 are in range and 0x3 is out of range - which is exactly the observed
+ * pattern. With this set to 1 the last fragment goes out as 0x2 instead of 0x3.
+ *
+ * The vendor defines 1/2/3 and works on its own MT6771 board, so this is a probe and
+ * not a conclusion. Set it back to 0 if the ROM still ignores the fragment.
+ */
+#define A3_LAST_FRAG_FLAG 1
+
+#define A3_LAST_FRAG_FLAG_VALUE (A3_LAST_FRAG_FLAG ? 0x2 : WMT_PATCH_FRAG_LAST)
 
 #define CFG_CHECK_WMT_RESULT (1)
 /* BT Port 2 Feature. this command does not need
@@ -2977,7 +2995,7 @@ patch_download:
 		if (fragSeq == (fragNum - 1)) {
 			/* last fragment */
 			fragSize = patchSize - fragSeq * patchSizePerFrag;
-			WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_LAST;
+			WMT_PATCH_CMD[4] = A3_LAST_FRAG_FLAG_VALUE;
 		} else {
 			fragSize = patchSizePerFrag;
 			WMT_PATCH_CMD[4] = (fragSeq == 0) ? WMT_PATCH_FRAG_1ST : WMT_PATCH_FRAG_MID;
