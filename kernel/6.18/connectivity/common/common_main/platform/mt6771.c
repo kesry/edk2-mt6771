@@ -230,12 +230,15 @@ static VOID a3_vcn33_dump(const char *tag)
 static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
 {
 	struct regmap *map = a3_pmic_regmap();
+	int r1, r2;
 
 	if (!map)
 		return;
 	/* HW0_OP_CFG stays 0; HW0_OP_EN follows the vendor: 1 when on, 0 when off */
-	regmap_update_bits(map, 0x1d24, 0x1 << 1, 0);
-	regmap_update_bits(map, 0x1d1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
+	r1 = regmap_update_bits(map, 0x1d24, 0x1 << 1, 0);
+	r2 = regmap_update_bits(map, 0x1d1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
+	WMT_PLAT_PR_INFO("A3 VCN33 mode(%d): OP_CFG write ret=%d, OP_EN write ret=%d\n",
+			 enable, r1, r2);
 }
 
 
@@ -264,21 +267,24 @@ static VOID a3_vcn33_wifi_probe(VOID)
 {
 	struct regmap *map = a3_pmic_regmap();
 	unsigned int v = 0;
+	int rr, w1, w2, w3;
 
 	if (!map)
 		return;
-	regmap_read(map, 0x1b2a, &v);
-	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 before=0x%x\n", v);
+	rr = regmap_read(map, 0x1b2a, &v);
+	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 before=0x%x (read ret=%d)\n", v, rr);
 
-	regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
-	regmap_read(map, 0x1b2a, &v);
-	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after sw-en=0x%x\n", v);
+	w1 = regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
+	rr = regmap_read(map, 0x1b2a, &v);
+	WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after sw-en=0x%x (write ret=%d, read ret=%d)\n",
+			 v, w1, rr);
 
 	if (!(v & (0x1 << 0))) {
-		regmap_update_bits(map, 0x1b2a, (0x1 << 14) | (0x1 << 15), 0);
-		regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
-		regmap_read(map, 0x1b2a, &v);
-		WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after hwclr+sw-en=0x%x\n", v);
+		w2 = regmap_update_bits(map, 0x1b2a, (0x1 << 14) | (0x1 << 15), 0);
+		w3 = regmap_update_bits(map, 0x1b2a, 0x1 << 0, 0x1 << 0);
+		rr = regmap_read(map, 0x1b2a, &v);
+		WMT_PLAT_PR_INFO("A3 VCN33 wifi CON0_1 after hwclr+sw-en=0x%x (clr ret=%d, sw ret=%d, read ret=%d)\n",
+				 v, w2, w3, rr);
 	}
 }
 
