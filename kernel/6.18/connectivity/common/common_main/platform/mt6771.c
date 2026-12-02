@@ -843,112 +843,64 @@ static INT32 consys_hw_vcn28_ctrl(UINT32 enable)
 
 static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 {
-#if 0
-#if CONSYS_BT_WIFI_SHARE_V33
-	/* spin_lock_irqsave(&gBtWifiV33.lock,gBtWifiV33.flags); */
+#if CONSYS_PMIC_CTRL_ENABLE
+	/*
+	 * [A3] Same story as consys_hw_wifi_vcn33_ctrl: the stock body needs APIs that
+	 * mainline does not have, so the port disabled it and the function became a
+	 * no-op. BT PALDO is this rail, and RF calibration powers BT PALDO first.
+	 */
 	if (enable) {
-		if (gBtWifiV33.counter == 1) {
-			gBtWifiV33.counter++;
-			WMT_PLAT_PR_DBG("V33 has been enabled,counter(%d)\n", gBtWifiV33.counter);
-		} else if (gBtWifiV33.counter == 2) {
-			WMT_PLAT_PR_DBG("V33 has been enabled,counter(%d)\n", gBtWifiV33.counter);
-		} else {
-#if CONSYS_PMIC_CTRL_ENABLE
-			/*do BT PMIC on,depenency PMIC API ready */
-			/*switch BT PALDO control from SW mode to HW mode:0x416[5]-->0x1 */
-			/* VOL_DEFAULT, VOL_3300, VOL_3400, VOL_3500, VOL_3600 */
-			hwPowerOn(MT6351_POWER_LDO_VCN33_BT, VOL_3300 * 1000, "wcn_drv");
-			mt6351_upmu_set_rg_vcn33_on_ctrl(1);
-#endif
-			WMT_PLAT_PR_INFO("WMT do BT/WIFI v3.3 on\n");
-			gBtWifiV33.counter++;
-		}
-
-	} else {
-		if (gBtWifiV33.counter == 1) {
-			/*do BT PMIC off */
-			/*switch BT PALDO control from HW mode to SW mode:0x416[5]-->0x0 */
-#if CONSYS_PMIC_CTRL_ENABLE
-			mt6351_upmu_set_rg_vcn33_on_ctrl(0);
-			hwPowerDown(MT6351_POWER_LDO_VCN33_BT, "wcn_drv");
-#endif
-			WMT_PLAT_PR_INFO("WMT do BT/WIFI v3.3 off\n");
-			gBtWifiV33.counter--;
-		} else if (gBtWifiV33.counter == 2) {
-			gBtWifiV33.counter--;
-			WMT_PLAT_PR_DBG("V33 no need disabled,counter(%d)\n", gBtWifiV33.counter);
-		} else {
-			WMT_PLAT_PR_DBG("V33 has been disabled,counter(%d)\n", gBtWifiV33.counter);
-		}
-
-	}
-	/* spin_unlock_irqrestore(&gBtWifiV33.lock,gBtWifiV33.flags); */
-#else
-	if (enable) {
-		/*do BT PMIC on,depenency PMIC API ready */
-		/*switch BT PALDO control from SW mode to HW mode:0x416[5]-->0x1 */
-#if CONSYS_PMIC_CTRL_ENABLE
-		/* VOL_DEFAULT, VOL_3300, VOL_3400, VOL_3500, VOL_3600 */
 		if (reg_VCN33_BT) {
 			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
 			if (regulator_enable(reg_VCN33_BT))
 				WMT_PLAT_PR_ERR("WMT do BT PMIC on fail!\n");
+			else
+				WMT_PLAT_PR_DBG("WMT do BT PMIC on\n");
+		} else {
+			WMT_PLAT_PR_ERR("WMT do BT PMIC on: no vcn33 regulator\n");
 		}
-
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 1);
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
-#endif
-		WMT_PLAT_PR_DBG("WMT do BT PMIC on\n");
 	} else {
-		/*do BT PMIC off */
-		/*switch BT PALDO control from HW mode to SW mode:0x416[5]-->0x0 */
-#if CONSYS_PMIC_CTRL_ENABLE
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 0);
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
 		if (reg_VCN33_BT)
 			regulator_disable(reg_VCN33_BT);
-#endif
 		WMT_PLAT_PR_DBG("WMT do BT PMIC off\n");
 	}
-#endif
-
 #endif
 	return 0;
 }
 
 static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 {
-#if 0
-#if CONSYS_BT_WIFI_SHARE_V33
-	mtk_wcn_consys_hw_bt_paldo_ctrl(enable);
-#else
+#if CONSYS_PMIC_CTRL_ENABLE
+	/*
+	 * [A3] The stock body is compiled out on mainline - it needs hwPowerOn() and
+	 * KERNEL_pmic_set_register_value(), which do not exist here - and that left the
+	 * whole function empty. BT PALDO and WiFi PALDO both resolve to the VCN33 rail
+	 * (mtk_wcn_consys_hw_wifi_paldo_ctrl -> consys_ic_hw_wifi_vcn33_ctrl), so while
+	 * this was empty nothing powered the efuse for RF calibration:
+	 *
+	 *   sw_init: BT_PALDO on, WIFI_PALDO on, "start RF calibration data" ...
+	 *   -> expected 6 bytes, got 0
+	 *
+	 * mt6358-regulator exposes ldo-vcn33-wifi and keeps the BT/WIFI enable bits in
+	 * sync, and consys_pmic_get_from_dts() already resolved it as reg_VCN33_BT
+	 * through the vcn33-supply property. Drive that; the regulator core refcounts
+	 * the shared rail, so BT and WiFi can both enable and disable it.
+	 */
 	if (enable) {
-		/*do WIFI PMIC on,depenency PMIC API ready */
-		/*switch WIFI PALDO control from SW mode to HW mode:0x418[14]-->0x1 */
-#if CONSYS_PMIC_CTRL_ENABLE
-		if (reg_VCN33_WIFI) {
-			regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
-			if (regulator_enable(reg_VCN33_WIFI))
+		if (reg_VCN33_BT) {
+			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
+			if (regulator_enable(reg_VCN33_BT))
 				WMT_PLAT_PR_ERR("WMT do WIFI PMIC on fail!\n");
+			else
+				WMT_PLAT_PR_DBG("WMT do WIFI PMIC on\n");
+		} else {
+			WMT_PLAT_PR_ERR("WMT do WIFI PMIC on: no vcn33 regulator\n");
 		}
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 1);
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
-#endif
-		WMT_PLAT_PR_DBG("WMT do WIFI PMIC on\n");
 	} else {
-		/*do WIFI PMIC off */
-		/*switch WIFI PALDO control from HW mode to SW mode:0x418[14]-->0x0 */
-#if CONSYS_PMIC_CTRL_ENABLE
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 0);
-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
-		if (reg_VCN33_WIFI)
-			regulator_disable(reg_VCN33_WIFI);
-#endif
+		if (reg_VCN33_BT)
+			regulator_disable(reg_VCN33_BT);
 		WMT_PLAT_PR_DBG("WMT do WIFI PMIC off\n");
 	}
-
-#endif
-
 #endif
 	return 0;
 }

@@ -121,8 +121,10 @@
  * 0x1 and 0x2 are in range and 0x3 is out of range - which is exactly the observed
  * pattern. With this set to 1 the last fragment goes out as 0x2 instead of 0x3.
  *
- * The vendor defines 1/2/3 and works on its own MT6771 board, so this is a probe and
- * not a conclusion. Set it back to 0 if the ROM still ignores the fragment.
+ * CONFIRMED on device (run544): with 0x2 the last fragment is acknowledged, both ROM
+ * patches download (patch dwn:0 frag(315, 94) ok and frag(230, 306) ok) and
+ * init_table_3 / WMT reset succeeds. Keep this at 1; the vendor constants below are
+ * wrong for this ROM.
  */
 #define A3_LAST_FRAG_FLAG 1
 
