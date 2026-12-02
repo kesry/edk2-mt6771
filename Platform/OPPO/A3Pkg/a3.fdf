@@ -124,10 +124,21 @@ READ_LOCK_STATUS   = TRUE
 
   INF MediaTekPkg/Drivers/MtkGpioDxe/MtkGpioDxe.inf
   INF MediaTekPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
-  # Volume/power keys as Up/Down/Enter. Installs SimpleTextIn + SimpleTextInEx
-  # and gEfiConsoleInDeviceGuid so ConSplitter aggregates it; it does not write
-  # the ConIn variable and never writes ConOut (see A3KeysDxe.c).
-  INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
+  # A3KeysDxe stays out of the firmware. Measured, not assumed:
+  #
+  #   run222 (d74938b)  display ok, no keypad driver
+  #   with the driver  firmware splash and GRUB menu black, system still boots
+  #   run533 (91ed897)  driver out of the FV -> display ok again
+  #   run535 (423072f)  driver back with EVERY console write removed and no
+  #                     ConIn variable write, left with nothing but
+  #                     InstallMultipleProtocolInterfaces carrying
+  #                     gEfiConsoleInDeviceGuid -> black again
+  #
+  # So it is the console-in registration itself, not the diagnostics: once this
+  # handle joins ConSplitter the ConOut side stops reaching the panel. The source
+  # stays in the tree and still builds (it is in a3.dsc); UEFI on this board
+  # cannot have a firmware keypad and a working display at the same time.
+  # INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   INF MediaTekPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
   INF MediaTekPkg/Drivers/RamDiskDxe/RamDiskDxe.inf

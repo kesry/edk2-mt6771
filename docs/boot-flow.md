@@ -301,3 +301,53 @@ EDK2 的 eMMC 块设备驱动**不支持写**，所以 GRUB 的 `save_env` 永�
 |---|---|
 | 菜单 A 的 `fallback` | `linux /boot/Image` **加载失败**时，同一次启动内改启动 ESP 上的内核 |
 | 菜单 A2 | 手动选 `/boot/Image.prev`（上一份内核），需要实体按键可用 |
+
+## 固件内按键：这条路的结论（2026-12-02）
+
+结论：**这颗板子的 UEFI 里，把按键注册成控制台输入设备会让整个显示失效。二者不可兼得。**
+
+不是猜的，是四次对照实测出来的：
+
+| 版本 | 按键驱动 | 显示 |
+|---|---|---|
+| `run222` (`d74938b`) | 没有 | ✅ EDK2 标 + GRUB 菜单都正常 |
+| `c65c769`..`22879b6` | 有（含 ConOut 诊断） | ❌ 黑屏，但系统能起来 |
+| `91ed897` (`run533`) | 移出 FV | ✅ 恢复正常 |
+| `423072f` (`run535`) | 有，但**删光所有 ConOut 写入、不写 ConIn 变量**，只剩 `InstallMultipleProtocolInterfaces` 带 `gEfiConsoleInDeviceGuid` | ❌ 又黑屏 |
+
+最后一行是决定性的：把能删的全删了，只剩"把这个 handle 声明为控制台输入设备"，
+依然黑屏。**所以病根是 console-in 注册本身，不是那些诊断打印。**
+
+### 机制
+
+`ConSplitterDxe` 在 `ConSplitterStart()` 里按 `gEfiConsoleInDeviceGuid` 用 `BY_DRIVER`
+打开设备，把它的 `SimpleTextIn` / `SimpleTextInputEx` 加进 `TextInList` /
+`TextInExList`。同一个合并层也持有 `TextOutList`——也就是往面板输出所走的那条路。
+
+一旦这个 handle 进来，ConOut 那一侧就不再往屏上画了。具体是 ConSplitter 内部
+状态被影响，还是 GPIO 采样路径（pin 20/94 每秒一次）间接干扰，现有手段无法进一步
+二分——这台机器 EDK2 阶段**没有串口**（USB ACM 是内核 gadget，那时还不存在），
+看不到固件内部到底停在哪。
+
+### 所以现在的取舍
+
+- **保留显示**：`a3.fdf` 里 `A3KeysDxe` 的 `INF` 保持注释，驱动源码留在树里、仍然
+  编译（在 `a3.dsc` 的 Components 中），但**不进 FV**，DXE 不派发它。
+- 音量键在 GRUB 菜单里**不可用**；要在菜单里选条目，用 USB 键盘（`A3UsbKbDxe`
+  已有，`docs/otg.md` 记录过 USB host 栈可用）。
+
+### 如果将来还想在固件里要按键
+
+必须换实现方式，不能再走 `gEfiConsoleInDeviceGuid` 这条线。可行方向：
+
+1. **不进 ConSplitter**：自己做 `SimpleTextInputEx` 但不装
+   `gEfiConsoleInDeviceGuid`，然后由 `PlatformBootManagerLib` 在 BDS 阶段直接
+   读取我们这个协议来驱动菜单——不借助控制台合并层。这需要改 BDS 的菜单交互，
+   而 GRUB 自己的菜单读的是合并层，所以**对 GRUB 无效**，只能影响 EDK2 自己的
+   BDS 界面。
+2. **不做成控制台设备**：把按键当作独立功能（比如组合键触发某个动作），完全不碰
+   console 栈。
+3. 放弃固件层按键，改在**内核**里做（例如按键触发重启到某个槽位），那时显示已经
+   交给 DRM，互不干扰。
+
+第 3 条最干净，也最符合"不要在固件里堆功能"这个教训。
