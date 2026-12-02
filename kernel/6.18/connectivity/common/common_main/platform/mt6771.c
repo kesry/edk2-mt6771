@@ -59,6 +59,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/io.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/reset.h>
 #include <linux/sizes.h>
