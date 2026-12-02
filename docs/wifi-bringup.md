@@ -335,3 +335,92 @@ journalctl -k -b --no-pager | grep -E "WMT-IC|WMT-CORE" | head -40
 如果 ROM patch 下载不再中途失败（不再出现
 `read WMT_PATCH_EVT length(5, 0) fail(-1)` 和 `patch dwn:-1 frag(314, 94) fail`），
 说明电源确实是那个原因。
+
+### 8.1 引入的回归：重启卡在 `vcn28: disabling`
+
+第 7 节的修复把 `ldo_vcn18` / `ldo_vcn28` / `ldo_vcn33_wifi` 从 `regulator-fixed`
+的假节点变成了真正的 MT6357 LDO。副作用是重启卡死，屏幕停在：
+
+```
+vcn28: disabling
+```
+
+这条日志来自 `drivers/regulator/core.c:6514` 的 `regulator_late_cleanup()`——
+**启动末期**（不是关机），内核检查所有"没人用"的 regulator 并把它们关掉：
+
+```c
+static int regulator_late_cleanup(struct device *dev, void *data)
+{
+	struct regulation_constraints *c = rdev->constraints;
+
+	if (c && c->always_on)
+		return 0;                              /* always_on 直接跳过 */
+	...
+	if (_regulator_is_enabled(rdev) <= 0)
+		goto unlock;
+	if (have_full_constraints()) {
+		rdev_info(rdev, "disabling\n");        /* ← 卡在这条之后 */
+		ret = _regulator_do_disable(rdev);     /* ← 写 PMIC，卡住 */
+```
+
+#### 为什么 stock 不会卡
+
+厂商 `mt6357.dtsi:102-115` 把这两个写成了固定轨：
+
+```dts
+mt_pmic_vcn28_ldo_reg: ldo_vcn28 {
+	compatible = "regulator-fixed";     /* ← 没有开关能力 */
+	regulator-name = "vcn28";
+	...
+};
+mt_pmic_vcn18_ldo_reg: ldo_vcn18 {
+	compatible = "regulator-fixed";
+	...
+};
+```
+
+`regulator-fixed` 在没有 GPIO 的情况下不具备 `REGULATOR_CHANGE_STATUS`，
+所以厂商驱动里的 `regulator_disable(reg_VCN28)` 是**空操作**，永远不写 PMIC。
+
+而 `ldo_vcn33_bt` / `ldo_vcn33_wifi` 在厂商树里**没有** compatible，是真正可开关的 LDO。
+
+上一版把 compatible 去掉了、也没加 `always_on`，于是 vcn28 成了可开关的真 LDO，
+启动末期清理真的去写 PMIC → 卡住 → 系统停在半启动状态 → **USB gadget 还在枚举
+（RNDIS 可见），但用户态服务全没起来，ECM 自然永远不会出现**。
+
+这就解释了"只看到 USB 设备、看不到 ECM 网口"：不是 USB 的问题，是启动没走完。
+
+#### 修法
+
+给三个克隆节点加 `regulator-always-on`：
+
+```js
+if (!node.props.some(([n]) => n === "regulator-always-on"))
+        node.props.push(["regulator-always-on", Buffer.alloc(0)]);
+```
+
+效果：
+
+- `regulator_late_cleanup()` 在 `if (c && c->always_on) return 0;` 处直接返回，
+  不再写 PMIC —— 启动不再卡
+- consumer 调 `regulator_disable()` 时，最后一个用户的关闭被跳过
+  （`core.c:3057` 的 `!rdev->constraints->always_on` 条件），也不报错
+
+对 vcn18 / vcn28 来说这**完全等于厂商语义**（厂商就是 fixed rail）。
+对 vcn33-wifi 是唯一的小偏离：厂商把它做成了可开关 LDO，我们保持常开，
+因为消费它的 `wmt_drv` 模块在 `late_initcall` 之后才加载，
+清理阶段 `use_count` 为 0，同样会走到那段会卡的 PMIC 写入。
+
+#### 验证
+
+```
+regulators children: 3
+  ldo-vcn18        phandle,regulator-always-on,regulator-enable-ramp-delay,...
+  ldo-vcn28        phandle,regulator-always-on,regulator-enable-ramp-delay,...
+  ldo-vcn33-wifi   phandle,regulator-always-on,regulator-enable-ramp-delay,...
+
+reserved-memory: OK all 26 nodes identical
+2nd merge: idempotent, always-on count 3
+stock tree: no regulators container, 42 vendor children intact, 0 consys supplies
+dangling refs: none
+```

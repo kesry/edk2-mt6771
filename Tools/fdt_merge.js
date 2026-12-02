@@ -213,6 +213,17 @@ function wireConsys(root) {
         props: src.props.filter(([n]) => n !== "compatible"),
         children: [],
       };
+      // Keep these rails on. The vendor tree marks ldo_vcn18 and ldo_vcn28
+      // compatible = "regulator-fixed" (mt6357.dtsi:102-115): fixed rails with no
+      // enable control, so on stock their regulator_disable() never wrote to the
+      // PMIC. Cloning them as real MT6357 LDOs changed that, and
+      // regulator_late_cleanup() (drivers/regulator/core.c:6514) then disabled
+      // them at the end of boot - which is exactly where the reboot stopped, at
+      // "vcn28: disabling". always_on makes that cleanup return early
+      // (core.c:6521) and turns a consumer disable into a no-op (core.c:3057),
+      // without going back to the fake regulator-fixed compatible.
+      if (!node.props.some(([n]) => n === "regulator-always-on"))
+        node.props.push(["regulator-always-on", Buffer.alloc(0)]);
       regs.children.push(node);
     }
     const h = phandleOf(node);
