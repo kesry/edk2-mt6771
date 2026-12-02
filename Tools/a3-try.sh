@@ -30,7 +30,8 @@ case "${1:-}" in
 	--clear)  ACTION=clear ;;
 	--status) ACTION=status ;;
 	-h|--help)
-		sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+		# the whole header comment, i.e. everything above 'set -u'
+		sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p}' "$0"
 		exit 0 ;;
 	"")       ;;
 	*) echo "usage: $0 [--clear|--status]" >&2; exit 2 ;;
@@ -120,38 +121,72 @@ else
 	VALUE=0
 fi
 
-TMP="$ENVF.new"
-{
-	printf '# GRUB Environment Block\n'
-	# Keep every other variable, replace a3trial. The '#' padding always starts on
-	# its own line (that is how grub_envblk_set and Tools/mkesp.sh write it), so
-	# dropping '^#' drops the padding and nothing else.
-	grep -av '^#' "$ENVF" | grep -av '^[[:space:]]*$' | grep -av '^a3trial=' || true
-	printf 'a3trial=%s\n' "$VALUE"
-} > "$TMP"
-
-# Pad to a whole number of clusters, not to the old length: a 1024-byte envblk on a
-# 4096-byte-cluster volume is exactly what makes save_env fail.
+# Leave the file alone when it already says the right thing and is already a whole
+# number of clusters. Rewriting an ESP that is working is the only way this script can
+# break one.
 CLUSTER=$(cluster_size "$ESP")
-OLD=$(wc -c < "$ENVF")
-BODY=$(wc -c < "$TMP")
-TARGET=$(( ((BODY + CLUSTER - 1) / CLUSTER) * CLUSTER ))
-PAD=$((TARGET - BODY))
-if [ "$PAD" -gt 0 ]; then
-	printf '%*s' "$PAD" '' | tr ' ' '#' >> "$TMP"
+OLD=$(wc -c < "$ENVF" 2>/dev/null || echo 0)
+CUR=$(grep -ao 'a3trial=[0-9]*' "$ENVF" 2>/dev/null | head -1 | cut -d= -f2)
+
+if [ "${CUR:-none}" = "$VALUE" ] && [ "$OLD" -gt 0 ] && [ $((OLD % CLUSTER)) -eq 0 ]; then
+	echo "a3-try: grubenv already says a3trial=$VALUE and is $OLD bytes (one cluster), leaving it alone"
+else
+	TMP="$ENVF.new"
+	if ! {
+		printf '# GRUB Environment Block\n'
+		# Keep every other variable, replace a3trial. The '#' padding always starts
+		# on its own line (that is how grub_envblk_set and Tools/mkesp.sh write it),
+		# so dropping '^#' drops the padding and nothing else.
+		grep -av '^#' "$ENVF" | grep -av '^[[:space:]]*$' | grep -av '^a3trial=' || true
+		printf 'a3trial=%s\n' "$VALUE"
+	} > "$TMP"; then
+		echo "a3-try: cannot write $TMP (ESP full or read-only?)" >&2
+		rm -f "$TMP"
+		umount "$MNT"
+		exit 1
+	fi
+
+	# Pad to a whole number of clusters, not to the old length: a 1024-byte envblk
+	# on a 4096-byte-cluster volume is exactly what makes save_env fail.
+	BODY=$(wc -c < "$TMP" 2>/dev/null || echo 0)
+	if [ "$BODY" -le 0 ]; then
+		echo "a3-try: $TMP is empty, aborting" >&2
+		rm -f "$TMP"
+		umount "$MNT"
+		exit 1
+	fi
+	TARGET=$(( ((BODY + CLUSTER - 1) / CLUSTER) * CLUSTER ))
+	PAD=$((TARGET - BODY))
+	if [ "$PAD" -gt 0 ]; then
+		printf '%*s' "$PAD" '' | tr ' ' '#' >> "$TMP"
+	fi
+	GOT=$(wc -c < "$TMP" 2>/dev/null || echo 0)
+	if [ "$GOT" -ne "$TARGET" ]; then
+		echo "a3-try: refusing to write a $GOT byte envblk (expected $TARGET)" >&2
+		rm -f "$TMP"
+		umount "$MNT"
+		exit 1
+	fi
+	if [ "$OLD" -ne "$TARGET" ]; then
+		echo "a3-try: grubenv was $OLD bytes, rewriting it as $TARGET (whole cluster)"
+	fi
+	if ! mv "$TMP" "$ENVF"; then
+		echo "a3-try: cannot replace $ENVF" >&2
+		rm -f "$TMP"
+		umount "$MNT"
+		exit 1
+	fi
+	sync
 fi
-GOT=$(wc -c < "$TMP")
-if [ "$GOT" -ne "$TARGET" ]; then
-	echo "a3-try: refusing to write a $GOT byte envblk (expected $TARGET)" >&2
-	rm -f "$TMP"
+
+# Read it back before claiming success, and while the ESP is still mounted: the
+# whole point is that GRUB must see this value.
+AFTER=$(grep -ao 'a3trial=[0-9]*' "$ENVF" 2>/dev/null | head -1 | cut -d= -f2)
+if [ "${AFTER:-none}" != "$VALUE" ]; then
+	echo "a3-try: expected a3trial=$VALUE but read back '${AFTER:-nothing}' - not armed" >&2
 	umount "$MNT"
 	exit 1
 fi
-if [ "$OLD" -ne "$TARGET" ]; then
-	echo "a3-try: grubenv was $OLD bytes, rewriting it as $TARGET (one cluster)"
-fi
-mv "$TMP" "$ENVF"
-sync
 umount "$MNT"
 
 if [ "$ACTION" = arm ]; then
