@@ -215,7 +215,7 @@ fi
 # a decompilation of the stock DTB plus our CONSYS/WDT/DIR fixes, so it keeps all
 # LK/board properties while carrying the changes the cosmo WiFi stack needs
 # (consys memory-region, reset, vcn supplies, mt8183-wdt compatible).
-if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS"      arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb; then
+if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" dtbs; then
   echo "ERROR: failed to build mt6771-oppo-a3.dtb" >&2
   exit 1
 fi
