@@ -110,6 +110,35 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
 }
 
 # ---------------------------------------------------------------------------
+# A2) The kernel that was in /boot before the last install.
+#
+# Installing a kernel never deletes the previous one: install.sh moves it to
+# /boot/Image.prev (and /boot/a3.dtb.prev). Picking this entry boots that one, so a
+# kernel that loads and then panics - the case GRUB cannot detect, because "linux"
+# already succeeded - costs one reboot instead of a reflash.
+# ---------------------------------------------------------------------------
+menuentry "A2) Previous kernel from rootfs /boot/Image.prev" {
+    insmod part_gpt
+    insmod ext2
+    insmod fat
+    insmod search
+    if search --no-floppy --file --set=root /boot/Image.prev; then
+        if [ -f /boot/a3.dtb.prev ]; then
+            devicetree /boot/a3.dtb.prev
+        elif [ -f /boot/a3.dtb ]; then
+            devicetree /boot/a3.dtb
+        else
+            devicetree ($a3esp)/a3.dtb
+        fi
+        linux /boot/Image.prev a3_kernel=prev root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo ""
+        echo "A3: no /boot/Image.prev - nothing to fall back to."
+        sleep 8
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # B) Debian installer straight off the eMMC: the DVD ISO sits on a partition of the
 #    internal storage, so no USB media is needed.
 # ---------------------------------------------------------------------------

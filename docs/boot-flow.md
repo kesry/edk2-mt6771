@@ -231,3 +231,30 @@ ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I 
 | 打包属主 / setuid | ✅ 已修（见 8）|
 | UEFI/GRUB 阶段 OTG 自动切换 | 🚧 见 `docs/usb-role.md` 第 4 节 |
 | Linux 侧 OTG 自动切换（extcon）| 🚧 未打通，见 `docs/usb-role.md` 第 5 节 |
+
+## 试新内核不把自己搞死
+
+GRUB 只能发现"内核加载失败"（`linux` 返回错误），**发现不了"加载成功但随后 panic"**——后者
+正是之前那次反复重启的原因：`linux` 已经返回成功，GRUB 的 `fallback` 不会触发。
+
+因此改成"永不覆盖上一份内核"：
+
+| 文件 | 谁写 | 用途 |
+|---|---|---|
+| `/boot/Image` | `install.sh` / rootfs 构建 | 菜单 **A**，当前内核 |
+| `/boot/Image.prev` | 同上，安装前自动备份 | 菜单 **A2**，上一个内核 |
+| `/boot/a3.dtb`、`/boot/a3.dtb.prev` | 同上 | 与上面两份内核配对 |
+| ESP 上的 `a3-Image` / `a3.dtb` | CI | 菜单 A 在 `linux` 失败时的兜底 |
+
+试新内核的流程：
+
+1. 正常装（`install.sh` 或刷 rootfs）——旧内核自动变成 `/boot/Image.prev`
+2. 开机；如果新内核 panic/黑屏，**重启后按方向键停在 GRUB 菜单**，选
+   `A2) Previous kernel from rootfs /boot/Image.prev`
+3. 代价是一次重启，**不需要刷机、不需要拆机**
+
+另外 CI 在打包前会用 QEMU virt 跑一次冒烟测试（`build.yml` 的
+"Smoke-test the kernel on QEMU virt" 步骤）：QEMU 上没有 MT6771 的硬件，内核预期停在
+`VFS: Cannot open root device`；只要打出了 `Linux version` 和 `Memory:` 就说明
+EFI stub → 解压 → MMU → 串口 → initcall → VFS 整条早期路径是通的。
+这一步失败时设备完全没被碰过。
