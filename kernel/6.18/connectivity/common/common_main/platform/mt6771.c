@@ -212,24 +212,35 @@ static struct regmap *a3_pmic_regmap(VOID)
 static VOID a3_vcn33_dump(const char *tag)
 {
 	struct regmap *map = a3_pmic_regmap();
-	unsigned int op_en = 0, op_cfg = 0, ana = 0, bt = 0, wifi = 0;
-	unsigned int v18 = 0, v28 = 0;
+	unsigned int v33_op = 0, v33_cfg = 0, v33_ana = 0;
+	unsigned int bt = 0, wifi = 0, v18 = 0, v28 = 0, v18_ana = 0, v18_op = 0;
 
 	if (!map) {
-		WMT_PLAT_PR_ERR("A3 VCN33[%s] no regmap, cannot read the LDO state\n", tag);
+		WMT_PLAT_PR_ERR("A3 PMIC[%s] no regmap, cannot read the LDO state\n", tag);
 		return;
 	}
-	regmap_read(map, 0x1d1e, &op_en);
-	regmap_read(map, 0x1d24, &op_cfg);
-	regmap_read(map, 0x1c1c, &ana);
+
+	/*
+	 * MT6357 addresses (include/linux/mfd/mt6357/registers.h and
+	 * drivers/regulator/mt6357-regulator.c:360-398). Every LDO uses BIT(0) of its
+	 * CON0 as the software enable.
+	 *
+	 *   0x1b1e  VCN33 OP_EN     0x1b24  VCN33 OP_CFG   0x1c1c  VCN33 ANA_CON0
+	 *   0x1b1c  VCN33_CON0_0 BT 0x1b2a  VCN33_CON0_1 WiFi
+	 *   0x1a58  VCN18_CON0     0x1a5a  VCN18 OP_EN    0x1c44  VCN18 ANA_CON0
+	 *   0x1b88  VCN28_CON0
+	 */
+	regmap_read(map, 0x1b1e, &v33_op);
+	regmap_read(map, 0x1b24, &v33_cfg);
+	regmap_read(map, 0x1c1c, &v33_ana);
 	regmap_read(map, 0x1b1c, &bt);
 	regmap_read(map, 0x1b2a, &wifi);
-	/* ldo-vcn18 -> MT6357_LDO_VCN18_CON0 0x1a58, ldo-vcn28 -> VCN28_CON0 0x1b88
-	 * (mt6357-regulator.c:397-398, registers.h:1132,1258); both use BIT(0) */
 	regmap_read(map, 0x1a58, &v18);
+	regmap_read(map, 0x1a5a, &v18_op);
+	regmap_read(map, 0x1c44, &v18_ana);
 	regmap_read(map, 0x1b88, &v28);
-	WMT_PLAT_PR_INFO("A3 PMIC[%s] OP_EN=0x%x OP_CFG=0x%x ANA=0x%x VCN33_BT=0x%x VCN33_WIFI=0x%x VCN18=0x%x VCN28=0x%x\n",
-			 tag, op_en, op_cfg, ana, bt, wifi, v18, v28);
+	WMT_PLAT_PR_INFO("A3 PMIC[%s] V33OP=0x%x V33CFG=0x%x V33ANA=0x%x BT=0x%x WIFI=0x%x V18=0x%x V18OP=0x%x V18ANA=0x%x V28=0x%x\n",
+			 tag, v33_op, v33_cfg, v33_ana, bt, wifi, v18, v18_op, v18_ana, v28);
 }
 
 static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
@@ -239,10 +250,22 @@ static VOID a3_vcn33_hw_mode(MTK_WCN_BOOL enable)
 
 	if (!map)
 		return;
-	/* HW0_OP_CFG stays 0; HW0_OP_EN follows the vendor: 1 when on, 0 when off */
-	r1 = regmap_update_bits(map, 0x1d24, 0x1 << 1, 0);
-	r2 = regmap_update_bits(map, 0x1d1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
-	WMT_PLAT_PR_INFO("A3 VCN33 mode(%d): OP_CFG write ret=%d, OP_EN write ret=%d\n",
+
+	/*
+	 * MT6357 addresses, from include/linux/mfd/mt6357/registers.h:
+	 *
+	 *   0x1b1e  MT6357_LDO_VCN33_OP_EN    bit1 = HW0_OP_EN
+	 *   0x1b24  MT6357_LDO_VCN33_OP_CFG   bit1 = HW0_OP_CFG
+	 *
+	 * The vendor header uses the MT6358 map, which sits exactly 0x200 higher for
+	 * every LDO (VCN18 0x1c58 vs 0x1a58, VCN33_CON0_1 0x1d2a vs 0x1b2a,
+	 * VCN28 0x1d88 vs 0x1b88). Writing 0x1d1e/0x1d24 on this MT6357 board hits
+	 * unrelated registers - which is why an earlier build saw OP_EN "change" and
+	 * nothing else move.
+	 */
+	r1 = regmap_update_bits(map, 0x1b24, 0x1 << 1, 0);
+	r2 = regmap_update_bits(map, 0x1b1e, 0x1 << 1, enable ? (0x1 << 1) : 0);
+	WMT_PLAT_PR_INFO("A3 VCN33 mode(%d): OP_CFG(0x1b24) ret=%d, OP_EN(0x1b1e) ret=%d\n",
 			 enable, r1, r2);
 }
 
