@@ -228,6 +228,8 @@ ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I 
 | fnOS 用户态启动、串口登录 | ✅ |
 | USB gadget 网络（RNDIS/ECM）+ SSH | ✅（`RequiredForOnline` 修好后）|
 | 看门狗 | ✅ 固件已关（见 7.1）|
+| 内核 6.18.58 启动（`a3_kernel=prod`）| ✅ 2026-12-02 |
+| eMMC 提到 high speed（50 MHz / 43.2 MB/s）| ✅ 见 `docs/emmc-timing.md` |
 | 打包属主 / setuid | ✅ 已修（见 8）|
 | UEFI/GRUB 阶段 OTG 自动切换 | 🚧 见 `docs/usb-role.md` 第 4 节 |
 | Linux 侧 OTG 自动切换（extcon）| 🚧 未打通，见 `docs/usb-role.md` 第 5 节 |

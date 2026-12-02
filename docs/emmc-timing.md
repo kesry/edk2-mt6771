@@ -1,6 +1,6 @@
 # eMMC 速度：现状、依据与分步计划
 
-## 1. 现状：25 MHz，8-bit，legacy 速度
+## 1. 现状：50 MHz，8-bit，high speed（第 1 步已生效）
 
 启动用的 `a3.dtb` 里 eMMC 节点 `msdc@11230000` 只有这 12 个属性：
 
@@ -156,7 +156,7 @@ static int msdc_ops_switch_volt(struct mmc_host *mmc, struct mmc_ios *ios)
 
 | 步 | 加什么 | 需要 VCCQ 1.8V | 预期 | 状态 |
 |---|---|---|---|---|
-| **1** | `cap-mmc-highspeed` | 否 | 26 → 52 MHz，`timing spec` 变 `high speed` | **已实现，待上机** |
+| **1** | `cap-mmc-highspeed` | 否 | 25 → 50 MHz，`timing spec` 变 `high speed` | **✅ 已上机验证（43.2 MB/s）** |
 | 2 | `mmc-ddr-1_8v` | 是 | 52 MHz DDR | 阻塞：VCCQ 未定位 |
 | 3 | `mmc-hs200-1_8v` | 是 | 200 MHz SDR | 阻塞：同上 + tuning |
 | 4 | `mmc-hs400-1_8v` | 是 | 200 MHz DDR | 阻塞：同上 + `register_setting` 的采样边沿要翻译成 `mediatek,hs400-*` |
@@ -185,3 +185,51 @@ VCCQ 到底由谁供电。已知的事实：
 
 在找到明确的、可被主线 regulator 框架驱动的 1.8V 电源之前，**不加 1.8V 相关属性**。
 找不到就不做——宁可 52 MHz，也不要用错误的电平去跑 HS200。
+
+## 6. 第 1 步实测结果（2026-12-02）
+
+注入 `cap-mmc-highspeed` 后重启，`/sys/kernel/debug/mmc1/ios`：
+
+```
+clock:          52000000 Hz        ← 请求 52 MHz
+actual clock:   50000000 Hz        ← 控制器整数分频落到 50 MHz
+bus width:      3 (8 bits)
+timing spec:    1 (mmc high-speed)
+signal voltage: 0 (3.30 V)         ← 仍是 3.3V，正因如此才不需要切电压
+driver type:    0 (driver type B)
+```
+
+`dmesg` 同步变成 `mmc1: new high speed MMC card at address 0001`。
+
+| 项 | 之前 | 之后 | 倍数 |
+|---|---|---|---|
+| 实际时钟 | 25 MHz | 50 MHz | 2.00× |
+| `dd` 直读 200 MiB | 21.5 MB/s | **43.2 MB/s** | 2.01× |
+| timing spec | 0 (legacy) | 1 (high speed) | — |
+| 信号电压 | 3.30 V | 3.30 V | 不变 |
+
+带宽与时钟严格同步翻倍，说明这是干净的时钟提升。全程未改电压、未改 pinmux、未做 tuning。
+
+## 7. 第 2 步的选项
+
+现状：50 MHz / 8-bit / SDR / 3.3V。
+
+### A. DDR52 at 3.3 V（不需要切电压）
+
+DT 属性 `mmc-ddr-3_3v` → `MMC_CAP_3_3V_DDR`（`core/host.c:386`）。
+`mmc_select_card_type()`（`mmc.c:224-227`）在 host 具备 `MMC_CAP_1_8V_DDR` **或**
+`MMC_CAP_3_3V_DDR`、且卡声明 `EXT_CSD_CARD_TYPE_DDR_1_8V` 时启用 DDR。
+DDR 模式本身不改电压，VCCQ 还是 3.3 V，所以不撞 VCCQ 那道墙。
+
+**未知项**：这颗 DV6DMB 的 EXT_CSD 是否声明了 DDR 能力。仅凭源码推不出来，
+只能试——如果卡拒绝，核心会回落到 HS（也就是现在的 50 MHz），不会更糟。
+
+**风险**：低。最坏情况是退回现状。
+**预期**：52 MHz DDR ≈ 104 MB/s 理论，实测 80~90 MB/s。
+
+### B. 1.8 V 各档（HS200 / HS400）
+
+需要真正的 VCCQ 1.8 V。已知障碍（第 3 节）：`ldo_vemc` 只有 2.9–3.3 V，
+节点无 `vqmmc-supply`，而 `mtk-sd` 在没有 vqmmc 时会假装切换成功。
+
+**在确认 VCCQ 由谁供电之前不做。**
