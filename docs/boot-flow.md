@@ -323,25 +323,69 @@ Load variables from environment block file.
 | 角色 | 动作 |
 |---|---|
 | `Tools/mkesp.sh` | 生成 4096 字节的 `/boot/grub/grubenv`，初始 `a3trial=0` |
-| 运行中的系统 | `a3-try` 把 `a3trial` 写成 1（`Tools/a3-try.sh`） |
+| 运行中的系统 | `a3-try` 把 `a3trial` 那个字节从 `0` **原地改成** `1`（`Tools/a3-try.sh`） |
 | **GRUB 菜单 A** | `a3trial=1` → **先清零并 `save_env`**，然后启动 `/boot/new/Image`；否则启动 `/boot/Image`；`/boot/new/Image` 不存在也启动 `/boot/Image` |
 
 **清零发生在交出控制权之前**，所以哪怕新内核在第一行 C 代码就挂，标志位也已经是 0，
 下一次开机必然回到 `/boot/Image`。这就是"进不去也能自己回退"。
 
+### a3-try 只写一个字节
+
+`a3trial=0` 里的那个 `0`，就是文件里的一个字节：
+
+```sh
+off=$(grep -abo 'a3trial=' "$ENVF" | head -1 | cut -d: -f1)
+printf '1' | dd of="$ENVF" bs=1 seek=$((off + 8)) conv=notrunc
+```
+
+不重建 envblk、不建临时文件、不改文件大小——因为 GRUB 的 `save_env` 要求文件的
+**分配大小 == 文件长度**（`check_blocklists`），任何让文件大小变化或碎片化的写法都可能
+把这条弄坏。
+
+写之前把能查的都查一遍，任一不过就报错退出、**一个字节都不写**：
+
+| 检查 | 不过时 |
+|---|---|
+| 文件存在 | 提示重刷 ESP |
+| 前 24 字节是 `# GRUB Environment Block` | 提示重刷 ESP |
+| 文件大小是整簇（4096 的整数倍） | 提示重刷 ESP |
+| 有 `a3trial=` 条目 | 提示重刷 ESP |
+| 值是 `0` 或 `1` | 提示重刷 ESP |
+| 值后面紧跟换行 | 提示布局不符，重刷 ESP |
+
+**老 ESP（1024 字节 grubenv）会被拒绝，不会自动修。** 半修好的 envblk 比没武装更糟。
+
 ### 用法
 
 ```sh
-# 1. 装新内核（install.sh 或刷 rootfs 都会装到试验槽）
+# 1. 装新内核（install.sh 会把这次的构建放进试验槽）
 #    /boot/Image       已知可用，不动
 #    /boot/new/Image   这次的构建
 
-# 2. 在能用的系统里：
+# 2. 先只读确认（不改任何东西）
+a3-try --status
+a3-try --selftest     # 验证设备上的 grep/dd/od 可用
+
+# 3. 预演一次，再确认一个字节都没动
+a3-try --dry-run
+a3-try --status
+
+# 4. 真正武装并重启
 a3-try
 reboot
 
-# 3. 新内核没起来 → 断电重开 → 自动回到 /boot/Image
-a3-try --status     # 查看当前标志位
+# 5. 新内核没起来 → 断电重开 → 自动回到 /boot/Image
+a3-try --status       # 应已回到 a3trial 0
+```
+
+`--status` 的输出长这样，四条都要对：
+
+```
+esp          /dev/mmcblk0p43
+grubenv      4096 bytes, cluster 4096 bytes
+signature    # GRUB Environment Block
+a3trial      0 (byte 33)
+trial slot   /boot/new/Image present
 ```
 
 第一次装（`/boot/Image` 还不存在）时，install.sh 会把这次构建直接当成 `/boot/Image`，

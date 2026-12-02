@@ -1,45 +1,82 @@
 #!/bin/sh
 # Arm the GRUB trial slot from the running system.
 #
-#   a3-try            arm: the next boot tries /boot/new/Image exactly once
-#   a3-try --clear    disarm
-#   a3-try --status   show what the ESP currently says
+#   a3-try              arm: the next boot tries /boot/new/Image exactly once
+#   a3-try --clear      disarm
+#   a3-try --status     read only: what does the ESP say right now
+#   a3-try --dry-run    say what would be written, write nothing
+#   a3-try --selftest   check that grep/dd/od work here, using a temp file
 #
-# The flag is a3trial in the ESP's grubenv. GRUB reads it at menu time and clears it
-# *before* handing over to the kernel (Tools/mkesp.sh, menu entry A), so a kernel that
-# dies - even before the first userspace process - is tried exactly once and the boot
-# after it goes back to /boot/Image.
+# GRUB reads a3trial from the ESP's grubenv at menu time and clears it *before*
+# handing over to the kernel (Tools/mkesp.sh, menu entry A). A kernel that dies -
+# even before its first userspace process - is therefore tried exactly once, and the
+# boot after it goes back to /boot/Image.
 #
-# Why a FAT file and not a raw partition: GRUB has no command that writes raw sectors.
-# save_env is its only write path, and save_env refuses a file whose allocated size
-# does not equal its length:
+# The flag is written as a single byte, in place:
+#
+#   a3trial=0        ^-- this byte
+#
+# There is no rewriting of the envblk, no temp file, no size arithmetic. GRUB's
+# save_env is what rewrites the file later, and it refuses a file whose allocated
+# size differs from its length:
 #
 #   grub-core/commands/loadenv.c  check_blocklists()
 #     if (total_length != grub_file_size (file))
 #       return grub_error (GRUB_ERR_BAD_FILE_TYPE, "sparse file not allowed");
 #
-# On FAT the allocated size is a whole number of clusters, so the envblk has to be
-# padded to a cluster multiple. This script reads the cluster size out of the boot
-# sector and does that, which also repairs an ESP built before that rule existed
-# (those carry a 1024-byte grubenv, which is why the old a3_counter never moved).
+# so this script only checks that the file is a whole number of clusters and leaves
+# the layout alone. If the check fails it says to reflash the ESP instead of trying
+# to repair it - a half-repaired envblk is worse than an unarmed one.
 set -u
 
 MNT=${A3_TRY_MNT:-/run/a3-try}
-ACTION=arm
-case "${1:-}" in
-	--clear)  ACTION=clear ;;
-	--status) ACTION=status ;;
-	-h|--help)
-		# the whole header comment, i.e. everything above 'set -u'
-		sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p}' "$0"
-		exit 0 ;;
-	"")       ;;
-	*) echo "usage: $0 [--clear|--status]" >&2; exit 2 ;;
-esac
+SIG='# GRUB Environment Block'
+SIGLEN=24
 
-# The ESP is the board's "cache" partition. /dev/disk/by-partlabel and the A3ESP
-# filesystem label (set by mkfs.vfat -n in Tools/mkesp.sh) are both tried, then a
-# scan for the partition that actually carries boot/grub/grubenv.
+ACTION=arm
+DRY=0
+# Arguments are parsed in a loop so --dry-run can be combined with an action:
+#   a3-try --dry-run            preview arming
+#   a3-try --clear --dry-run    preview disarming
+for arg in "$@"; do
+	case "$arg" in
+		--clear)    ACTION=clear ;;
+		--status)   ACTION=status ;;
+		--dry-run)  DRY=1 ;;
+		--selftest) ACTION=selftest ;;
+		-h|--help)
+			cat <<'USAGE'
+a3-try - arm the GRUB trial slot
+
+  a3-try                      arm: the next boot tries /boot/new/Image exactly once
+  a3-try --clear              disarm
+  a3-try --status             read only
+  a3-try --dry-run            show what would be written, write nothing
+  a3-try --clear --dry-run    preview disarming
+  a3-try --selftest           check grep/dd/od on this machine using a temp file
+
+Stage the kernel first, then arm and reboot:
+
+  mkdir -p /boot/new
+  cp Image  /boot/new/Image
+  cp a3.dtb /boot/new/a3.dtb
+  a3-try && reboot
+
+If the new kernel does not come up, the boot after it returns to /boot/Image on its
+own: GRUB clears the flag before handing over.
+USAGE
+			exit 0 ;;
+		*) echo "usage: $0 [--clear|--status|--dry-run|--selftest]" >&2; exit 2 ;;
+	esac
+done
+
+err() { echo "a3-try: $*" >&2; }
+
+# ---------------------------------------------------------------------------
+# The ESP is the board's "cache" partition. Try the partition label, then the A3ESP
+# filesystem label (mkfs.vfat -n in Tools/mkesp.sh), then scan for the partition
+# that actually carries boot/grub/grubenv.
+# ---------------------------------------------------------------------------
 esp_of() {
 	for cand in /dev/disk/by-partlabel/cache /dev/disk/by-label/A3ESP; do
 		[ -e "$cand" ] || continue
@@ -65,20 +102,16 @@ esp_of() {
 	return 1
 }
 
-# Bytes per cluster, straight out of the FAT boot sector:
-#   0x0b  u16  bytes per sector
-#   0x0d  u8   sectors per cluster
-# Falls back to 4096 (what mkfs.vfat picks for a 400 MB volume) if the read fails.
+# Bytes per cluster from the FAT boot sector (0x0b u16 bytes/sector, 0x0d u8
+# sectors/cluster). FAT clusters are powers of two from 512 to 32768; anything else
+# means this is not a FAT boot sector, so fall back to what mkfs.vfat picks for a
+# 400 MB volume.
 cluster_size() {
 	bps=$(od -An -tu2 -j11 -N2 "$1" 2>/dev/null | tr -dc '0-9')
 	spc=$(od -An -tu1 -j13 -N1 "$1" 2>/dev/null | tr -dc '0-9')
 	if [ -n "$bps" ] && [ -n "$spc" ] && [ "$bps" -gt 0 ] && [ "$spc" -gt 0 ]; then
-		cs=$((bps * spc))
-		# FAT clusters are powers of two from 512 to 32768. Anything else means the
-		# boot sector was not what we expected (wrong device, or a regular file), so
-		# fall back rather than pad the envblk to a nonsense size.
-		case "$cs" in
-			512|1024|2048|4096|8192|16384|32768) echo "$cs" ;;
+		case $((bps * spc)) in
+			512|1024|2048|4096|8192|16384|32768) echo $((bps * spc)) ;;
 			*) echo 4096 ;;
 		esac
 	else
@@ -86,114 +119,170 @@ cluster_size() {
 	fi
 }
 
+# ---------------------------------------------------------------------------
+# patch_envblk FILE VALUE CLUSTER DRYRUN
+#
+# Everything that can be checked is checked before the single write, and nothing is
+# repaired: a failed check means "reflash the ESP".
+# ---------------------------------------------------------------------------
+patch_envblk() {
+	f=$1
+	v=$2
+	cs=$3
+	dry=$4
+
+	[ -f "$f" ] || { err "no $f"; return 1; }
+
+	sig=$(head -c "$SIGLEN" "$f" 2>/dev/null)
+	[ "$sig" = "$SIG" ] || {
+		err "$f does not start with '$SIG'"
+		err "it is not a GRUB environment block - reflash the ESP"
+		return 1
+	}
+
+	sz=$(wc -c < "$f" 2>/dev/null || echo 0)
+	if [ "$sz" -le 0 ] || [ $((sz % cs)) -ne 0 ]; then
+		err "$f is $sz bytes, which is not a whole number of ${cs}-byte clusters"
+		err "GRUB's save_env would refuse it (\"sparse file not allowed\") -"
+		err "reflash the ESP built by Tools/mkesp.sh instead of patching this one"
+		return 1
+	fi
+
+	off=$(grep -abo 'a3trial=' "$f" 2>/dev/null | head -1 | cut -d: -f1)
+	[ -n "${off:-}" ] || {
+		err "$f has no a3trial= entry"
+		err "reflash the ESP built by Tools/mkesp.sh"
+		return 1
+	}
+
+	pos=$((off + 8))
+	cur=$(dd if="$f" bs=1 skip="$pos" count=1 2>/dev/null)
+	after=$(dd if="$f" bs=1 skip=$((pos + 1)) count=1 2>/dev/null | od -An -tu1 | tr -dc '0-9')
+
+	case "$cur" in
+		0|1) ;;
+		*) err "a3trial value is '$cur', expected 0 or 1 - reflash the ESP"; return 1 ;;
+	esac
+	if [ "$after" != "10" ]; then
+		err "a3trial value at byte $pos is not followed by a newline (got '$after')"
+		err "the envblk layout is not what this script expects - reflash the ESP"
+		return 1
+	fi
+
+	if [ "$cur" = "$v" ]; then
+		echo "a3-try: a3trial is already $v (byte $pos), nothing to write"
+		return 0
+	fi
+
+	if [ "$dry" = 1 ]; then
+		echo "a3-try: dry run - would write byte $pos = '$v' (currently '$cur')"
+		return 0
+	fi
+
+	if ! printf '%s' "$v" | dd of="$f" bs=1 seek="$pos" conv=notrunc 2>/dev/null; then
+		err "dd could not write byte $pos of $f"
+		return 1
+	fi
+
+	now=$(dd if="$f" bs=1 skip="$pos" count=1 2>/dev/null)
+	if [ "$now" != "$v" ]; then
+		err "wrote '$v' to byte $pos but read back '$now'"
+		return 1
+	fi
+
+	echo "a3-try: a3trial $cur -> $v (byte $pos, written in place)"
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# --selftest: exercise the same grep/dd/od code on a throwaway file, so the tools
+# can be proven to work on this machine without touching the ESP.
+# ---------------------------------------------------------------------------
+if [ "$ACTION" = selftest ]; then
+	tf=${TMPDIR:-/tmp}/a3-try-selftest.$$
+	trap 'rm -f "$tf"' EXIT INT TERM
+	{
+		printf '%s\n' "$SIG"
+		printf 'a3trial=0\n'
+		printf 'other=keepme\n'
+	} > "$tf"
+	while [ "$(wc -c < "$tf")" -lt 4096 ]; do printf '#' >> "$tf"; done
+	before=$(wc -c < "$tf")
+	echo "a3-try: selftest file $tf, $before bytes"
+	patch_envblk "$tf" 1 4096 0 || exit 1
+	patch_envblk "$tf" 0 4096 0 || exit 1
+	patch_envblk "$tf" 0 4096 0 || exit 1
+	after=$(wc -c < "$tf")
+	[ "$before" = "$after" ] || { err "size changed $before -> $after"; exit 1; }
+	grep -aq '^other=keepme$' "$tf" || { err "unrelated variable was lost"; exit 1; }
+	echo "a3-try: selftest OK - grep, dd and od work here, size and other variables intact"
+	exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# A mount left behind by an interrupted run would make the scan inside esp_of skip
+# the real ESP, because there a failed mount means "not this partition".
+# ---------------------------------------------------------------------------
+if grep -qs " $MNT " /proc/mounts; then
+	umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+fi
+
 ESP=$(esp_of || true)
-[ -n "$ESP" ] || { echo "a3-try: cannot find the ESP" >&2; exit 1; }
+[ -n "$ESP" ] || { err "cannot find the ESP"; exit 1; }
+CS=$(cluster_size "$ESP")
 
 mkdir -p "$MNT"
 if [ "$ACTION" = status ]; then
-	mount -o ro "$ESP" "$MNT" 2>/dev/null || { echo "a3-try: cannot mount $ESP" >&2; exit 1; }
-	if [ -f "$MNT/boot/grub/grubenv" ]; then
-		grep -ao 'a3trial=[0-9]*' "$MNT/boot/grub/grubenv" || echo "a3trial=(absent)"
-		echo "grubenv size: $(wc -c < "$MNT/boot/grub/grubenv") bytes, cluster: $(cluster_size "$ESP") bytes"
+	mount -o ro "$ESP" "$MNT" 2>/dev/null || { err "cannot mount $ESP"; exit 1; }
+	ENVF="$MNT/boot/grub/grubenv"
+	if [ -f "$ENVF" ]; then
+		echo "esp          $ESP"
+		echo "grubenv      $(wc -c < "$ENVF") bytes, cluster $CS bytes"
+		echo "signature    $(head -c "$SIGLEN" "$ENVF")"
+		off=$(grep -abo 'a3trial=' "$ENVF" 2>/dev/null | head -1 | cut -d: -f1)
+		if [ -n "${off:-}" ]; then
+			echo "a3trial      $(dd if="$ENVF" bs=1 skip=$((off + 8)) count=1 2>/dev/null) (byte $((off + 8)))"
+		else
+			echo "a3trial      (no a3trial= entry)"
+		fi
 	else
 		echo "a3-try: no grubenv on the ESP"
 	fi
-	if [ -f "$MNT/boot/new/Image" ]; then
-		echo "trial slot: /boot/new/Image present"
+	if [ -f /boot/new/Image ]; then
+		echo "trial slot   /boot/new/Image present"
 	else
-		echo "trial slot: /boot/new/Image missing"
+		echo "trial slot   /boot/new/Image missing"
 	fi
 	umount "$MNT"
 	exit 0
 fi
 
-mount -o rw "$ESP" "$MNT" 2>/dev/null || { echo "a3-try: cannot mount $ESP read-write" >&2; exit 1; }
+if [ "$DRY" = 1 ]; then
+	mount -o ro "$ESP" "$MNT" 2>/dev/null || { err "cannot mount $ESP"; exit 1; }
+else
+	mount -o rw "$ESP" "$MNT" 2>/dev/null || { err "cannot mount $ESP read-write"; exit 1; }
+fi
 ENVF="$MNT/boot/grub/grubenv"
-if [ ! -f "$ENVF" ]; then
-	echo "a3-try: no grubenv on the ESP - flash an ESP built by Tools/mkesp.sh" >&2
-	umount "$MNT"
-	exit 1
-fi
 
-if [ "$ACTION" = arm ]; then
-	VALUE=1
-else
-	VALUE=0
-fi
+if [ "$ACTION" = arm ]; then VALUE=1; else VALUE=0; fi
+patch_envblk "$ENVF" "$VALUE" "$CS" "$DRY"
+rc=$?
 
-# Leave the file alone when it already says the right thing and is already a whole
-# number of clusters. Rewriting an ESP that is working is the only way this script can
-# break one.
-CLUSTER=$(cluster_size "$ESP")
-OLD=$(wc -c < "$ENVF" 2>/dev/null || echo 0)
-CUR=$(grep -ao 'a3trial=[0-9]*' "$ENVF" 2>/dev/null | head -1 | cut -d= -f2)
-
-if [ "${CUR:-none}" = "$VALUE" ] && [ "$OLD" -gt 0 ] && [ $((OLD % CLUSTER)) -eq 0 ]; then
-	echo "a3-try: grubenv already says a3trial=$VALUE and is $OLD bytes (one cluster), leaving it alone"
-else
-	TMP="$ENVF.new"
-	if ! {
-		printf '# GRUB Environment Block\n'
-		# Keep every other variable, replace a3trial. The '#' padding always starts
-		# on its own line (that is how grub_envblk_set and Tools/mkesp.sh write it),
-		# so dropping '^#' drops the padding and nothing else.
-		grep -av '^#' "$ENVF" | grep -av '^[[:space:]]*$' | grep -av '^a3trial=' || true
-		printf 'a3trial=%s\n' "$VALUE"
-	} > "$TMP"; then
-		echo "a3-try: cannot write $TMP (ESP full or read-only?)" >&2
-		rm -f "$TMP"
-		umount "$MNT"
-		exit 1
-	fi
-
-	# Pad to a whole number of clusters, not to the old length: a 1024-byte envblk
-	# on a 4096-byte-cluster volume is exactly what makes save_env fail.
-	BODY=$(wc -c < "$TMP" 2>/dev/null || echo 0)
-	if [ "$BODY" -le 0 ]; then
-		echo "a3-try: $TMP is empty, aborting" >&2
-		rm -f "$TMP"
-		umount "$MNT"
-		exit 1
-	fi
-	TARGET=$(( ((BODY + CLUSTER - 1) / CLUSTER) * CLUSTER ))
-	PAD=$((TARGET - BODY))
-	if [ "$PAD" -gt 0 ]; then
-		printf '%*s' "$PAD" '' | tr ' ' '#' >> "$TMP"
-	fi
-	GOT=$(wc -c < "$TMP" 2>/dev/null || echo 0)
-	if [ "$GOT" -ne "$TARGET" ]; then
-		echo "a3-try: refusing to write a $GOT byte envblk (expected $TARGET)" >&2
-		rm -f "$TMP"
-		umount "$MNT"
-		exit 1
-	fi
-	if [ "$OLD" -ne "$TARGET" ]; then
-		echo "a3-try: grubenv was $OLD bytes, rewriting it as $TARGET (whole cluster)"
-	fi
-	if ! mv "$TMP" "$ENVF"; then
-		echo "a3-try: cannot replace $ENVF" >&2
-		rm -f "$TMP"
-		umount "$MNT"
-		exit 1
-	fi
+if [ "$DRY" = 0 ]; then
 	sync
 fi
-
-# Read it back before claiming success, and while the ESP is still mounted: the
-# whole point is that GRUB must see this value.
-AFTER=$(grep -ao 'a3trial=[0-9]*' "$ENVF" 2>/dev/null | head -1 | cut -d= -f2)
-if [ "${AFTER:-none}" != "$VALUE" ]; then
-	echo "a3-try: expected a3trial=$VALUE but read back '${AFTER:-nothing}' - not armed" >&2
-	umount "$MNT"
-	exit 1
-fi
 umount "$MNT"
+[ "$rc" -eq 0 ] || exit 1
+
+if [ "$DRY" = 1 ]; then
+	exit 0
+fi
 
 if [ "$ACTION" = arm ]; then
 	if [ ! -f /boot/new/Image ]; then
-		echo "a3-try: WARNING - /boot/new/Image does not exist, so the flag will be"
-		echo "        cleared and /boot/Image booted anyway. Copy the kernel first:"
-		echo "          mkdir -p /boot/new && cp Image /boot/new/Image && cp a3.dtb /boot/new/a3.dtb"
+		err "WARNING: /boot/new/Image does not exist, so the flag will be cleared"
+		err "         and /boot/Image booted anyway. Copy the kernel first:"
+		err "         mkdir -p /boot/new && cp Image /boot/new/Image && cp a3.dtb /boot/new/a3.dtb"
 	fi
 	echo "a3-try: armed. The next boot runs /boot/new/Image once;"
 	echo "        if it does not come up, the boot after that returns to /boot/Image."
