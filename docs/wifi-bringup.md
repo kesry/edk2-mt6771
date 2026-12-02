@@ -424,3 +424,26 @@ reserved-memory: OK all 26 nodes identical
 stock tree: no regulators container, 42 vendor children intact, 0 consys supplies
 dangling refs: none
 ```
+
+### 8.2 上机验证（2026-12-02）
+
+`22879b6` 刷入后**可以正常开机**。现象：通电后屏幕黑一段时间，随后进入系统。
+
+黑屏是已知且预期的，不是卡死：
+
+> `SYSFB`, `SYSFB_SIMPLEFB`, `DRM_SIMPLEDRM` —— without an fbdev driver nothing can
+> be printed to the panel, so a booting kernel looks like a hang
+> —— `docs/kernel-6.18.md`
+
+面板要等 DRM 面板驱动绑定后才有输出，在那之前屏幕上什么都没有。所以判断真机是否
+卡死只能看**串口**或**网络能不能通**，不能看屏幕。
+
+对照关系：
+
+| 版本 | 结果 |
+|---|---|
+| `a0c6abc` / `c65c769` | 真卡死：停在 `regulator_late_cleanup()` 打印 `vcn28: disabling` 之后，启动永远走不完 |
+| `22879b6` | 正常启动（黑屏后进系统）|
+
+两者现象相似（都是黑屏），但 `a0c6abc` 是启动流程根本没结束，`22879b6` 是会进系统的。
+区分方法只有等足够久 + 看能否联网/串口有输出。
