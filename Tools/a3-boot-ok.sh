@@ -1,10 +1,16 @@
 #!/bin/sh
 # Mark the boot good in GRUB's environment block once userspace is up.
 #
-# GRUB resets boot_success to 0 at every menu and counts a3_counter down while a
-# kernel is on trial, so a boot that never reaches userspace falls back to the ESP
-# kernel. This script is the other half of that contract: set boot_success=1 and drop
-# the counter, exactly like Fedora's greenboot-grub2-set-success.
+# GRUB boots the kernel in /boot only while the ESP carries the marker file
+# a3-try-new (Tools/mkesp.sh). The first userspace process, a3-arm-init.sh, deletes
+# that marker before systemd starts, so a kernel that dies anywhere after that point
+# leaves it gone and the next boot falls back to the released kernel on the ESP.
+# This script is the other half: once the system is fully up, put the marker back so
+# the next boot tries the same kernel again.
+#
+# Only the kernel on trial may re-arm. If /proc/cmdline says a3_kernel=rollback or
+# a3_kernel=esp, the ESP kernel booted - we already fell back - and re-arming would
+# walk straight back into the broken kernel.
 set -u
 
 # The ESP is the board's "cache" partition; try the partition label first, then
@@ -36,12 +42,16 @@ MNT=/run/a3-esp
 mkdir -p "$MNT"
 mountpoint -q "$MNT" || mount -o rw "$ESP" "$MNT" 2>/dev/null || { echo "a3-boot-ok: cannot mount $ESP"; exit 0; }
 
-ENVF="$MNT/boot/grub/grubenv"
-if [ ! -f "$ENVF" ]; then
-	echo "a3-boot-ok: no grubenv on the ESP"
+MARKER="$MNT/a3-try-new"
+: > "$MARKER" || {
+	echo "a3-boot-ok: cannot create $MARKER" >&2
 	umount "$MNT" 2>/dev/null
-	exit 0
-fi
+	exit 1
+}
+sync
+echo "a3-boot-ok: trial marker re-armed ($MARKER)"
+umount "$MNT" 2>/dev/null
+exit 0
 
 TMP="$MNT/boot/grub/grubenv.new"
 {

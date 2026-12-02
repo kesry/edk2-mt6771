@@ -258,3 +258,51 @@ GRUB 只能发现"内核加载失败"（`linux` 返回错误），**发现不了
 `VFS: Cannot open root device`；只要打出了 `Linux version` 和 `Memory:` 就说明
 EFI stub → 解压 → MMU → 串口 → initcall → VFS 整条早期路径是通的。
 这一步失败时设备完全没被碰过。
+
+## 内核进不去用户态时怎么自动回退
+
+前提：GRUB **不能**在这个 ESP 上可靠地写文件。之前的 `a3_counter` 用的是
+`save_env`，而 `save_env` 要把 envblk 通过文件的 blocklist 写回
+（`grub-core/commands/loadenv.c` 的 `check_blocklists` 要求 `total_length == 文件大小`），
+在这块 ESP 上静默失败——现象就是计数器永远停在 2。所以"GRUB 自己记数"这条路走不通。
+
+改成**用一个文件的存废当状态**，因为 GRUB 读文件是可靠的：
+
+| 角色 | 动作 |
+|---|---|
+| ESP 镜像（`Tools/mkesp.sh`） | 生成空文件 `/a3-try-new` |
+| GRUB 菜单 A | `/a3-try-new` **存在** → 启动 `/boot/Image`（试新内核，带 `init=/usr/local/sbin/a3-arm-init`）；**不存在** → 启动 ESP 上的 6.12 |
+| `a3-arm-init`（新内核的 PID 1） | 作为**第一个用户态进程**先删掉 `/a3-try-new`，然后 `exec /sbin/init` |
+| `a3-boot-ok.service`（新内核 multi-user 之后） | 把 `/a3-try-new` 重新创建出来，**但只在 `a3_kernel=new` 时** |
+
+于是：
+
+```
+新内核能跑到 a3-arm-init        → 标记被删 → 之后任何地方挂掉
+                               → 下次开机 GRUB 看不到标记 → 启动 ESP 上的 6.12
+                               → 系统可用，标记保持不存在，不会再来一次
+新内核正常起来                  → 标记被删又被 a3-boot-ok 重建 → 下次继续用新内核
+当前跑的是 ESP 的 6.12          → cmdline 是 a3_kernel=rollback，不重建标记
+```
+
+**代价是一次开机。不需要键盘，不需要 GRUB 写盘。**
+
+想再试一次新内核（比如换了新构建），在能用的系统里一条命令即可：
+
+```sh
+mount /dev/disk/by-partlabel/cache /mnt && touch /mnt/a3-try-new && umount /mnt && reboot
+```
+
+### 剩下的盲区（说清楚）
+
+`a3-arm-init` 是内核跑起来之后才执行的。如果新内核**在第一个用户态进程之前**
+就挂（早期 initcall、eMMC 枚举、rootfs 挂载），标记还没被删，会重复进入新内核。
+
+这一段只能靠"别把坏内核发出去"来防：
+
+- CI 的 QEMU 冒烟测试（`build.yml` 的 "Smoke-test the kernel on QEMU virt"）
+- `verify-run.js` 的产物级检查（Image 头、config、DTB 不变量）
+- 默认 DTB 就是 6.12 能启动的那棵树，不是我们反编译的版本
+
+要彻底覆盖早期挂死，只能把计数放进**固件**（EDK2 在 GRUB 之前跑，可以自由读写 ESP），
+那是下一步的事，需要刷 `boot-uefi`。

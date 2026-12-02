@@ -88,7 +88,12 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
     insmod ext2
     insmod fat
     insmod search
-    if [ "$a3fb" = "0" ]; then
+    if [ ! -f ($a3esp)/a3-try-new ]; then
+        echo "A3: the trial kernel has not confirmed a boot, using the ESP kernel"
+        echo "    (re-arm it with: touch /mnt/a3-try-new on the ESP, then reboot)"
+        devicetree ($a3esp)/a3.dtb
+        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else if [ "$a3fb" = "0" ]; then
         if search --no-floppy --file --set=root /boot/Image; then
             if [ -f /boot/a3.dtb ]; then
                 devicetree /boot/a3.dtb
@@ -96,7 +101,7 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
                 devicetree ($a3esp)/a3.dtb
             fi
             set a3fb=1
-            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+            linux /boot/Image a3_kernel=new init=/usr/local/sbin/a3-arm-init root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
         else
             echo "A3: /boot/Image not found, booting the ESP kernel"
             devicetree ($a3esp)/a3.dtb
@@ -106,6 +111,7 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
         echo "A3: /boot/Image did not load, booting the ESP kernel"
         devicetree ($a3esp)/a3.dtb
         linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    fi
     fi
 }
 
@@ -203,6 +209,13 @@ mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
+# Trial marker for entry A. Its presence means "the kernel in /boot may be
+# booted"; a3-arm-init.sh removes it as the first userspace process and
+# a3-boot-ok.service puts it back only after the system is fully up. GRUB can
+# only test for a file, and save_env does not work on this ESP, so presence is
+# the whole protocol.
+: > "$WORK/a3-try-new"
+mcopy -o -i "$OUT" "$WORK/a3-try-new" ::/a3-try-new
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg

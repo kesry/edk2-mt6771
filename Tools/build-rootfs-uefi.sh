@@ -248,12 +248,38 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 [ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
-# debug helper for reading physical addresses (VPU firmware probing)
-# No boot-success marker is shipped. The ESP fallback is GRUB's built-in
-# 'fallback', which re-runs entry F) in the same boot when 'linux /boot/Image'
-# returns an error, and persists nothing - so every power-on retries /boot/Image and
-# there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
-# fnnas/a3-boot-ok.service stay in the tree but are not installed.
+# Kernel trial marker, in two halves:
+#
+#   a3-arm-init      runs as init (GRUB passes init=/usr/local/sbin/a3-arm-init),
+#                    i.e. before systemd and before any driver that could hang.
+#                    It deletes the ESP marker a3-try-new and then execs /sbin/init.
+#   a3-boot-ok       runs after multi-user.target and puts the marker back, but only
+#                    when the kernel on trial is the one that booted.
+#
+# Net effect: a kernel that dies anywhere after the first userspace process leaves
+# the marker gone, so the next boot falls back to the released kernel on the ESP -
+# no keyboard, no GRUB writes (save_env does not work on this ESP).
+install -m 0755 "$SELF_ROOT/Tools/a3-arm-init.sh" "$ROOT/usr/local/sbin/a3-arm-init"
+install -m 0755 "$SELF_ROOT/Tools/a3-boot-ok.sh"  "$ROOT/usr/local/sbin/a3-boot-ok"
+cat > "$ROOT/etc/systemd/system/a3-boot-ok.service" <<'BOOTOKUNIT'
+[Unit]
+Description=A3: re-arm the GRUB kernel trial marker
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a3-boot-ok
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+BOOTOKUNIT
+mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+ln -sf ../a3-boot-ok.service "$ROOT/etc/systemd/system/multi-user.target.wants/a3-boot-ok.service"
+echo "== kernel trial marker installed (a3-arm-init + a3-boot-ok)"
+
+
 
 # ---------------------------------------------------------------------------
 # 2f. load the cosmo CONSYS connectivity stack at boot
