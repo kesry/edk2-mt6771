@@ -286,9 +286,18 @@ ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrd
 [Install]
 WantedBy=multi-user.target
 WIFIUNIT
-ln -sf /etc/systemd/system/a3-wifi.service \
-  "$ROOT/etc/systemd/system/multi-user.target.wants/a3-wifi.service"
-echo "== a3-wifi.service installed (cosmo CONSYS module order) =="
+# Enable it here rather than relying on a preset. The symlink used to be created
+# without checking the result, so a missing directory turned into a service that
+# exists but never runs - which is exactly how the first 6.18 boot ended up with no
+# CONSYS at all. Fail the build instead.
+WANTS="$ROOT/etc/systemd/system/multi-user.target.wants"
+mkdir -p "$WANTS"
+ln -sf /etc/systemd/system/a3-wifi.service "$WANTS/a3-wifi.service"
+[ -L "$WANTS/a3-wifi.service" ] || {
+  echo "a3-wifi.service was not enabled in multi-user.target.wants" >&2
+  exit 1
+}
+echo "== a3-wifi.service installed and enabled (cosmo CONSYS module order) =="
 
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then
