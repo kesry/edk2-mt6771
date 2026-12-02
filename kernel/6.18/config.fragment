@@ -113,3 +113,42 @@ CONFIG_EFIVAR_FS=m
 CONFIG_SYSFB=y
 CONFIG_SYSFB_SIMPLEFB=y
 CONFIG_DRM_SIMPLEDRM=y
+
+# ---------------------------------------------------------------------------
+# Parity with the 6.12 patch set (kernel/6.12.115/patches/0006 and 0007).
+#
+# 0006 exists because fnOS identifies the machine through SMBIOS/DMI: on arm64
+# CONFIG_DMI depends on CONFIG_EFI, and without DMI the fnOS sysinfo service
+# crashes and every Web API call returns 502. PCI/PCI_MSI come along with it
+# (the arm64 DMI code and several subsystems expect the PCI core to exist).
+#
+# 0007 is what fnOS storage needs: device-mapper (LUKS, snapshots, thin pools,
+# RAID), MD, SCSI disk support, btrfs, quotas and the ext4 ACLs. ZFS stays out:
+# OpenZFS is out of tree and Tools/build-kernel.sh clears CONFIG_ZFS for exactly
+# that reason.
+# ---------------------------------------------------------------------------
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_DMI_SYSFS=y
+CONFIG_FW_CFG_SYSFS=y
+CONFIG_FW_CFG_SYSFS_CMDLINE=y
+
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_CHR_DEV_SG=y
+CONFIG_MD=y
+CONFIG_BLK_DEV_DM=y
+CONFIG_DM_CRYPT=y
+CONFIG_DM_SNAPSHOT=y
+CONFIG_DM_THIN_PROVISIONING=y
+CONFIG_DM_MIRROR=y
+CONFIG_DM_RAID=y
+CONFIG_TARGET_CORE=y
+
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_BTRFS_FS=y
+CONFIG_BTRFS_FS_POSIX_ACL=y
+CONFIG_QUOTA=y
+CONFIG_QFMT_V1=y
+CONFIG_QFMT_V2=y
