@@ -86,3 +86,21 @@ CONFIG_RTC_DRV_MT6397=y
 # path of the experimental mt8183.dtsi board file cannot probe without this.
 # Harmless for the flat a3.dtb, which has no efuse consumer.
 CONFIG_NVMEM_MTK_EFUSE=y
+
+# EFI stub. GRUB in EFI mode refuses a kernel that has no PE/COFF header:
+#   grub-core/loader/efi/linux.c:
+#     if ((lh->code0 & 0xffff) != GRUB_PE32_MAGIC)
+#       return grub_error (GRUB_ERR_NOT_IMPLEMENTED_YET,
+#         N_("plain image kernel not supported - rebuild with CONFIG_(U)EFI_STUB enabled"));
+# The 6.12 build that boots has CONFIG_EFI=y + CONFIG_EFI_STUB=y (its Image starts
+# with "MZ"); ours started with a bare branch instruction, so GRUB rejected it and
+# the board just rebooted. Keep this set identical to the 6.12 reference.
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y
+CONFIG_EFI_GENERIC_STUB=y
+CONFIG_EFI_ARMSTUB_DTB_LOADER=y
+CONFIG_EFI_PARAMS_FROM_FDT=y
+CONFIG_EFI_ESRT=y
+CONFIG_EFI_EARLYCON=y
+CONFIG_EFI_VARS_PSTORE=y
+CONFIG_EFIVAR_FS=m
