@@ -525,10 +525,10 @@ index 000000000..5efdf78b1
 + */
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 new file mode 100644
-index 000000000..6141222f5
+index 000000000..3555483cd
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
-@@ -0,0 +1,4656 @@
+@@ -0,0 +1,4761 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree.
@@ -1119,6 +1119,18 @@ index 000000000..6141222f5
 +			phandle = <0x2c>;
 +		};
 +
++		/*
++		 * GPU clock/regulator pair, as in the known-good DTB: panfrost
++		 * takes these when the MFG domains are up.
++		 */
++		clk_mfg_fixed {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x2faf0800>;
++			clock-output-names = "mfg_fixed";
++			phandle = <0x120>;
++		};
++
 +		clk32k {
 +			compatible = "fixed-clock";
 +			#clock-cells = <0x00>;
@@ -1128,14 +1140,14 @@ index 000000000..6141222f5
 +	};
 +
 +	topckgen@10000000 {
-+		compatible = "mediatek,topckgen\0syscon";
++		compatible = "mediatek,mt6765-topckgen\0syscon";
 +		reg = <0x00 0x10000000 0x00 0x1000>;
 +		#clock-cells = <0x01>;
 +		phandle = <0x42>;
 +	};
 +
 +	infracfg_ao@10001000 {
-+		compatible = "mediatek,infracfg_ao\0syscon";
++		compatible = "mediatek,mt6765-infracfg\0syscon";
 +		reg = <0x00 0x10001000 0x00 0x1000>;
 +		interrupts = <0x00 0x96 0x01>;
 +		#clock-cells = <0x01>;
@@ -1241,7 +1253,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11007000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x00>;
 +		reg = <0x00 0x11007000 0x00 0x1000 0x00 0x11000080 0x00 0x80>;
 +		interrupts = <0x00 0x51 0x08>;
@@ -1254,7 +1266,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11011000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x01>;
 +		reg = <0x00 0x11011000 0x00 0x1000 0x00 0x11000480 0x00 0x80>;
 +		interrupts = <0x00 0x55 0x08>;
@@ -1267,7 +1279,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11009000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x02>;
 +		reg = <0x00 0x11009000 0x00 0x1000 0x00 0x11000280 0x00 0x80>;
 +		interrupts = <0x00 0x53 0x08>;
@@ -1281,7 +1293,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@1100f000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x03>;
 +		reg = <0x00 0x1100f000 0x00 0x1000 0x00 0x11000400 0x00 0x80>;
 +		interrupts = <0x00 0x54 0x08>;
@@ -1293,7 +1305,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11008000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x04>;
 +		reg = <0x00 0x11008000 0x00 0x1000 0x00 0x11000100 0x00 0x80>;
 +		interrupts = <0x00 0x52 0x08>;
@@ -1307,7 +1319,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11017000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x05>;
 +		reg = <0x00 0x11017000 0x00 0x1000 0x00 0x11000580 0x00 0x80>;
 +		interrupts = <0x00 0x85 0x08>;
@@ -1319,7 +1331,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11005000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x06>;
 +		reg = <0x00 0x11005000 0x00 0x1000 0x00 0x11000600 0x00 0x80>;
 +		interrupts = <0x00 0x57 0x08>;
@@ -1331,7 +1343,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@1101a000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x07>;
 +		reg = <0x00 0x1101a000 0x00 0x1000 0x00 0x11000680 0x00 0x80>;
 +		interrupts = <0x00 0x58 0x08>;
@@ -1343,7 +1355,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@1101b000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x08>;
 +		reg = <0x00 0x1101b000 0x00 0x1000 0x00 0x11000700 0x00 0x80>;
 +		interrupts = <0x00 0x59 0x08>;
@@ -1355,7 +1367,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11014000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x09>;
 +		reg = <0x00 0x11014000 0x00 0x1000 0x00 0x11000180 0x00 0x80>;
 +		interrupts = <0x00 0x83 0x08>;
@@ -1367,7 +1379,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11015000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x0a>;
 +		reg = <0x00 0x11015000 0x00 0x1000 0x00 0x11000300 0x00 0x80>;
 +		interrupts = <0x00 0x84 0x08>;
@@ -1379,7 +1391,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@11016000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		id = <0x0b>;
 +		reg = <0x00 0x11016000 0x00 0x1000 0x00 0x11000500 0x00 0x80>;
 +		interrupts = <0x00 0x56 0x08>;
@@ -1459,7 +1471,7 @@ index 000000000..6141222f5
 +	};
 +
 +	pwrap@1000d000 {
-+		compatible = "mediatek,pwrap";
++		compatible = "mediatek,mt6779-pwrap";
 +		reg = <0x00 0x1000d000 0x00 0x1000>;
 +		reg-names = "pwrap";
 +		interrupts = <0x00 0xb9 0x04>;
@@ -1468,10 +1480,19 @@ index 000000000..6141222f5
 +		phandle = <0x2d>;
 +
 +		mt6358-pmic {
++		/*
++		 * MFD cell for drivers/power/supply/a3_battery.c (the mt6397-core
++		 * patch adds the matching cell). Present in the known-good DTB
++		 * (bb45ac3e) and lost when this file was decompiled.
++		 */
++		a3-battery {
++			compatible = "oppo,a3-battery";
++		};
++
 +			interrupt-parent = <0x1b>;
 +			interrupts = <0xb6 0x04 0xb6 0x00>;
 +			status = "okay";
-+			compatible = "mediatek,mt6358-pmic";
++			compatible = "mediatek,mt6357";
 +			interrupt-controller;
 +			#interrupt-cells = <0x02>;
 +			mediatek,num-pmic-irqs = <0x91>;
@@ -2294,7 +2315,7 @@ index 000000000..6141222f5
 +	};
 +
 +	mipi_tx0@11e50000 {
-+		compatible = "mediatek,mipi_tx0";
++		compatible = "mediatek,mt8183-mipi-tx";
 +		reg = <0x00 0x11e50000 0x00 0x1000>;
 +	};
 +
@@ -2795,6 +2816,90 @@ index 000000000..6141222f5
 +		clock-names = "btifc\0apdmac";
 +	};
 +
++
++	/*
++	 * The following nodes are byte-for-byte what the known-good DTB
++	 * (bb45ac3e, the one the 6.12 kernel boots with) carries and this file
++	 * lost when it was decompiled from an older stock DTB. They are the
++	 * bring-up wiring for the panel, the touch panel, the charger, the
++	 * battery cell and the GPU supply.
++	 */
++
++	/* LK's framebuffer; only useful with CONFIG_DRM_SIMPLEDRM. */
++	framebuffer@77440000 {
++		compatible = "simple-framebuffer";
++		reg = <0x00 0x77440000 0x00 0x1000000>;
++		width = <0x438>;
++		height = <0x8e8>;
++		stride = <0x1100>;
++		format = "a8r8g8b8";
++	};
++
++	regulator-mali {
++		compatible = "regulator-fixed";
++		regulator-name = "mali";
++		regulator-min-microvolt = <0xc3500>;
++		regulator-max-microvolt = <0xc3500>;
++		regulator-always-on;
++		phandle = <0x121>;
++	};
++
++	osc26m {
++		compatible = "fixed-clock";
++		#clock-cells = <0x00>;
++		clock-frequency = <0x18cba80>;
++		clock-output-names = "osc26m";
++		phandle = <0x126>;
++	};
++
++	i2c5-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0x00>;
++		clock-frequency = <0x18cba80>;
++		clock-output-names = "a3_i2c5_clk";
++		phandle = <0xd5>;
++	};
++
++	/*
++	 * Charger bus, bit-banged on the i2c5 pins (GPIO48 SCL / GPIO49 SDA,
++	 * both active low in the gpio specifier). BQ24190 at 0x6b - this is the
++	 * part the 6.12 port talked to, not the bq25890h the vendor board file
++	 * mentions for other variants.
++	 */
++	i2c-gpio {
++		compatible = "i2c-gpio";
++		scl-gpios = <0x1b 0x30 0x02>;
++		sda-gpios = <0x1b 0x31 0x02>;
++		i2c-gpio,delay-us = <0x05>;
++		#address-cells = <0x01>;
++		#size-cells = <0x00>;
++		status = "okay";
++
++		charger@6b {
++			compatible = "ti,bq24190";
++			reg = <0x6b>;
++			ti,system-minimum-microvolt = <0x33e140>;
++			omit-battery-class;
++			status = "okay";
++		};
++	};
++
++	/* Touch bus, bit-banged on the i2c0 pins (GPIO82 SDA / GPIO83 SCL). */
++	i2c-touch {
++		compatible = "i2c-gpio";
++		#address-cells = <0x01>;
++		#size-cells = <0x00>;
++		sda-gpios = <0x1b 0x52 0x02>;
++		scl-gpios = <0x1b 0x53 0x02>;
++		i2c-gpio,delay-us = <0x01>;
++		status = "okay";
++
++		touch@62 {
++			compatible = "nova-nt36672";
++			reg = <0x62>;
++		};
++	};
++
 +	consys@18070000 {
 +		compatible = "mediatek,mt6771-consys";
 +		reg = <0x00 0x18070000 0x00 0x1000 0x00 0x10007000 0x00 0x100 0x00 0x10001000 0x00 0x1000 0x00 0x10006000 0x00 0x1000>;
@@ -3007,7 +3112,7 @@ index 000000000..6141222f5
 +	};
 +
 +	mmsys_config@14000000 {
-+		compatible = "mediatek,mmsys_config\0syscon";
++		compatible = "mediatek,mt6765-mmsys\0syscon";
 +		reg = <0x00 0x14000000 0x00 0x1000>;
 +		interrupts = <0x00 0xef 0x08>;
 +		#clock-cells = <0x01>;
@@ -3127,13 +3232,13 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_ovl0@14008000 {
-+		compatible = "mediatek,disp_ovl0";
++		compatible = "mediatek,mt8183-disp-ovl";
 +		reg = <0x00 0x14008000 0x00 0x1000>;
 +		interrupts = <0x00 0xe1 0x08>;
 +	};
 +
 +	disp_ovl0_2l@14009000 {
-+		compatible = "mediatek,disp_ovl0_2l";
++		compatible = "mediatek,mt8183-disp-ovl-2l";
 +		reg = <0x00 0x14009000 0x00 0x1000>;
 +		interrupts = <0x00 0xe2 0x08>;
 +	};
@@ -3145,7 +3250,7 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_rdma0@1400b000 {
-+		compatible = "mediatek,disp_rdma0";
++		compatible = "mediatek,mt8183-disp-rdma";
 +		reg = <0x00 0x1400b000 0x00 0x1000>;
 +		interrupts = <0x00 0xe4 0x08>;
 +	};
@@ -3163,7 +3268,7 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_color0@1400e000 {
-+		compatible = "mediatek,disp_color0";
++		compatible = "mediatek,mt8173-disp-color";
 +		reg = <0x00 0x1400e000 0x00 0x1000>;
 +		interrupts = <0x00 0xe7 0x08>;
 +		clocks = <0x2f 0x1a>;
@@ -3172,13 +3277,13 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_ccorr0@1400f000 {
-+		compatible = "mediatek,disp_ccorr0";
++		compatible = "mediatek,mt8183-disp-ccorr";
 +		reg = <0x00 0x1400f000 0x00 0x1000>;
 +		interrupts = <0x00 0xe8 0x08>;
 +	};
 +
 +	disp_aal0@14010000 {
-+		compatible = "mediatek,disp_aal0";
++		compatible = "mediatek,mt8183-disp-aal";
 +		reg = <0x00 0x14010000 0x00 0x1000>;
 +		interrupts = <0x00 0xe9 0x08>;
 +		aal_support = <0x01>;
@@ -3186,13 +3291,13 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_gamma0@14011000 {
-+		compatible = "mediatek,disp_gamma0";
++		compatible = "mediatek,mt8183-disp-gamma";
 +		reg = <0x00 0x14011000 0x00 0x1000>;
 +		interrupts = <0x00 0xea 0x08>;
 +	};
 +
 +	disp_dither0@14012000 {
-+		compatible = "mediatek,disp_dither0";
++		compatible = "mediatek,mt8183-disp-dither";
 +		reg = <0x00 0x14012000 0x00 0x1000>;
 +		interrupts = <0x00 0xeb 0x08>;
 +	};
@@ -3203,7 +3308,7 @@ index 000000000..6141222f5
 +	};
 +
 +	dsi0@14014000 {
-+		compatible = "mediatek,dsi0";
++		compatible = "mediatek,mt8183-dsi";
 +		reg = <0x00 0x14014000 0x00 0x1000>;
 +		interrupts = <0x00 0xec 0x08>;
 +	};
@@ -3215,7 +3320,7 @@ index 000000000..6141222f5
 +	};
 +
 +	disp_mutex@14016000 {
-+		compatible = "mediatek,disp_mutex";
++		compatible = "mediatek,mt8183-disp-mutex";
 +		reg = <0x00 0x14016000 0x00 0x1000>;
 +		interrupts = <0x00 0xd9 0x08>;
 +		phandle = <0x30>;
@@ -3290,7 +3395,7 @@ index 000000000..6141222f5
 +	};
 +
 +	i2c@1401e000 {
-+		compatible = "mediatek,i2c";
++		compatible = "mediatek,mt8183-i2c";
 +		reg = <0x00 0x1401e000 0x00 0x1000>;
 +	};
 +

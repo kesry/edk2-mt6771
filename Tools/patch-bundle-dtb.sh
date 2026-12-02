@@ -50,6 +50,18 @@ if [ -f "$BOOT/a3-mainline.dtb" ]; then
   echo "   a3-mainline.dtb merged with the LK reserved-memory map"
 fi
 
+
+# A/B reference: the known-good tree the 6.12 kernel booted with (the vendor blob
+# with the port patches applied) plus the same LK merge. Lets a boot failure be
+# split into "device tree" vs "kernel" without rebuilding anything.
+BLOB=$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb
+if [ -f "$BLOB" ]; then
+  cp "$BLOB" "$BOOT/.stock.dtb"
+  node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/.stock.dtb" "$LKDTB" "$BOOT/a3-stock.dtb"
+  rm -f "$BOOT/.stock.dtb"
+  echo "   a3-stock.dtb staged (known-good 6.12 tree + LK merge)"
+fi
+
 # Variants are derived from the merged tree with dtc (simple textual edits).
 if command -v dtc >/dev/null 2>&1; then
   if python3 "$SELF_ROOT/Tools/mk-otg-dtb.py" "$BOOT/a3.dtb" "$BOOT/a3-otg.dtb" >/dev/null 2>&1; then
