@@ -297,6 +297,54 @@ function wireMmcTiming(root) {
   return added.length ? added.join(" ") : "already present";
 }
 
+// ---------------------------------------------------------------------------
+// Wi-Fi DMA clock: the index belongs to the MT6765 clock map, not the MT6779 one.
+//
+// The bundle tree carries, on wifi@180f0000,
+//
+//   clocks = <&infracfg_ao 78>;  clock-names = "wifi-dma";
+//
+// and the kernel answers
+//
+//   of_clk_hw_onecell_get: invalid index 78
+//   [wlan]HifDmaInit:(INIT ERROR) [CCF]Cannot get HIF DMA clock
+//
+// 78 is CLK_INFRA_CQ_DMA in dt-bindings/clock/mt6779-clk.h, but this board's
+// infracfg_ao@10001000 is declared compatible "mediatek,mt6765-infracfg","syscon"
+// (see the A3 board-ports patch), so clk-mt6765's provider is the one that binds and
+// the index is looked up in its map, where the same gate is CLK_IFR_CQ_DMA = 49
+// (dt-bindings/clock/mt6765-clk.h:213).
+//
+// The vendor agrees on the gate itself: mt6771.dts:1179 carries
+//   clocks = <&infracfg_ao INFRACFG_AO_CQ_DMA_CG>;  clock-names = "wifi-dma";
+//
+// Without this clock the HIF DMA never gets enabled, the firmware never reaches
+// CONSYS, and wlanAdapterStart ends in
+//   Waiting for Ready bit timeout, Device to Host MailBox 0x80
+//   FW Ver DEC[0.0] HEX[0.0]
+function wireWifiDmaClock(root) {
+  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
+
+  const wifi = findPath(root, ["wifi@180f0000"]);
+  if (!wifi) return "no wifi@180f0000 node";
+  const infracfg = findPath(root, ["infracfg_ao@10001000"]);
+  if (!infracfg) return "no infracfg_ao@10001000 node";
+
+  const ph = infracfg.props.find(([n]) => n === "phandle");
+  if (!ph) return "infracfg_ao has no phandle";
+
+  const clk = wifi.props.find(([n]) => n === "clocks");
+  const old = clk ? clk[1].readUInt32BE(4) : -1;
+
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(ph[1].readUInt32BE(0), 0);
+  buf.writeUInt32BE(49, 4); /* CLK_IFR_CQ_DMA */
+  setProp(wifi, "clocks", buf);
+  setProp(wifi, "clock-names", Buffer.from("wifi-dma\0", "latin1"));
+
+  return "wifi-dma index " + old + " -> 49 (CLK_IFR_CQ_DMA, mt6765 map)";
+}
+
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -358,11 +406,13 @@ function main() {
     added++;
   }
 
+  const wifidma = wireWifiDmaClock(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
+  console.log(`wifi dma clk : ${wifidma}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
   return 0;
