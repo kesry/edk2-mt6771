@@ -35,7 +35,14 @@
 #define BUILD_QA_DBG 0
 #endif
 
-#define DBG_DISABLE_ALL_LOG             1
+/*
+ * [A3] Was 1, which makes every DBGLOG in the driver expand to "do { } while (false)".
+ * That is why a failing wlanProbe produced no message at all: the error strings had
+ * never been compiled in. Set to 0 so the driver can say what it is unhappy about; the
+ * volume is controlled at runtime through /proc/net/wlan/dbgLevel (format "0x<module>:0x<level>",
+ * 0xff selects all modules - see os/linux/gl_proc.c:161-205).
+ */
+#define DBG_DISABLE_ALL_LOG             0
 
 /*******************************************************************************
 *                    E X T E R N A L   R E F E R E N C E S
