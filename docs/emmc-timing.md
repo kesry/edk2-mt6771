@@ -1,0 +1,120 @@
+# eMMC 速度：现状、依据与分步计划
+
+## 1. 现状：26 MHz，8-bit，legacy 速度
+
+启动用的 `a3.dtb` 里 eMMC 节点 `msdc@11230000` 只有这 12 个属性：
+
+```
+bootable bus-width clock-names clocks compatible interrupts
+max-frequency non-removable phandle reg status vmmc-supply
+```
+
+没有任何时序属性。主线取能力的链路完全在源码里：
+
+| 步骤 | 位置 | 内容 |
+|---|---|---|
+| 1 | `drivers/mmc/core/host.c:358-396` | `mmc_of_parse()` 按 DT 属性置 caps：`cap-mmc-highspeed`→`MMC_CAP_MMC_HIGHSPEED`、`mmc-ddr-1_8v`→`MMC_CAP_1_8V_DDR`、`mmc-hs200-1_8v`→`MMC_CAP2_HS200_1_8V_SDR`、`mmc-hs400-1_8v`→`MMC_CAP2_HS400_1_8V\|MMC_CAP2_HS200_1_8V_SDR` |
+| 2 | `drivers/mmc/host/mtk-sd.c:3105` | 驱动自己只设 `MMC_CAP_CMD23`，此外 `caps2 \|=` 仅 CQE / CRYPTO / SDIO_IRQ（:3023/:3103/:3107） |
+| 3 | `drivers/mmc/core/mmc.c:203-267` | `mmc_select_card_type()` 逐项比对 caps 与卡的 `card_type`；全不匹配 → `avail_type=0`，`hs_max_dtr=hs200_max_dtr=0` |
+| 4 | `drivers/mmc/core/mmc.c:1006-1014` | `mmc_set_clock()` 落到 `card->csd.max_dtr`（CSD TRAN_SPEED，默认 26 MHz） |
+
+结论：**26 MHz × 8 bit SDR ≈ 26 MB/s 理论带宽**，实际十几 MB/s。
+总线宽度不受 caps 限制，`mmc_select_bus_width()`（`mmc.c:1855`）照常跑，所以仍是 8-bit。
+
+LK 初始化时的速度不影响 Linux——Linux 会重新 CMD0/CMD1 走一遍识别和模式选择。
+
+设备上确认：
+
+```sh
+cat /sys/kernel/debug/mmc0/ios
+# clock: 26000000 Hz / bus width: 3 (8 bits) / timing spec: 0 (legacy)
+```
+
+## 2. 厂商板级 DTS 是怎么配的
+
+`oppo-source/A3-8.1-kernel-source`，
+`arch/arm64/boot/dts/mediatek/cust_mt6771_msdc.dtsi:17`：
+
+```dts
+&msdc0 {
+	bus-width = <8>;
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-ddr-1_8v;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	non-removable;
+	vmmc-supply = <&mt_pmic_vemc_ldo_reg>;
+	clocks = <&infracfg_ao INFRACFG_AO_MSDC0_SCK_CG>,
+		 <&infracfg_ao INFRACFG_AO_MSDC0_CG>;
+	clock-names = "msdc0-clock", "msdc0-hclock";
+	...
+};
+```
+
+注意它**没有** `vqmmc-supply`——厂商驱动自己管 VCCQ，不走 regulator 框架。
+
+另外 `a38` 那棵源码树里**没有 `drivers/mmc/`**，厂商的 MSDC 驱动源码不在手上，
+所以"移植驱动"这件事无从做起；也不需要——主线 `mtk-sd.c` 就是同一个驱动的主线版，
+`mtk-sd.c:699` 明确支持 `mediatek,mt6771-mmc`（`mt6779_compat`）。
+
+**要移植的是 DTS 配置，不是驱动。**
+
+## 3. 为什么先只加 `cap-mmc-highspeed`
+
+1.8V 这一关目前过不去，有两个互相印证的证据：
+
+1. 板上唯一的 eMMC 稳压器是 MT6357 的 `ldo_vemc`，范围 **2.9–3.3 V**
+   （`mt6357.dtsi:201-207`），给不出 1.8 V。
+2. eMMC 节点没有 `vqmmc-supply`，而 `mtk-sd` 的电压切换在没有 vqmmc 时
+   **直接返回 0（假装成功）**：
+
+```c
+/* drivers/mmc/host/mtk-sd.c:1650 */
+static int msdc_ops_switch_volt(struct mmc_host *mmc, struct mmc_ios *ios)
+{
+	if (!IS_ERR(mmc->supply.vqmmc)) {
+		... mmc_regulator_set_vqmmc(mmc, ios); ...
+	}
+	return 0;      /* 没有 vqmmc 就什么都不做 */
+}
+```
+
+所以现在加 `mmc-hs200-1_8v` / `mmc-hs400-1_8v`，会出现"核心以为切到 1.8V、实际信号仍是
+3.3V"，卡进 HS200 后大概率 CRC 错误。
+
+`cap-mmc-highspeed` 是 52 MHz **SDR、3.3V**，不需要切电压、不需要 tuning，是唯一安全的一档。
+
+## 4. 分步计划
+
+| 步 | 加什么 | 需要 VCCQ 1.8V | 预期 | 状态 |
+|---|---|---|---|---|
+| **1** | `cap-mmc-highspeed` | 否 | 26 → 52 MHz，`timing spec` 变 `high speed` | **已实现，待上机** |
+| 2 | `mmc-ddr-1_8v` | 是 | 52 MHz DDR | 阻塞：VCCQ 未定位 |
+| 3 | `mmc-hs200-1_8v` | 是 | 200 MHz SDR | 阻塞：同上 + tuning |
+| 4 | `mmc-hs400-1_8v` | 是 | 200 MHz DDR | 阻塞：同上 + `register_setting` 的采样边沿要翻译成 `mediatek,hs400-*` |
+
+第 1 步的实现：`Tools/fdt_merge.js` 的 `wireMmcTiming()`，在 merge 时给
+`msdc@11230000` 加一个长度 0 的布尔属性。和 consys 的三个 supply 走同一条路。
+
+- `a3.dtb`（启动用）= 厂商 blob + LK merge + consys supply + **cap-mmc-highspeed**
+- `a3-stock.dtb`（6.12 对照树，字节级不变量）用 `NO_MMC_TIMING=1` 跳过，保持 12 个属性
+
+本地已验证：
+
+```
+a3.dtb       13 个属性（含 cap-mmc-highspeed）
+a3-stock.dtb 12 个属性（不变）
+二次 merge   cap-mmc-highspeed 仍只出现 1 次（幂等）
+```
+
+## 5. 第 2 步之前必须先查清的事
+
+VCCQ 到底由谁供电。已知的事实：
+
+- `vemc` = 2.9–3.3 V，是 VCC，不是 VCCQ
+- 厂商 `&msdc0` 没有 `vqmmc-supply`
+- 厂商驱动源码不在手上
+
+在找到明确的、可被主线 regulator 框架驱动的 1.8V 电源之前，**不加 1.8V 相关属性**。
+找不到就不做——宁可 52 MHz，也不要用错误的电平去跑 HS200。

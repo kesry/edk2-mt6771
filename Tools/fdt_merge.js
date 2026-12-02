@@ -175,6 +175,45 @@ function find(node, name) {
   return node.children.find((c) => c.name.split("@")[0] === name);
 }
 
+// ---------------------------------------------------------------------------
+// eMMC timing caps.
+//
+// The vendor board DTS declares these for the eMMC controller:
+//
+//   oppo-source/A3-8.1-kernel-source
+//   arch/arm64/boot/dts/mediatek/cust_mt6771_msdc.dtsi:17  &msdc0 { ... }
+//     cap-mmc-highspeed; mmc-ddr-1_8v; mmc-hs200-1_8v; mmc-hs400-1_8v;
+//
+// The booted DTB has none of them, and the mainline driver never invents them -
+// mtk-sd sets only MMC_CAP_CMD23 itself, everything else comes from DT through
+// mmc_of_parse() (drivers/mmc/core/host.c:358-396). Without them
+// mmc_set_clock() clamps to card->csd.max_dtr (drivers/mmc/core/mmc.c:1006-1014),
+// i.e. 26 MHz default speed on an 8-bit bus.
+//
+// Only cap-mmc-highspeed is added here: it is 52 MHz SDR at 3.3 V and needs no
+// voltage switch. mmc-ddr-1_8v / mmc-hs200-1_8v / mmc-hs400-1_8v all require VCCQ
+// at 1.8 V, and this board cannot do that yet - the only eMMC regulator is the
+// MT6357 ldo_vemc (2.9-3.3 V, mt6357.dtsi:201-207), and the node carries no
+// vqmmc-supply for mtk-sd's start_signal_voltage_switch to drive (mtk-sd.c:1650,
+// which silently returns 0 when vqmmc is absent). Adding them before that is
+// solved would ask the card for a timing its I/O voltage cannot support.
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed"];
+
+function wireMmcTiming(root) {
+  // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
+  // with what the 6.12 kernel boots.
+  if (process.env.NO_MMC_TIMING === "1") return "skipped (NO_MMC_TIMING=1)";
+  const n = findPath(root, ["msdc@11230000"]);
+  if (!n) return "no msdc@11230000 node";
+  const added = [];
+  for (const name of MMC_CAPS_STEP1) {
+    if (n.props.some(([p]) => p === name)) continue;
+    setProp(n, name, Buffer.alloc(0));   // boolean property: length 0
+    added.push(name);
+  }
+  return added.length ? added.join(" ") : "already present";
+}
+
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -237,10 +276,12 @@ function main() {
   }
 
   const wired = wireConsys(ours.root);
+  const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
   console.log(`consys wiring: ${wired}`);
+  console.log(`emmc timing   : ${mmc}`);
   return 0;
 }
 
