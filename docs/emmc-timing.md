@@ -26,9 +26,12 @@ LK 初始化时的速度不影响 Linux——Linux 会重新 CMD0/CMD1 走一遍
 设备上确认：
 
 ```sh
-cat /sys/kernel/debug/mmc0/ios
+cat /sys/kernel/debug/mmc1/ios
 # clock: 26000000 Hz / bus width: 3 (8 bits) / timing spec: 0 (legacy)
 ```
+
+注意这台机器的 eMMC 主机是 **mmc1**（块设备 `mmcblk1`），不是 mmc0。
+第一版文档写成 mmc0 是错的，已订正。
 
 ### 实测（2026-12-02，6.18.58 首次启动）
 
@@ -41,6 +44,28 @@ dd 读 cache 分区         200 MiB / 9.747 s = 21.5 MB/s   (iflag=direct)
 21.5 MB/s 与 26 MHz × 8 bit 的理论 26 MB/s 吻合（约 83% 效率），
 **反证第 1 步还没生效**——这次跑的是 run 515 及更早的 DTB，里面没有
 `cap-mmc-highspeed`。52 MHz 若生效，读数应在 40 MB/s 以上。
+
+决定性证据是这行 dmesg：
+
+```
+mmc1: new MMC card at address 0001
+```
+
+它由 `drivers/mmc/core/bus.c:351-366` 打印，`speed_mode` 依次检查
+`mmc_card_hs` / `uhs` / `uhs2` / `ddr52` / `hs200` / `hs400es` / `hs400`，
+全不匹配就是空字符串。所以 `new MMC card`（无修饰）= legacy 速度。
+**以后判断档位只看这一行，不需要 debugfs：**
+
+| 加了什么 | dmesg |
+|---|---|
+| 无（现状） | `new MMC card at address` |
+| `cap-mmc-highspeed` | `new high speed MMC card at address` |
+| `mmc-ddr-1_8v` | `new high speed DDR MMC card at address` |
+| `mmc-hs200-1_8v` | `new HS200 MMC card at address` |
+| `mmc-hs400-1_8v` | `new HS400 MMC card at address` |
+
+存储容量 `DV6DMB 116 GiB`，分区 47 个（`mmcblk1p1`..`p47`），
+根文件系统在 `/dev/mmcblk1p44`。
 
 两项待补：
 
