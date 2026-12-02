@@ -76,7 +76,7 @@ index b50799b2a..c5211f343 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 new file mode 100644
-index 000000000..7b7e7a725
+index 000000000..6141222f5
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 @@ -0,0 +1,4656 @@
@@ -2357,9 +2357,9 @@ index 000000000..7b7e7a725
 +		memory-region = <&consys_mem>;
 +		resets = <&watchdog 12>;
 +		reset-names = "mcu";
-+		vcn18-supply = <&{/soc/pmic@10000000/regulators/ldo_vcn18}>;
-+		vcn28-supply = <&{/soc/pmic@10000000/regulators/ldo_vcn28}>;
-+		vcn33-supply = <&{/soc/pmic@10000000/regulators/ldo_vcn33_wifi}>;
++		vcn18-supply = <&vcn18_reg>;
++		vcn28-supply = <&vcn28_reg>;
++		vcn33-supply = <&vcn33_reg>;
 +		phandle = <0x29>;
 +	};
 +

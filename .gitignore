@@ -30,3 +30,9 @@ __pycache__/
 *.swp
 *.rej
 *.orig
+
+# Local kernel build work tree (v6.18 source + build output)
+/work/
+
+# Scratch API dumps from CI helper scripts
+/*.json
