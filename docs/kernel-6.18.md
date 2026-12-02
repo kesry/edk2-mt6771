@@ -72,3 +72,33 @@ Outputs: `out-kernel/a3-kernel-boot.tar.gz` containing `boot/Image`,
 `lib/modules/6.18.58/...`, optional `fnnas/trim_acl_shim.ko` and
 `tools/a3_peek.ko`, and `install.sh`. CI uploads this bundle as
 `kernel-boot-<run>` and builds a flashable fnOS rootfs image from it.
+
+## Device tree
+
+`arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts` is compiled by the kernel
+(`make dtbs`), not taken from the vendor blob. `Tools/build-kernel.sh` builds
+`dtbs` after `Image` and stages the result as `boot/a3.dtb`; the DTB in the
+bundle must therefore carry the 6.18 board description:
+
+- `/consys@18070000` with `memory-region`, `resets = <&watchdog 12>`,
+  `reset-names = "mcu"` and `vcn18/vcn28/vcn33-supply`
+- `/toprgu@10007000` compatible `mediatek,mt8183-wdt` and `#reset-cells = <1>`
+
+Quick check on a bundle:
+
+```
+node -e 'const b=require("fs").readFileSync("boot/a3.dtb");
+for (const s of ["mediatek,mt8183-wdt","mediatek,mt6771-consys","vcn18-supply","consys-reserve-memory"])
+  console.log(s, b.includes(Buffer.from(s)))'
+```
+
+The vendor blob (`Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb`) is only an
+input for `Tools/patch-bundle-dtb.sh`'s LK overlay merge, never the kernel DTB.
+
+## Wireless scaffolding
+
+The abandoned vendor gen3/gen4m glue is gone: the A3_* diagnostic drivers
+(`a3-consys.c`, `a3-wmt-bridge.c`, `a3-wmac.c`, `a3-wmt-stubs.c`) and their
+Kconfig/Makefile entries were removed. Only two headers stay under
+`drivers/net/wireless/mediatek/` because the cosmo stack includes them by bare
+name: `mtk_wcn_cmb_stub.h` and `wmt_build_in_adapter.h`.
