@@ -71,37 +71,6 @@ set fallback="A) A3 kernel from rootfs /boot (falls back to the ESP kernel)"
 set a3esp=$root
 set a3fb=0
 
-# --- Trial counter: automatic fallback without a keyboard --------------------
-# The phone has no arrow keys unless the firmware key driver is working, and GRUB
-# cannot detect a kernel that loads and then panics ("linux" already returned
-# success). So count unconfirmed attempts in the ESP grubenv instead: every start
-# bumps a3trial before trying /boot/Image, and a3-boot-ok (installed in the rootfs)
-# sets it back to 0 once userspace is up. Two unconfirmed attempts in a row and
-# entry A boots the ESP kernel (the released, known-good one) instead.
-# Every step is guarded: no grubenv or a failed load/save just means a3target=new,
-# which is exactly the old behaviour.
-set a3trial=0
-set a3target=new
-if [ -f ($a3esp)/boot/grub/grubenv ]; then
-    set envfile=($a3esp)/boot/grub/grubenv
-    load_env a3trial
-    if [ "$a3trial" = "" ]; then
-        set a3trial=0
-    fi
-fi
-if [ "$a3trial" = "2" ]; then
-    set a3target=esp
-else
-    if [ "$a3trial" = "1" ]; then
-        set a3trial=2
-    else
-        set a3trial=1
-    fi
-    if [ -f ($a3esp)/boot/grub/grubenv ]; then
-        save_env a3trial
-    fi
-fi
-
 # ---------------------------------------------------------------------------
 # A) Normal boot: the kernel in the root filesystem /boot.
 #
@@ -119,30 +88,24 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
     insmod ext2
     insmod fat
     insmod search
-    if [ "$a3target" = "esp" ]; then
-        echo "A3: /boot/Image has not confirmed a boot twice, using the ESP kernel"
-        devicetree ($a3esp)/a3.dtb
-        linux ($a3esp)/a3-Image a3_kernel=esp root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        if [ "$a3fb" = "0" ]; then
-            if search --no-floppy --file --set=root /boot/Image; then
-                if [ -f /boot/a3.dtb ]; then
-                    devicetree /boot/a3.dtb
-                else
-                    devicetree ($a3esp)/a3.dtb
-                fi
-                set a3fb=1
-                linux /boot/Image a3_kernel=new root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
+    if [ "$a3fb" = "0" ]; then
+        if search --no-floppy --file --set=root /boot/Image; then
+            if [ -f /boot/a3.dtb ]; then
+                devicetree /boot/a3.dtb
             else
-                echo "A3: /boot/Image not found, booting the ESP kernel"
                 devicetree ($a3esp)/a3.dtb
-                linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
             fi
+            set a3fb=1
+            linux /boot/Image a3_kernel=test root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
         else
-            echo "A3: /boot/Image did not load, booting the ESP kernel"
+            echo "A3: /boot/Image not found, booting the ESP kernel"
             devicetree ($a3esp)/a3.dtb
             linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
         fi
+    else
+        echo "A3: /boot/Image did not load, booting the ESP kernel"
+        devicetree ($a3esp)/a3.dtb
+        linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=7 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off
     fi
 }
 
@@ -240,14 +203,6 @@ mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
-# grubenv: the trial counter entry A uses for automatic fallback.
-# 1024 bytes, '#'-padded, the layout GRUB's own save_env produces.
-printf '# GRUB Environment Block\n' > "$WORK/grubenv"
-printf 'a3trial=0\n' >> "$WORK/grubenv"
-while [ "$(wc -c < "$WORK/grubenv")" -lt 1024 ]; do
-  printf '#' >> "$WORK/grubenv"
-done
-mcopy -o -i "$OUT" "$WORK/grubenv"  ::/boot/grub/grubenv
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
