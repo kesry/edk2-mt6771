@@ -8,7 +8,14 @@
 set -eu
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TAR=${1:?bundle tarball}
-SRC_DTB=${2:-$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb}
+# Prefer the DTB built by build-kernel.sh from our patched source: it carries
+# the CONSYS reset/memory/supply wiring the cosmo WiFi stack needs. The stock
+# blob is only a fallback for bundles produced by older scripts.
+if [ -n "${2:-}" ] && [ -f "$2" ]; then
+  SRC_DTB="$2"
+else
+  SRC_DTB=""
+fi
 LKDTB=$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb
 
 [ -f "$TAR" ] || { echo "no bundle: $TAR" >&2; exit 1; }
@@ -20,8 +27,14 @@ tar -C "$WORK" -xzf "$TAR"
 BOOT=$WORK/boot
 [ -d "$BOOT" ] || { echo "bundle has no boot/ dir" >&2; exit 1; }
 
-# always start from the pristine tree, never from a previously merged one
-cp "$SRC_DTB" "$BOOT/a3.dtb"
+# Always start from an unmerged tree. When no explicit SRC_DTB was given,
+# use the bundle's own DTB (built from our source) rather than the stock blob.
+if [ -z "$SRC_DTB" ]; then
+  [ -f "$BOOT/a3.dtb" ] || { echo "bundle has no a3.dtb and no pristine DTB given" >&2; exit 1; }
+  echo "using the bundle's own DTB as the pristine tree"
+else
+  cp "$SRC_DTB" "$BOOT/a3.dtb"
+fi
 
 # Binary FDT merge (no dtc): vendor reserved-memory + our own ramoops region.
 # Done in node so the same code can be run and checked outside CI.

@@ -188,6 +188,18 @@ if [ "$AVAIL_KB" -lt 4194304 ]; then
 fi
 
 if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" Image; then
+
+# Build the board DTB from OUR patched source, not the stock blob. The source is
+# a decompilation of the stock DTB plus our CONSYS/WDT/DIR fixes, so it keeps all
+# LK/board properties while carrying the changes the cosmo WiFi stack needs
+# (consys memory-region, reset, vcn supplies, mt8183-wdt compatible).
+if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS"      arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb; then
+  echo "ERROR: failed to build mt6771-oppo-a3.dtb" >&2
+  exit 1
+fi
+OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
+[ -f "$OUR_DTB" ] || { echo "ERROR: $OUR_DTB missing" >&2; exit 1; }
+
   # Image-link diagnostics: objcopy reports "file truncated" when vmlinux
   # carries sections it cannot lay out (a .got.plt/.rela.dyn pair means some
   # object was built position independent). Print what is actually there and
@@ -270,7 +282,10 @@ cp System.map                       "$STAGE/boot/System.map-$RELEASE"
 # Our own copy is authoritative: the mainline vendor/ directory is gitignored
 # there, so preferring it would make the shipped tree depend on a clone that may
 # or may not carry the file.
-if [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" ]; then
+if [ -f "$OUR_DTB" ]; then
+  cp "$OUR_DTB" "$STAGE/boot/a3.dtb"
+  echo "== using DTB built from our kernel tree: $OUR_DTB =="
+elif [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" ]; then
   cp "$SELF_ROOT/Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
 else
   cp "$PKG/vendor/a3-v186-tgpio.dtb" "$STAGE/boot/a3.dtb"
