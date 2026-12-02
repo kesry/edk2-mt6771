@@ -236,12 +236,6 @@ A3KeysInitPins (
   VOID
   );
 
-STATIC
-VOID
-A3KeysReportLevels (
-  VOID
-  );
-
 //
 // A device path is required so ConSplitter picks the instance up.
 //
@@ -497,13 +491,6 @@ A3KeysReadKeyStroke (
   }
   K          = mQueue[mQueueTail];
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
-  /*
-    Report here, not from the polling timer. EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL is a
-    boot-services console interface and may only be used at TPL_APPLICATION; the timer
-    runs at TPL_CALLBACK, and writing ConOut from there hung the firmware. This path is
-    called by the console consumer, so it is at TPL_APPLICATION.
-  */
-  A3KeysReportLevels ();
 
   A3KeyToInputKey (K, Key);
   if ((Key->ScanCode == SCAN_NULL) && (Key->UnicodeChar == CHAR_NULL)) {
@@ -548,13 +535,6 @@ A3KeysReadKeyStrokeEx (
 
   K          = mQueue[mQueueTail];
   mQueueTail = (mQueueTail + 1) % A3_QUEUE_LEN;
-  /*
-    Report here, not from the polling timer. EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL is a
-    boot-services console interface and may only be used at TPL_APPLICATION; the timer
-    runs at TPL_CALLBACK, and writing ConOut from there hung the firmware. This path is
-    called by the console consumer, so it is at TPL_APPLICATION.
-  */
-  A3KeysReportLevels ();
 
   ZeroMem (KeyData, sizeof (*KeyData));
   A3KeyToInputKey (K, &KeyData->Key);
@@ -707,91 +687,6 @@ A3KeysWaitNotify (
   //
 }
 
-/**
-  Print the level of both volume lines once, at start-up.
-
-  This build is RELEASE, so every DEBUG() in this file is compiled out. Without
-  a line on the console there is no way to tell "the pad never got configured"
-  (both lines read 0 all the time) from "the keys work but the console does not
-  aggregate them" (lines toggle, nothing happens in the menu).
-**/
-STATIC
-VOID
-A3KeysReportLevels (
-  VOID
-  )
-{
-  BOOLEAN  Up;
-  BOOLEAN  Down;
-  CHAR16   Buf[96];
-
-  if ((gST == NULL) || (gST->ConOut == NULL) || (mGpio == NULL)) {
-    return;
-  }
-
-  Up   = TRUE;
-  Down = TRUE;
-  mGpio->Get (VOL_UP_PIN, &Up);
-  mGpio->Get (VOL_DN_PIN, &Down);
-
-  UnicodeSPrint (Buf, sizeof (Buf), L"A3Keys: volup=%d voldn=%d (1 = released)\r\n", (UINTN)Up, (UINTN)Down);
-  gST->ConOut->OutputString (gST->ConOut, Buf);
-}
-
-/**
-  Report whether this device's path really ended up in the ConIn variable.
-
-  ConPlatformDxe only installs gEfiConsoleInDeviceGuid when the device path is
-  already listed in ConIn, and ConSplitterDxe only aggregates handles carrying that
-  GUID. Printing the answer here turns "the keys do not work" into either "ConIn was
-  not updated" or "ConIn is fine, look further up", without needing a serial console.
-**/
-STATIC
-VOID
-A3KeysReportConIn (
-  VOID
-  )
-{
-  EFI_STATUS  Status;
-  UINTN       Size;
-  UINTN       Offset;
-  UINT8       *Buffer;
-  UINT8       *Dp;
-  UINTN       DpSize;
-  BOOLEAN     Found;
-  CHAR16      Buf[96];
-
-  if ((gST == NULL) || (gST->ConOut == NULL)) {
-    return;
-  }
-
-  Dp     = (UINT8 *)&mDevicePath;
-  DpSize = GetDevicePathSize ((EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath);
-  Found  = FALSE;
-
-  Size   = 0;
-  Status = gRT->GetVariable (L"ConIn", &gEfiGlobalVariableGuid, NULL, &Size, NULL);
-  if (Status == EFI_BUFFER_TOO_SMALL) {
-    Buffer = AllocatePool (Size);
-    if (Buffer != NULL) {
-      Status = gRT->GetVariable (L"ConIn", &gEfiGlobalVariableGuid, NULL, &Size, Buffer);
-      if (!EFI_ERROR (Status)) {
-        for (Offset = 0; Offset + DpSize <= Size; Offset++) {
-          if (CompareMem (Buffer + Offset, Dp, DpSize) == 0) {
-            Found = TRUE;
-            break;
-          }
-        }
-      }
-      FreePool (Buffer);
-    }
-  }
-
-  UnicodeSPrint (Buf, sizeof (Buf), L"A3Keys: ConIn %s\r\n",
-                 Found ? L"ok" : L"MISSING");
-  gST->ConOut->OutputString (gST->ConOut, Buf);
-}
-
 EFI_STATUS
 EFIAPI
 A3KeysInitialize (
@@ -867,7 +762,6 @@ A3KeysInitialize (
     (EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath,
     NULL
     );
-  A3KeysReportConIn ();
 
   Handle = NULL;
   Status = gBS->InstallMultipleProtocolInterfaces (
@@ -896,7 +790,6 @@ A3KeysInitialize (
     return Status;
   }
 
-  A3KeysReportLevels ();
 
   Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, A3KeysPoll, NULL, &mTimer);
   if (EFI_ERROR (Status)) {
