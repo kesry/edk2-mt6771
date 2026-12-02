@@ -249,11 +249,10 @@ cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 # debug helper for reading physical addresses (VPU firmware probing)
-# No boot-success marker is shipped. The ESP fallback is GRUB's built-in
-# 'fallback', which re-runs entry F) in the same boot when 'linux /boot/Image'
-# returns an error, and persists nothing - so every power-on retries /boot/Image and
-# there is no counter for userspace to maintain. Tools/a3-boot-ok.sh and
-# fnnas/a3-boot-ok.service stay in the tree but are not installed.
+# No boot marker is maintained in userspace. GRUB owns the trial flag: it lives in
+# the ESP grubenv and entry A clears it before handing over (Tools/mkesp.sh). The
+# rootfs ships nothing for this; the only userspace piece is Tools/a3-try.sh, which
+# arms the flag on demand and is installed by install.sh, not by this build.
 
 # ---------------------------------------------------------------------------
 # 2f. load the cosmo CONSYS connectivity stack at boot

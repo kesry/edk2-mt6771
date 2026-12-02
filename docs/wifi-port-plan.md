@@ -291,7 +291,6 @@ consys 只有 2 MB（厂商 DTS 如此），wifi 新增 3 MB。
 | 4 | `CONFIG_MTK_COMBO_CHIP='"CONSYS_6771"'` —— 让平台对象进编译列表 | 同上 |
 | 5 | plat_priv.c 三处补丁（EMI 置空 / region 25 / 空区域防护） | `fetch-vendor-wireless.sh` |
 | 6 | DTS 补 `wifi-reserve-memory` 3 MB | `patches/0005-*` |
-| 7 | rootfs 不再安装 a3-boot-ok | `build-rootfs-uefi.sh` |
 
 ## 17. 待设备验证的判据（按顺序）
 
