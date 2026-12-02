@@ -252,3 +252,46 @@ mount -t debugfs debugfs /sys/kernel/debug
 cat /sys/kernel/debug/mmc1/ios                          # timing spec: 2 = DDR52
 dd if=/dev/disk/by-partlabel/cache of=/dev/null bs=1M count=200 iflag=direct 2>&1 | tail -1
 ```
+
+## 8. 待办：打开可插拔 SD 卡槽（`msdc@11240000`）
+
+记录于 2026-12-03，尚未实施，优先级低于 WiFi。
+
+### 现状
+
+| 控制器 | compatible | 驱动绑定 | 用途 |
+|---|---|---|---|
+| `msdc@11230000` | `mediatek,mt6771-mmc`（我们改的） | ✅ `mtk-sd` | eMMC，`mmc0` / `mmcblk0`，8-bit，116 GiB |
+| `msdc@11240000` | `mediatek,msdc`（厂商原值） | ❌ 无 | 可插拔 SD 槽 |
+
+依据：本次启动日志里 `mmc0: new high speed MMC card at address 0001`、
+`mmcblk0: mmc0:0001 DV6DMB 116 GiB`，以及 `EXT4-fs (mmcblk0p44): mounted`。
+`msdc@11240000` 的 compatible 保留厂商值，主线没有匹配的驱动，所以该槽现在完全不可用。
+
+（注意：本文档 1-7 节里按 `mmc1` 描述 eMMC 的说法是早期假设，与上面日志不符。
+确切的对应关系是 eMMC = `mmc0` = `msdc@11230000`。）
+
+### 打开它需要做的事（每条都有出处）
+
+1. `compatible` 改成 `mediatek,mt6771-mmc`，与 eMMC 一致（`kernel/6.18/patches/0001-a3-6.18-board-ports.patch:829`）。
+2. `clocks` 改成 `clk26m`（hclk）+ `clk_msdcpll`（source），和 eMMC 相同。
+   原因写在补丁注释里：分频系数是按**假定**的源频率算的，标 26 MHz 而硬件实际跑
+   msdcpll 会超频并产生 I/O 错误（同文件 `:561-566` 段）。
+3. `vmmc-supply` → 固定 3.3 V regulator；`vqmmc-supply` → 先也给固定 3.3 V。
+   没有 vmmc 时 mmc core 的 `ocr_avail` 为 0，任何卡都会以
+   "no support for card's volts" 失败——eMMC 当初就是这个坑。
+4. **先去掉 UHS 能力**：`sd-uhs-sdr12/sdr25/sdr50/sdr104`、`sd-uhs-ddr50` 以及
+   `pinctl_sdr104/sdr50/ddr50` 全部摘掉，只跑默认速度/high speed。UHS 需要 1.8 V
+   切换和 tuning，属于第二阶段。
+5. `cd-gpios` 节点里已经有了（`//msdc@11240000` 的 `cd-gpios = <0x1b 0x3 0x0>`，
+   对应 `msdc1_ins`），插拔检测理论上可用，但需要确认 pin 的 pinmux 与中断。
+   节点用的是厂商的 `pinctl` / `pinctl_sdr*` 属性，**主线不认**，所以引脚沿用 LK
+   留下的状态（eMMC 就是这条路：日志里 `mtk-msdc 11230000.msdc: A3: no pinctrl,
+   keeping LK pin mux`）。
+6. `max-frequency` 目前是 `0xBEBC200`（200 MHz），初期限到 50–52 MHz 再逐步提。
+
+### 为什么现在不做
+
+WiFi 优先；而改 `msdc@11240000` 属于"新增驱动绑定"，风险类型和之前把 PMIC 绑到错误
+型号一样——会引入新的 regulator 交互。刚因为那类改动开不了机，所以先记录、后实施，
+并且实施时要单独一次提交、单独验证，不和 WiFi 改动混在一起。
