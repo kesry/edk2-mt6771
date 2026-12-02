@@ -188,11 +188,22 @@ static struct regmap *a3_pmic_regmap(VOID)
 		return NULL;
 	}
 
+	/*
+	 * The regmap belongs to the PMIC wrapper, not to the PMIC node: mt6397-core.c
+	 * takes it with dev_get_regmap(pdev->dev.parent, NULL) - "mt6397 MFD is child
+	 * device of soc pmic wrapper, regmap is set from its parent". Measured on device
+	 * before this: the mt6358-pmic device resolves fine but carries no regmap.
+	 */
 	map = dev_get_regmap(&pdev->dev, NULL);
-	if (map)
-		WMT_PLAT_PR_INFO("A3: PMIC regmap from device '%s'\n", dev_name(&pdev->dev));
-	else
-		WMT_PLAT_PR_ERR("A3: '%s' has no regmap\n", dev_name(&pdev->dev));
+	if (!map && pdev->dev.parent) {
+		map = dev_get_regmap(pdev->dev.parent, NULL);
+		if (map)
+			WMT_PLAT_PR_INFO("A3: PMIC regmap from parent '%s'\n",
+					 dev_name(pdev->dev.parent));
+	}
+	if (!map)
+		WMT_PLAT_PR_ERR("A3: neither '%s' nor its parent has a regmap\n",
+				dev_name(&pdev->dev));
 	put_device(&pdev->dev);
 
 	return map;
