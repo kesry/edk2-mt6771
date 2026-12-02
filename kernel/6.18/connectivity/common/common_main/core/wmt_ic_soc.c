@@ -51,10 +51,6 @@
 */
 
 #define DEFAULT_PATCH_FRAG_SIZE (1000)
-
-/* [A3] Zero-fill the tail so every fragment is DEFAULT_PATCH_FRAG_SIZE bytes.
- * See the comment next to the pad site in the multi-patch download path. */
-#define A3_PAD_PATCH_TO_FRAG 1
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
@@ -3130,17 +3126,11 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	/* patch file with header:
 	 * |<-patch header: 28 Bytes->|<-patch body: X Bytes ----->|
 	 */
-	/*
-	 * [A3] Over-allocate: A3_PAD_PATCH_TO_FRAG below zero-fills the body up to a
-	 * whole DEFAULT_PATCH_FRAG_SIZE, which needs up to one extra fragment of room
-	 * plus the 5 bytes mtk_wcn_soc_normal_patch_dwn() uses as command headroom.
-	 */
-	pPatchBuf = osal_malloc(patchSize + DEFAULT_PATCH_FRAG_SIZE + sizeof(WMT_PATCH_CMD));
+	pPatchBuf = osal_malloc(patchSize);
 	if (pPatchBuf == NULL) {
 		WMT_ERR_FUNC("vmalloc pPatchBuf for patch download fail\n");
 		return -2;
 	}
-	osal_memset(pPatchBuf, 0, patchSize + DEFAULT_PATCH_FRAG_SIZE + sizeof(WMT_PATCH_CMD));
 	osal_memcpy(pPatchBuf, pBuf, patchSize);
 	/* check patch file information */
 	patchHdr = (P_WMT_PATCH) pPatchBuf;
@@ -3163,67 +3153,14 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 
 	/* remove patch header:
 	 * |<-patch body: X Bytes (X=patchSize)--->|
-	 *
-	 * The header is the full struct wmt_rom_patch (48 bytes), not the 28-byte
-	 * WMT_PATCH. The ROMv4 files this board ships lay themselves out that way,
-	 * and it is the layout everything else here already assumes:
-	 *
-	 *   offset 16  ucPLat        "1803"
-	 *   offset 20  u2HwVer       0x8a00
-	 *   offset 22  u2SwVer       0x8a00
-	 *   offset 24  u4PatchAddr   what wcn_launcher.c reads for the EMI offset
-	 *   offset 28  u4PatchType
-	 *   offset 32  u4CRC[4]
-	 *
-	 * Stripping only 28 bytes left u4PatchType and the four CRCs at the front of
-	 * the body and declared patchSize 20 bytes larger than the real body. The
-	 * firmware therefore never reached the length it was waiting for: every
-	 * fragment was acknowledged except the last, where
-	 * mtk_wcn_soc_normal_patch_dwn() waits for WMT_PATCH_EVT and times out with
-	 * "read WMT_PATCH_EVT length(5, 0) fail(-1) frag(314, 94)".
-	 *
-	 * gp_soc_patch_info below stays a WMT_PATCH copy - that one is only handed to
-	 * the coredump path via WMT_CTRL_SET_STP_DBG_INFO, it is not part of the
-	 * download protocol.
 	 */
-	if (patchSize < sizeof(struct wmt_rom_patch)) {
+	if (patchSize < sizeof(WMT_PATCH)) {
 		WMT_ERR_FUNC("error patch size\n");
 		iRet = -1;
 		goto done;
 	}
-	patchSize -= sizeof(struct wmt_rom_patch);
-	pPatchBuf += sizeof(struct wmt_rom_patch);
-
-#if A3_PAD_PATCH_TO_FRAG
-	/*
-	 * [A3] Send whole fragments only.
-	 *
-	 * Measured on this board: fragments 0..313 (1005 bytes on the wire each) are
-	 * acknowledged with a WMT packet, and only the short last one is not. The
-	 * transfer then times out in mtk_wcn_soc_normal_patch_dwn():
-	 *
-	 *   Tx n(658) l(79)
-	 *   0x01 0x01 0x4b 0x00 0x03 ...      <- cmdLen 75, FRAG_LAST, 74 bytes data
-	 *   (no WMT packet comes back, only the 4-byte BTIF frame 84 00 00 84)
-	 *
-	 * Zero-filling the tail makes every fragment DEFAULT_PATCH_FRAG_SIZE bytes of
-	 * data, so the wire length is constant. This is an experiment: if the last
-	 * fragment is acknowledged with the padding in place, the ROM wants uniform
-	 * fragments; if it is still ignored, the length is not the discriminator and
-	 * A3_PAD_PATCH_TO_FRAG should go back to 0.
-	 */
-	{
-		UINT32 paddedSize;
-
-		paddedSize = ((patchSize + DEFAULT_PATCH_FRAG_SIZE - 1) / DEFAULT_PATCH_FRAG_SIZE) *
-			     DEFAULT_PATCH_FRAG_SIZE;
-		if (paddedSize != patchSize) {
-			WMT_INFO_FUNC("[A3] padding patch body %u -> %u so every fragment is %u bytes\n",
-				      patchSize, paddedSize, DEFAULT_PATCH_FRAG_SIZE);
-			patchSize = paddedSize;
-		}
-	}
-#endif
+	patchSize -= sizeof(WMT_PATCH);
+	pPatchBuf += sizeof(WMT_PATCH);
 
 	if (wmt_ic_ops_soc.icId == 0x6765 ||
 	    wmt_ic_ops_soc.icId == 0x3967 ||
