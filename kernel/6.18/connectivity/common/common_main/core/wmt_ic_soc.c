@@ -172,6 +172,30 @@
  * themselves; nothing here pretends the download succeeded.
  */
 #define A3_PATCH_BEST_EFFORT 1
+/*
+ * [A3] Deliver every ROM patch before the MCU is allowed to run any of them.
+ *
+ * Measured: with the last fragment of patch 0 flagged 0x3 the MCU jumps into the patch as
+ * soon as it lands, and then nothing works any more - every later WMT command times out
+ * (set_mcuclk_table_4, set_chipid_script, set_wifi_ext_component_table,
+ * bt_tssi_from_wifi_table, init_coex all fail with -1) and even the patch-1 address
+ * command is ignored, because opening a download window is a ROM operation and the ROM is
+ * no longer running.
+ *
+ * The reference port loads both patches and resets once per set (its "t1100_patch_reset_each=0"
+ * and its working sequence "CONSYS + two ROMv4 patches over BTIF/STP"), which is the same
+ * idea from the other side. So with this switch on:
+ *
+ *   - a non-final patch ends with flag 0x2 (middle), so the ROM keeps the download window
+ *     open and accepts the next patch's address command;
+ *   - init_table_3 is not interleaved between patches, it runs once after the loop;
+ *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
+ *     the ROM with both patches already in EMI.
+ */
+#define A3_PATCH_ALL_AT_ONCE 1
+
+/* Set by the patch loop in mtk_wcn_soc_sw_init(): is the patch being sent the final one? */
+static BOOLEAN g_a3_patch_is_last = TRUE;
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
@@ -1409,15 +1433,20 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #else
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
+	WMT_INFO_FUNC("[A3] %d ROM patch(es) to deliver\n", patch_num);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
+#if A3_PATCH_ALL_AT_ONCE
+		g_a3_patch_is_last = (patch_index == (patch_num - 1));
+#endif
 		iRet = mtk_wcn_soc_patch_dwn(patch_index);
 		if (iRet) {
 #if A3_PATCH_BEST_EFFORT
 			if (patch_index > 0) {
-				/* The MCU already runs the previous patch, so the ROM command
-				 * that opens a download window is not answered any more.
+				/* Should not happen any more: the ROM stays in download
+				 * mode until the last patch, so every address command is
+				 * answered. Keep the fallback in case it does.
 				 */
-				WMT_INFO_FUNC("[A3] patch %d failed (%d) - MCU is running patch %d, continuing\n",
+				WMT_INFO_FUNC("[A3] patch %d failed (%d) - continuing with %d\n",
 					      patch_index, iRet, patch_index - 1);
 				continue;
 			}
@@ -1425,13 +1454,13 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			WMT_ERR_FUNC("patch dwn fail (%d),patch_index(%d)\n", iRet, patch_index);
 			return -7;
 		}
+#if !A3_PATCH_ALL_AT_ONCE
 		if (patch_index == (patch_num - 1))
 			WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
 
 		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 		if (iRet) {
 #if A3_RESET_BEST_EFFORT
-			/* No EVT from a patched MCU - keep going, the next steps will tell. */
 			WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",
 				      iRet);
 			iRet = 0;
@@ -1440,7 +1469,24 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			return -8;
 #endif
 		}
+#endif
 	}
+
+#if A3_PATCH_ALL_AT_ONCE
+	/* All patches are in EMI; one reset for the whole set. */
+	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
+	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+	if (iRet) {
+#if A3_RESET_BEST_EFFORT
+		WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",
+			      iRet);
+		iRet = 0;
+#else
+		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
+		return -8;
+#endif
+	}
+#endif
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
@@ -3099,9 +3145,18 @@ patch_download:
 		if (fragSeq == (fragNum - 1)) {
 			/* last fragment */
 			fragSize = patchSize - fragSeq * patchSizePerFrag;
+#if A3_PATCH_ALL_AT_ONCE
+			/* Only the final patch of the set may tell the ROM the download is
+			 * finished; otherwise the MCU leaves the ROM and the remaining
+			 * patches can never be delivered.
+			 */
+			WMT_PATCH_CMD[4] = g_a3_patch_is_last ?
+					   WMT_PATCH_FRAG_LAST : WMT_PATCH_FRAG_MID;
+#else
 			WMT_PATCH_CMD[4] = A3_LAST_FRAG_FLAG_VALUE;
+#endif
 			WMT_INFO_FUNC("[A3] last fragment %u/%u: flag 0x%02x, %u bytes\n",
-				      fragSeq, fragNum - 1, A3_LAST_FRAG_FLAG_VALUE, fragSize);
+				      fragSeq, fragNum - 1, WMT_PATCH_CMD[4], fragSize);
 		} else {
 			fragSize = patchSizePerFrag;
 			WMT_PATCH_CMD[4] = (fragSeq == 0) ? WMT_PATCH_FRAG_1ST : WMT_PATCH_FRAG_MID;
