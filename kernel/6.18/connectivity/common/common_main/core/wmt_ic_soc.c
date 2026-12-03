@@ -3744,8 +3744,26 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * two-byte checksum after the 48-byte ROMv4 header is real for this file and must be
 	 * skipped; the vendor's own file evidently does not carry it.
 	 */
+	/*
+	 * [A3] 28 + 2 = 30 for 0x0788 - three sources agree, byte for byte.
+	 *
+	 * The fragment sender writes its 5-byte command over file[hdrLen-5 .. hdrLen), so the
+	 * payload the ROM receives begins at file[hdrLen]. With 30 our payload starts
+	 *
+	 *   00 00 00 00 00 00 00 00 3a 6f a8 bc 54 80 00 ff 50 04 7f ff   then 96 00 50 60
+	 *
+	 * which is exactly what the reference port read back from the MCU at 0xf0078000
+	 * (+00 = 0, +04 = 0, +08 = 0xbca86f3a, +0c = 0xff008054, +10 = 0xff7f0450, +14 = 0x60500096).
+	 *
+	 * And the Cosmo MT6771 unit, whose driver is unmodified vendor code, strips 28 from a file
+	 * that is 2 bytes shorter than ours (314120 vs 314122): 314120 - 28 = 314092 and
+	 * 314122 - 30 = 314092, the same payload length, the same bytes.
+	 *
+	 * 50 (48 + 2) puts 0x60500096 at file[50] i.e. at payload offset 0 instead of 0x14, twenty
+	 * bytes early; 28 keeps our two checksum bytes in the stream and shifts everything.
+	 */
 	if (wmt_ic_ops_soc.icId == 0x0788)
-		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
+		hdrLen = osal_sizeof(WMT_PATCH) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #endif
