@@ -1579,6 +1579,26 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	else
 		WMT_INFO_FUNC("[A3] rx queue drained after the patch set\n");
 
+#if A3_RESET_AFTER_PATCH_SET
+	/*
+	 * [A3] Reset the MCU after the patch set, then rebuild STP - because the patch makes the
+	 * MCU restart and nothing else brings it back to a state that answers.
+	 *
+	 * The device shows the consequence plainly: after the last patch fragment the STP layer
+	 * sits in a retransmit storm (rxack/txack/txseq=7/7/1, "Resend from0->0", retry 1..8, then
+	 * tx timeout), every WMT command times out, and the WLAN probe - which only needs MCIF -
+	 * never gets a chance because power-on keeps failing.
+	 *
+	 * The reference port measured the remedy on this board (their sections 75.1/75.2):
+	 * isolation plus reset on SPM 0x1000632c, without power gating, followed by an STP rebuild,
+	 * after which the chip answers again on the first read ("hwcode 0x00000788 (ret 0)",
+	 * STP codes 0/0/0/0) and the patch in EMI survives because nothing is power gated.
+	 */
+	consys_hw_spm_partial_reset();
+	wmt_core_stp_resync();
+	osal_sleep_ms(50);
+#endif
+
 #if A3_QUIET_AFTER_PATCH
 	osal_sleep_ms(A3_QUIET_MS);
 	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",

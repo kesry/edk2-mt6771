@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = partial MCU reset + STP rebuild after the ROM patch set (reference 75.1). */
+#ifndef A3_RESET_AFTER_PATCH_SET
+#define A3_RESET_AFTER_PATCH_SET 1
+#endif
+
 /* [A3] 1 = do not let a failing STP-triggered whole-chip reset keep tearing down power-on. */
 #ifndef A3_SUPPRESS_STP_RST
 #define A3_SUPPRESS_STP_RST 1
