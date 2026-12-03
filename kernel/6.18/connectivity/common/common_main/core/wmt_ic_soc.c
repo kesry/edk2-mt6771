@@ -1483,6 +1483,13 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #else
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
+#if A3_T1100_PATCH_MODE
+	/* [A3] reference recipe delivers one patch file, the seq-1 one */
+	if (patch_num > 1) {
+		WMT_INFO_FUNC("[A3] t1100 recipe: delivering only the first of %d patches\n", patch_num);
+		patch_num = 1;
+	}
+#endif
 	WMT_INFO_FUNC("[A3] %d ROM patch(es) to deliver\n", patch_num);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
 #if A3_PATCH_ALL_AT_ONCE
@@ -3418,6 +3425,21 @@ patch_download:
 #endif
 
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
+#if A3_T1100_PATCH_MODE
+		/*
+		 * [A3] After the last fragment the ROM applies the patch and jumps, so no
+		 * WMT_PATCH_EVT comes back. Waiting for it makes wmt_core_rx time out, the assert
+		 * handler fires and tears STP down, and every command after that fails. This is the
+		 * reference port's finding, measured on this firmware family.
+		 */
+		if (fragSeq == (fragNum - 1)) {
+			WMT_INFO_FUNC("[A3] last fragment sent, ROM applies the patch (no EVT expected)\n");
+			osal_sleep_ms(100);
+			iRet = 0;
+			fragSeq++;
+			break;
+		}
+#endif
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
 		if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
@@ -3659,10 +3681,18 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * cpupcr and the EMI content are the check: 0x18070160 was stuck at 0x1170 and
 	 * EMI+0x78000 held 0x000081CC, both of which say the MCU never left the ROM.
 	 */
+#if A3_T1100_PATCH_MODE
+	/* [A3] reference recipe: header is struct wmt_rom_patch, nothing else skipped */
+	if (wmt_ic_ops_soc.icId == 0x0788)
+		hdrLen = osal_sizeof(struct wmt_rom_patch);
+	else
+		hdrLen = osal_sizeof(WMT_PATCH);
+#else
 	if (wmt_ic_ops_soc.icId == 0x0788)
 		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
+#endif
 
 	cDataTime = patchHdr->ucDateTime;
 	u2HwVer = patchHdr->u2HwVer;

@@ -160,7 +160,12 @@ static INT32 wcn_srh_patch(VOID)
 		 * the file ("read patch info:0x%02x,..." against raw header bytes) and the
 		 * kernel hands addressByte[0..3] to the command unchanged.
 		 */
+#if A3_T1100_PATCH_MODE
+		/* [A3] reference recipe: the low byte of u4PatchAddr is part of what is sent */
+		info[seq - 1].addRess[0] = fw->data[24];
+#else
 		info[seq - 1].addRess[0] = 0;
+#endif
 		info[seq - 1].addRess[1] = fw->data[25];
 		info[seq - 1].addRess[2] = fw->data[26];
 		info[seq - 1].addRess[3] = fw->data[27];

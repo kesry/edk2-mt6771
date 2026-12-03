@@ -22,6 +22,17 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/*
+ * [A3] 1 = use the reference port's exact patch-loading recipe, as a set:
+ *   header 48 (no checksum skip), address low byte kept, no EVT wait on the last fragment,
+ *   and only the first patch file delivered.
+ * Each of these was tried alone in this port and failed; the reference ran them together and
+ * its MCU came up patched. Testing them apart is not testing their recipe.
+ */
+#ifndef A3_T1100_PATCH_MODE
+#define A3_T1100_PATCH_MODE 1
+#endif
+
 /* [A3] 1 = a stuck STP coredump flag must not block power-on / func-on / the WLAN probe. */
 #ifndef A3_ASSERT_FLAG_BYPASS
 #define A3_ASSERT_FLAG_BYPASS 1
