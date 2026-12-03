@@ -23,6 +23,20 @@
 #define _WMT_CORE_H_
 
 /*
+ * [A3] Inside A3_T1100_PATCH_MODE: 1 = deliver only the first patch file, as the reference port
+ * does; 0 = deliver the whole set.
+ *
+ * The reference files are a single patch (their header byte 24 is 0x11: count 1, seq 1). Ours are
+ * a set of two - 0x21 and 0x22, i.e. count 2 - so delivering only the first one hands the ROM an
+ * incomplete set. That is what the last run looks like: the patch does run (cpupcr 0x608ac240 ->
+ * 0x609b611c, the 0x6xxxxxxx region the reference also reported) and then the WLAN block is gone
+ * (WHLPCR reads 0, WCIR 0x10000804, driver-own fails after 513 polls).
+ */
+#ifndef A3_T1100_ONE_PATCH
+#define A3_T1100_ONE_PATCH 0
+#endif
+
+/*
  * [A3] Inside A3_T1100_PATCH_MODE: 1 keeps the low byte of u4PatchAddr as the reference port
  * does, 0 zeroes it.
  *
