@@ -193,6 +193,34 @@
  *     the ROM with both patches already in EMI.
  */
 #define A3_PATCH_ALL_AT_ONCE 1
+/*
+ * [A3] Finish power-on even when the post-patch WMT commands go unanswered.
+ *
+ * Measured with both patches delivered (last fragment of the second one flagged 0x03):
+ *
+ *   patch dwn:0 frag(230, 284) ok
+ *   [A3] patch done: cpupcr 0x00001170 -> 0x00001170 (MCU idle in ROM)
+ *   [A3] init_table_3 (WMT reset) got no ack (-1), continuing best-effort
+ *   set_mcuclk_table_4 fail(-1)
+ *   set_chipid_script fail(-1)
+ *   set_wifi_ext_component_table fail(-1)
+ *   bt_tssi_from_wifi_table fail(-1)
+ *   init_coex fail(-1)
+ *   wmt_core_stp_init(897): sw_init fail:-10
+ *
+ * Every one of those is a WMT/STP command, and the MCU stops answering them once the patch
+ * set has been handed over. What matters for WiFi is a different channel: the WLAN driver
+ * speaks to the firmware over MCIF on the HIF registers (0x180f0000 and the CQDMA engine),
+ * not over WMT. sw_init returning an error only prevents func_on and therefore the probe -
+ * the probe itself has never needed a healthy WMT link.
+ *
+ * So after the patch stage the remaining init steps are logged and allowed to fail. This is
+ * the same trade the reference port made: its working bring-up walks past a pile of failed
+ * WMT steps and the radio still comes up (their section 86).
+ *
+ * Clearly marked, so no later reader mistakes a broken WMT link for a working one.
+ */
+#define A3_POST_PATCH_BEST_EFFORT 1
 
 /* Set by the patch loop in mtk_wcn_soc_sw_init(): is the patch being sent the final one?
  * UINT8/1 rather than BOOLEAN/TRUE: those types are not in scope this early in the file
@@ -1670,7 +1698,11 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 	if (iRet) {
 		WMT_ERR_FUNC("init_invert_cr fail(%d)\n", iRet);
+#if A3_POST_PATCH_BEST_EFFORT
+		iRet = 0;
+#else
 		return -23;
+#endif
 	}
 
 	/* init coex before start RF calibration */
@@ -1680,8 +1712,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		wmt_ic_ops_soc.icId == 0x6785) {
 		iRet = wmt_stp_init_coex();
 		if (iRet) {
+#if A3_POST_PATCH_BEST_EFFORT
+			WMT_ERR_FUNC("init_coex fail(%d) - WMT link is dead, continuing: the WLAN\n", iRet);
+			WMT_ERR_FUNC("probe uses MCIF, not WMT. See A3_POST_PATCH_BEST_EFFORT\n");
+			iRet = 0;
+#else
 			WMT_ERR_FUNC("init_coex fail(%d)\n", iRet);
 			return -10;
+#endif
 		}
 		WMT_DBG_FUNC("init_coex ok\n");
 	}
@@ -1704,7 +1742,11 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		/* pwrap_read(0x0212,&ctrlPa2); */
 		/* WMT_ERR_FUNC("power status: 210:(%d),212:(%d)!\n", ctrlPa1, ctrlPa2); */
 		WMT_ERR_FUNC("calibration_table fail(%d)\n", iRet);
+#if A3_POST_PATCH_BEST_EFFORT
+		iRet = 0;
+#else
 		return -9;
+#endif
 	}
 #endif
 
