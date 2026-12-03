@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = a stuck STP coredump flag must not block power-on / func-on / the WLAN probe. */
+#ifndef A3_ASSERT_FLAG_BYPASS
+#define A3_ASSERT_FLAG_BYPASS 1
+#endif
+
 /*
  * [A3] 0 = do NOT reset the MCU after the ROM patch set.
  *

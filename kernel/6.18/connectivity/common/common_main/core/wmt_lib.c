@@ -1449,8 +1449,38 @@ MTK_WCN_BOOL wmt_lib_put_act_op(P_OSAL_OP pOp)
 		if ((mtk_wcn_stp_coredump_start_get() != 0) &&
 		    (pOp->op.opId != WMT_OPID_HW_RST) &&
 		    (pOp->op.opId != WMT_OPID_SW_RST) && (pOp->op.opId != WMT_OPID_GPIO_STATE)) {
+#if A3_ASSERT_FLAG_BYPASS
+			/*
+			 * [A3] A stuck coredump flag must not block the operations that bring Wi-Fi up.
+			 *
+			 * The device shows the whole deadlock:
+			 *
+			 *   [STP] mtk_wcn_stp_coredump_start_ctrl: set f/w assert (1)
+			 *   [STP] mtk_wcn_stp_assert_timeout_handle: host trigger fw assert timeout!
+			 *   [HIF-SDIO][W]wmt_lib_put_act_op: block tx flag is set
+			 *   [HIF-SDIO][W]mtk_wcn_wmt_func_ctrl: OPID(3) type(3) fail
+			 *
+			 * The STP link is already dead, so the assert it asks the firmware for can never
+			 * complete, the flag stays set forever, and from then on every operation except the
+			 * reset ones is rejected right here - including FUNC_ON. That is why
+			 * opfunc_func_on() is never entered and the WLAN probe never runs, even though the
+			 * probe talks over MCIF and needs none of this.
+			 *
+			 * So FUNC_ON and the probe are let through; the rest stays blocked.
+			 */
+			if (pOp->op.opId == WMT_OPID_FUNC_ON ||
+			    pOp->op.opId == WMT_OPID_WLAN_PROBE ||
+			    pOp->op.opId == WMT_OPID_PWR_ON) {
+				WMT_INFO_FUNC("[A3] assert flag stuck, letting opId(%d) through\n",
+					      pOp->op.opId);
+			} else {
+				WMT_WARN_FUNC("block tx flag is set\n");
+				break;
+			}
+#else
 			WMT_WARN_FUNC("block tx flag is set\n");
 			break;
+#endif
 		}
 		pSignal = &pOp->signal;
 /* pOp->u4WaitMs = u4WaitMs; */
