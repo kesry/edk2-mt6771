@@ -1435,6 +1435,15 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #endif
 
+	/*
+	 * [A3] Dump the switches that live in this file. They are local defines, so the launcher
+	 * cannot print them, and three rounds were lost to a switch that was silently still at its
+	 * old value while the code looked right.
+	 */
+	WMT_INFO_FUNC("[A3] patch-path switches: ALL_AT_ONCE=%d NO_EVT_ON_LAST=%d RESET_AFTER=%d STP_RESYNC=%d\n",
+		      A3_PATCH_ALL_AT_ONCE, A3_NO_EVT_ON_LAST_FRAG,
+		      A3_RESET_AFTER_PATCH_SET, A3_STP_RESYNC_AFTER_PATCH);
+
 	/* 6. download patch */
 #if CFG_WMT_MULTI_PATCH
 	/* 6.1 Let launcher to search patch info */

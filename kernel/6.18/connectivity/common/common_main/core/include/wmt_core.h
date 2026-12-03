@@ -124,7 +124,7 @@
  * and the WLAN probe talks over MCIF anyway - so the reset can go and the patch mark can survive.
  */
 #ifndef A3_RESET_AFTER_PATCH_SET
-#define A3_RESET_AFTER_PATCH_SET 0
+#define A3_RESET_AFTER_PATCH_SET 1
 #endif
 
 /* [A3] 1 = do not let a failing STP-triggered whole-chip reset keep tearing down power-on. */
