@@ -192,7 +192,7 @@
  *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
  *     the ROM with both patches already in EMI.
  */
-#define A3_PATCH_ALL_AT_ONCE 1
+#define A3_PATCH_ALL_AT_ONCE 0
 
 /*
  * [A3] Stay quiet for a moment after the patch set has been handed over.
