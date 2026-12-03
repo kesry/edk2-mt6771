@@ -125,6 +125,11 @@ Wants=local-fs-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# This unit runs before sysinit.target: if any step blocks, boot never
+# completes. A blocking write to /dev/wmtWifi did exactly that once. Every
+# step is therefore bounded twice - timeout(1) around it, and systemd below.
+TimeoutStartSec=40s
+TimeoutStopSec=10s
 # No-op on a fresh install where the data volume does not exist yet.
 ExecStart=/bin/sh -c 'VG=$(vgs --noheadings -o vg_name 2>/dev/null | tr -d " " | grep -E "^trim_" | head -1) || true; if [ -n "$VG" ]; then vgchange -ay "$VG"; mkdir -p /vol1; mountpoint -q /vol1 || mount -t ext4 "/dev/$VG/0" /vol1 || true; fi'
 ExecStop=/bin/sh -c 'mountpoint -q /vol1 && umount /vol1 || true'
@@ -287,8 +292,8 @@ ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin
 # /mnt/vendor/nvdata/APCFG/APRDEB/WIFI by path (os/linux/platform.c:55) and silently
 # falls back to defaults when it is missing ("Nvram not available"). Mount the real
 # partition read-only so each device keeps its own values instead of a baked-in file.
-ExecStartPre=/bin/sh -c 'mkdir -p /mnt/vendor/nvdata; grep -q " /mnt/vendor/nvdata " /proc/mounts || for d in /dev/mmcblk*p13 /dev/disk/by-partlabel/nvdata; do [ -b "$d" ] || continue; mount -o ro -t ext4 "$d" /mnt/vendor/nvdata 2>/dev/null || continue; [ -e /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ] && break; umount /mnt/vendor/nvdata 2>/dev/null; done; if [ -e /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ]; then echo "a3-wifi: nvdata mounted, WIFI nvram present"; else echo "a3-wifi: no APCFG/APRDEB/WIFI mounted"; fi'
-ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
+ExecStartPre=/usr/bin/timeout 10 /bin/sh -c 'mkdir -p /mnt/vendor/nvdata; grep -q " /mnt/vendor/nvdata " /proc/mounts || for d in /dev/mmcblk*p13 /dev/disk/by-partlabel/nvdata; do [ -b "$d" ] || continue; mount -o ro -t ext4 "$d" /mnt/vendor/nvdata 2>/dev/null || continue; [ -e /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ] && break; umount /mnt/vendor/nvdata 2>/dev/null; done; if [ -e /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ]; then echo "a3-wifi: nvdata mounted, WIFI nvram present"; else echo "a3-wifi: no APCFG/APRDEB/WIFI mounted"; fi'
+ExecStart=/usr/bin/timeout 25 /bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
 
 [Install]
 WantedBy=sysinit.target
