@@ -147,6 +147,31 @@
  * calibration steps will fail and say so.
  */
 #define A3_RESET_BEST_EFFORT 1
+/*
+ * [A3] Do not abandon the power-on when a later patch cannot be downloaded.
+ *
+ * Measured after the previous change:
+ *
+ *   patch 0: skipping 50 header bytes, body 314072 bytes, first body word 0x60500096
+ *   [A3] last fragment 314/314: flag 0x03, 72 bytes
+ *   [A3] patch done: cpupcr 0x60272b08 -> 0x6037ee5c (MCU executing)
+ *   mtk_wcn_soc_normal_patch_dwn(3018): wmt patch address EVT fail(-1),size(0)
+ *   mtk_wcn_soc_sw_init(1390): patch dwn fail (-1),patch_index(1)
+ *   wmt_core_stp_init(897): sw_init fail:-7
+ *
+ * The first patch is applied and the MCU runs it - which is exactly why the second one
+ * cannot be delivered any more: the address command for patch 1 is a ROM command, and
+ * the ROM is no longer what is executing. The 2000-jiffy RX timeout says the chip never
+ * answered it. The t1100-ubuntu port recorded the same wall (their section 66.4: "with
+ * one reset per set the second patch loads immediately ... but 1_0 download -> -1").
+ *
+ * So a failed patch beyond index 0 is logged and skipped instead of failing sw_init:
+ * the first patch is the larger of the two and is already running, and everything after
+ * this point - coex, co-clock, calibration, the WLAN probe - can still be measured. If
+ * the chip needs the second patch, the following steps will fail on their own and name
+ * themselves; nothing here pretends the download succeeded.
+ */
+#define A3_PATCH_BEST_EFFORT 1
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
@@ -1387,6 +1412,16 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
 		iRet = mtk_wcn_soc_patch_dwn(patch_index);
 		if (iRet) {
+#if A3_PATCH_BEST_EFFORT
+			if (patch_index > 0) {
+				/* The MCU already runs the previous patch, so the ROM command
+				 * that opens a download window is not answered any more.
+				 */
+				WMT_INFO_FUNC("[A3] patch %d failed (%d) - MCU is running patch %d, continuing\n",
+					      patch_index, iRet, patch_index - 1);
+				continue;
+			}
+#endif
 			WMT_ERR_FUNC("patch dwn fail (%d),patch_index(%d)\n", iRet, patch_index);
 			return -7;
 		}
