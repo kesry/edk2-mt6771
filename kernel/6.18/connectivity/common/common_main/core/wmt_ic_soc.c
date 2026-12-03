@@ -140,7 +140,19 @@
  * init_table_3 / WMT reset succeeds. Keep this at 1; the vendor constants below are
  * wrong for this ROM.
  */
-#define A3_LAST_FRAG_FLAG 1
+/*
+ * [A3] Back to the vendor's last-fragment flag.
+ *
+ * This was 1 for a long time, which sends the last fragment as 0x2 instead of 0x3,
+ * because with 0x3 the ROM never answered WMT_PATCH_EVT. That measurement was taken
+ * while the patch body being sent was wrong: the kernel stripped sizeof(WMT_PATCH) = 28
+ * bytes and shipped the header itself, so the last fragment contained garbage and the
+ * ROM had every reason to stay silent. With the body fixed (see the hdrLen comment in
+ * mtk_wcn_soc_patch_dwn: 48 + 2 bytes of header, first body word 0x60500096 confirmed
+ * at EMI+0x78000 with devmem) the vendor value is the one to try - the ROM has to be
+ * told the download is complete, otherwise it never jumps into the patch.
+ */
+#define A3_LAST_FRAG_FLAG 0
 
 #define A3_LAST_FRAG_FLAG_VALUE (A3_LAST_FRAG_FLAG ? 0x2 : WMT_PATCH_FRAG_LAST)
 
