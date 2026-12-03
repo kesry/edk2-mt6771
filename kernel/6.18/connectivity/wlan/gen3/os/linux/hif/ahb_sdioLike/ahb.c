@@ -1498,28 +1498,56 @@ void kalA3DumpHifState(P_GLUE_INFO_T prGlueInfo)
 	PUINT_8 hif;
 	PUINT_8 infra;
 	PUINT_8 conn;
+	PUINT_8 dma;
+	UINT_32 i;
 
 	if (!prGlueInfo)
 		return;
 	hif = prGlueInfo->rHifInfo.HifRegBaseAddr;
 	infra = prGlueInfo->rHifInfo.InfraRegBaseAddr;
 	conn = prGlueInfo->rHifInfo.ConnCfgRegBaseAddr;
+	dma = prGlueInfo->rHifInfo.DmaRegBaseAddr;
+
+	DBGLOG(RX, WARN, "[A3] bases hif=%p phy=0x%lx infra=%p conn=%p dma=%p\n",
+	       hif, (unsigned long)prGlueInfo->rHifInfo.HifRegPhyBase,
+	       infra, conn, dma);
+
 	if (!hif)
 		return;
+
+	/* MCR / handshake window, first 16 words: covers MCR_WRPLR at 0x90 too */
+	for (i = 0; i < 0x100; i += 0x20)
+		DBGLOG(RX, WARN,
+		       "[A3] HIF+0x%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", i,
+		       CONNSYS_REG_READ(hif, i + 0x00), CONNSYS_REG_READ(hif, i + 0x04),
+		       CONNSYS_REG_READ(hif, i + 0x08), CONNSYS_REG_READ(hif, i + 0x0c),
+		       CONNSYS_REG_READ(hif, i + 0x10), CONNSYS_REG_READ(hif, i + 0x14),
+		       CONNSYS_REG_READ(hif, i + 0x18), CONNSYS_REG_READ(hif, i + 0x1c));
 
 	DBGLOG(RX, WARN, "[A3] HIF DBGCR02=0x%08x DBGCR08=0x%08x DBGCR12=0x%08x\n",
 	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR02),
 	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR08),
 	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR12));
-	DBGLOG(RX, WARN, "[A3] HIF +0x00=0x%08x +0x10=0x%08x +0x90=0x%08x\n",
-	       CONNSYS_REG_READ(hif, 0x0000),
-	       CONNSYS_REG_READ(hif, 0x0010),
-	       CONNSYS_REG_READ(hif, 0x0090));
-	if (infra)
-		DBGLOG(RX, WARN, "[A3] INFRA_AO PSE(0x394)=0x%08x\n",
-		       CONNSYS_REG_READ(infra, 0x0394));
-	if (conn)
-		DBGLOG(RX, WARN, "[A3] CONN remap PSE_CLIENT_DBGCR=0x%08x +0x00=0x%08x\n",
-		       CONNSYS_REG_READ(conn, CONN_REMAP_PSE_CLIENT_DBGCR),
-		       CONNSYS_REG_READ(conn, 0x0000));
+
+	if (infra) {
+		DBGLOG(RX, WARN,
+		       "[A3] INFRA_AO PSE(0x394)=0x%08x 0x384=0x%08x 0x340=0x%08x\n",
+		       CONNSYS_REG_READ(infra, 0x0394),
+		       CONNSYS_REG_READ(infra, 0x0384),
+		       CONNSYS_REG_READ(infra, 0x0340));
+	}
+
+	if (conn) {
+		DBGLOG(RX, WARN, "[A3] CONN remap +0x00=0x%08x +0x04=0x%08x +0x6c=0x%08x\n",
+		       CONNSYS_REG_READ(conn, 0x0000), CONNSYS_REG_READ(conn, 0x0004),
+		       CONNSYS_REG_READ(conn, CONN_REMAP_PSE_CLIENT_DBGCR));
+	}
+
+	/* CQDMA window: what the host thinks it queued */
+	if (dma) {
+		for (i = 0; i < 0x40; i += 0x10)
+			DBGLOG(RX, WARN, "[A3] CQDMA+0x%02x: %08x %08x %08x %08x\n", i,
+			       CONNSYS_REG_READ(dma, i + 0x00), CONNSYS_REG_READ(dma, i + 0x04),
+			       CONNSYS_REG_READ(dma, i + 0x08), CONNSYS_REG_READ(dma, i + 0x0c));
+	}
 }

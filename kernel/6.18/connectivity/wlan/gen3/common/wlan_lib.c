@@ -3045,6 +3045,7 @@ WLAN_STATUS wlanImageSectionDownloadStatus(IN P_ADAPTER_T prAdapter, IN UINT_8 u
 			       prAdapter->prGlueInfo->IsrCnt,
 			       prAdapter->prGlueInfo->IsrPassCnt,
 			       prAdapter->prGlueInfo->rHifInfo.HifIRQ);
+			kalA3DumpHifState(prAdapter->prGlueInfo);
 			GL_RESET_TRIGGER(prAdapter, RST_FLAG_DO_CORE_DUMP | RST_FLAG_PREVENT_POWER_OFF);
 			u4Status = WLAN_STATUS_FAILURE;
 		} else {
