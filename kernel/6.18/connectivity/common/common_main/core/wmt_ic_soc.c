@@ -1483,11 +1483,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			}
 #endif
 			WMT_ERR_FUNC("patch dwn fail (%d),patch_index(%d)\n", iRet, patch_index);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -7;
-			#endif
 		}
 #if !A3_PATCH_ALL_AT_ONCE
 		if (patch_index == (patch_num - 1))
@@ -1501,11 +1497,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			iRet = 0;
 #else
 			WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -8;
-			#endif
 #endif
 		}
 #endif
@@ -1522,11 +1514,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		iRet = 0;
 #else
 		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -8;
-		#endif
 #endif
 	}
 #endif
@@ -1565,11 +1553,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 	if (iRet) {
 		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -8;
-		#endif
 	}
 #endif
 
@@ -1595,11 +1579,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #ifndef CFG_WMT_EVB
 			osal_dbg_assert_aee("Connsys A-die is not exist", "Please check Connsys A-die\0");
 #endif
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -21;
-			#endif
 		}
 	}
 
@@ -1703,11 +1683,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 	if (iRet) {
 		WMT_ERR_FUNC("init_epa fail(%d)\n", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -20;
-		#endif
 	}
 
 	/* for chip 0x6779 */
@@ -1715,11 +1691,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 	if (iRet) {
 		WMT_ERR_FUNC("init_epa_elna fail(%d)\n", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -22;
-		#endif
 	}
 
 	iRet = wmt_stp_init_epa_elna_invert_cr();
@@ -1729,11 +1701,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if A3_POST_PATCH_BEST_EFFORT
 		iRet = 0;
 #else
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -23;
-		#endif
 #endif
 	}
 
@@ -1750,11 +1718,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			iRet = 0;
 #else
 			WMT_ERR_FUNC("init_coex fail(%d)\n", iRet);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -10;
-			#endif
 #endif
 		}
 		WMT_DBG_FUNC("init_coex ok\n");
@@ -1781,11 +1745,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if A3_POST_PATCH_BEST_EFFORT
 		iRet = 0;
 #else
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -9;
-		#endif
 #endif
 	}
 #endif
@@ -1815,11 +1775,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			iRet = 0;
 #else
 			WMT_ERR_FUNC("init_coex fail(%d)\n", iRet);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -10;
-			#endif
 #endif
 		}
 		WMT_DBG_FUNC("init_coex ok\n");
@@ -1885,11 +1841,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if A3_POST_PATCH_BEST_EFFORT
 				iRet = 0;
 #else
-				#if A3_POST_PATCH_BEST_EFFORT
-				iRet = 0;
-				#else
 				return -11;
-				#endif
 #endif
 			}
 		} else {
@@ -1903,11 +1855,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if A3_POST_PATCH_BEST_EFFORT
 		iRet = 0;
 #else
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -12;
-		#endif
 #endif
 	}
 #endif
@@ -1918,11 +1866,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_core_init_script(init_table_5_1, osal_array_size(init_table_5_1));
 	if (iRet) {
 		WMT_ERR_FUNC("init_table_5_1 fm mode(%d) fail(%d)\n", pWmtHifConf->au4StrapConf[0], iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -13;
-		#endif
 	}
 	WMT_DBG_FUNC("set fm mode (%d) ok\n", pWmtHifConf->au4StrapConf[0]);
 
@@ -1930,11 +1874,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_core_init_script(set_registers, osal_array_size(set_registers));
 	if (iRet) {
 		WMT_ERR_FUNC("set_registers fail(%d)", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -14;
-		#endif
 	}
 #endif
 
@@ -1949,11 +1889,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			iRet = wmt_core_init_script(init_table_6, osal_array_size(init_table_6));
 			if (iRet) {
 				WMT_ERR_FUNC("init_table_6 core dump setting fail(%d)\n", iRet);
-				#if A3_POST_PATCH_BEST_EFFORT
-				iRet = 0;
-				#else
 				return -15;
-				#endif
 			}
 			WMT_DBG_FUNC("enable soc_consys firmware coredump\n");
 		} else {
@@ -1971,11 +1907,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 				MTK_WCN_BOOL_FALSE);
 		if (iRet || (u4Res != sizeof(WMT_GET_SOC_ADIE_CHIPID_CMD))) {
 			WMT_ERR_FUNC("wmt_core:read A die chipid CMD fail(%d),size(%d)\n", iRet, u4Res);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -16;
-			#endif
 		}
 		osal_memset(evtbuf, 0, sizeof(evtbuf));
 		iRet = wmt_core_rx(evtbuf, sizeof(WMT_GET_SOC_ADIE_CHIPID_EVT), &u4Res);
@@ -1989,11 +1921,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 					WMT_GET_SOC_ADIE_CHIPID_EVT[3],
 					WMT_GET_SOC_ADIE_CHIPID_EVT[4]);
 			mtk_wcn_stp_dbg_dump_package();
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -17;
-			#endif
 		}
 
 		osal_memcpy(&aDieChipid, &evtbuf[u4Res - 2], 2);
@@ -2029,11 +1957,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		iRet = wmt_ctrl(&ctrlData);
 		if (iRet < 0) {
 			WMT_ERR_FUNC("wmt_core: read PMIC chipid fail(%d)\n", iRet);
-			#if A3_POST_PATCH_BEST_EFFORT
-			iRet = 0;
-			#else
 			return -18;
-			#endif
 		}
 		pmicChipid = ctrlData.au4CtrlData[2];
 		WMT_INFO_FUNC("current PMIC chipid(0x%x)\n", pmicChipid);
@@ -2080,11 +2004,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_ctrl(&ctrlData);
 	if (iRet) {
 		WMT_ERR_FUNC("set dump info fail(%d)\n", iRet);
-		#if A3_POST_PATCH_BEST_EFFORT
-		iRet = 0;
-		#else
 		return -19;
-		#endif
 	}
 #endif
 
