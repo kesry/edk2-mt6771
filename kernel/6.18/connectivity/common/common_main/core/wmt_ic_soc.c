@@ -1459,10 +1459,11 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
-		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.loaded);
+		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
+		      g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1778,6 +1779,23 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
 	a3_consys_state("after-mcu-restore");
 #endif
+
+	/*
+	 * [A3] Let the MCU finish whatever the patch started before the next command.
+	 *
+	 * Every command after the patch set fails today, and the first of them goes out within a few
+	 * hundred milliseconds of the MCU jumping into the patched code. If the patched code is still
+	 * initialising, those commands are simply not read. The reference port never hit this because
+	 * its patches were delivered by 'modprobe wmt_drv' and the Wi-Fi probe happened much later,
+	 * with the whole module load in between - a gap this port does not have when the patch and the
+	 * probe happen inside the same func_on(WIFI).
+	 */
+	if (g_a3_tune.settle_ms > 0) {
+		WMT_INFO_FUNC("[A3] settling %d ms before the first post-patch command\n",
+			      g_a3_tune.settle_ms);
+		osal_sleep_ms(g_a3_tune.settle_ms);
+		a3_consys_state("after-settle");
+	}
 
 #if CFG_WMT_PATCH_DL_OPTM
 	if (wmt_ic_ops_soc.icId != 0x6765 &&
