@@ -3659,7 +3659,17 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * cpupcr and the EMI content are the check: 0x18070160 was stuck at 0x1170 and
 	 * EMI+0x78000 held 0x000081CC, both of which say the MCU never left the ROM.
 	 */
-	if (wmt_ic_ops_soc.icId == 0x0788)
+	/*
+	 * [A3] Vendor default, as the working MT6771 Linux 6.18 port runs it untouched:
+	 * the body starts after sizeof(WMT_PATCH) = 28 bytes, and the extra checksum is
+	 * stripped only for 0x6765/0x3967/0x6761 - not for 0x0788.
+	 *
+	 * This port had changed it to 48 + 2 = 50 on the theory that the ROMv4 header is
+	 * 48 bytes (t1100-ubuntu measured that for its own build of this firmware family).
+	 * That theory has to lose to a same-SoC port that actually brings Wi-Fi up, so:
+	 */
+	if (wmt_ic_ops_soc.icId == 0x6765 || wmt_ic_ops_soc.icId == 0x3967 ||
+	    wmt_ic_ops_soc.icId == 0x6761)
 		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
