@@ -40,7 +40,7 @@
  * complete, and a set it believes is complete is the only way to get both halves at once.
  */
 #ifndef A3_FORCE_SINGLE_PATCH_TAG
-#define A3_FORCE_SINGLE_PATCH_TAG 1
+#define A3_FORCE_SINGLE_PATCH_TAG 0
 #endif
 
 /*
