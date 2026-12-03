@@ -193,6 +193,23 @@
  *     the ROM with both patches already in EMI.
  */
 #define A3_PATCH_ALL_AT_ONCE 1
+
+/*
+ * [A3] Stay quiet for a moment after the patch set has been handed over.
+ *
+ * The reference port's successful configuration is built around exactly this: its
+ * t1100_quiet_ms=100 keeps MCIF/STP/register traffic away from the chip right after
+ * power-on and after the patch, and its section 97 credits that quiet window - not a
+ * protocol change - for the step that finally worked: "in that run WIFI_START went out
+ * with seq=33 instead of seq=3 because the diagnostic dumps themselves drove MCIF
+ * commands, and by the time of the start the MCU was already busy with them".
+ *
+ * Here every WMT command right after the patch goes unanswered while the chip is
+ * demonstrably alive. So: no STP, no register reads, no logging for A3_QUIET_MS after the
+ * last patch, then resync STP and continue.
+ */
+#define A3_QUIET_AFTER_PATCH 1
+#define A3_QUIET_MS 150
 /*
  * [A3] Finish power-on even when the post-patch WMT commands go unanswered.
  *
@@ -1504,6 +1521,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 
 #if A3_PATCH_ALL_AT_ONCE
+#if A3_QUIET_AFTER_PATCH
+	/* Let the MCU settle with the patch applied before touching it again. */
+	osal_sleep_ms(A3_QUIET_MS);
+	WMT_INFO_FUNC("[A3] quiet window after patch: %d ms, no STP/register traffic\n",
+		      A3_QUIET_MS);
+#endif
 	/*
 	 * [A3] The MCU restarted when it took the patch, so the STP channel has to be
 	 * re-established before any further WMT command can be answered. Without this every
@@ -1874,7 +1897,19 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	iRet = wmt_core_init_script(init_table_5_1, osal_array_size(init_table_5_1));
 	if (iRet) {
 		WMT_ERR_FUNC("init_table_5_1 fm mode(%d) fail(%d)\n", pWmtHifConf->au4StrapConf[0], iRet);
+#if A3_POST_PATCH_BEST_EFFORT
+		/*
+		 * [A3] This step configures the FM strap, which WiFi does not use. It arrives here
+		 * after the ROM patch has been delivered, i.e. exactly in the window where the WMT
+		 * link is out of step, and it was the last thing keeping func_on from running - and
+		 * therefore keeping the WLAN probe from ever executing. FM can be fixed later; it
+		 * must not decide whether WiFi gets a probe.
+		 */
+		WMT_ERR_FUNC("[A3] fm strap failed - irrelevant for WiFi, continuing to the WLAN probe\n");
+		iRet = 0;
+#else
 		return -13;
+#endif
 	}
 	WMT_DBG_FUNC("set fm mode (%d) ok\n", pWmtHifConf->au4StrapConf[0]);
 
