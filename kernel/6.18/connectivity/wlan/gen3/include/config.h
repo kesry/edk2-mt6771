@@ -566,7 +566,29 @@
 /* Vary between projects, already replaced by device tree */
 /* default value is for MT6630 */
 #define CFG_FW_LOAD_ADDRESS                     0x00091400
-#define CFG_OVERRIDE_FW_START_ADDRESS           0
+/*
+ * [A3] Use the start address the device tree gives us.
+ *
+ * wlanAdapterStart() chooses between two ways to start the downloaded firmware:
+ *
+ *   CFG_OVERRIDE_FW_START_ADDRESS 1 -> wlanConfigWifiFunc(TRUE, u4StartAddress)
+ *   CFG_OVERRIDE_FW_START_ADDRESS 0 -> wlanConfigWifiFunc(FALSE, 0)
+ *
+ * With 0 the WIFI_START command carries override=0 addr=0 and the firmware is expected
+ * to pick its own entry point from the download config. On this board that leaves
+ * WCIR = 0x00100788 while the driver waits: BIT(21) WCIR_WLAN_READY clear and BIT(20)
+ * WCIR_POR_INDICATOR set, so the firmware is downloaded but never runs.
+ *
+ * The wifi node states the start address explicitly:
+ *
+ *   hardware-values = <0x00000788>, <0x000a5800>, <0x000a5800>;
+ *                                hw code    load addr    start addr
+ *
+ * and wlan_lib.c already copies element 2 into prRegInfo->u4StartAddress, so switching
+ * this on makes WIFI_START carry override=1 addr=0x000a5800. The driver logs what it
+ * sent: [A3] WIFI_START override=1 addr=0x000a5800 seq=3 status=0
+ */
+#define CFG_OVERRIDE_FW_START_ADDRESS           1
 #define CFG_FW_START_ADDRESS                    0x00091400
 
 /*------------------------------------------------------------------------------
