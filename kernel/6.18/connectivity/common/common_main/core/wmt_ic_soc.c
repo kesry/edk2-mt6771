@@ -1459,10 +1459,10 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
-		      g_a3_tune.loaded);
+		      g_a3_tune.quiet_ms, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1569,9 +1569,13 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		 *
 		 * So: no STP traffic, no STP reinit, no MCU reset toggling - wait, then reset.
 		 */
-		osal_sleep_ms(A3_QUIET_MS);
-		WMT_INFO_FUNC("[A3] quiet end after patch %d (%d ms), sending the WMT reset\n",
-			      patch_index, A3_QUIET_MS);
+		{
+			int qms = g_a3_tune.quiet_ms > 0 ? g_a3_tune.quiet_ms : A3_QUIET_MS;
+
+			osal_sleep_ms(qms);
+			WMT_INFO_FUNC("[A3] quiet end after patch %d (%d ms), sending the WMT reset\n",
+				      patch_index, qms);
+		}
 #endif
 		{
 			INT32 iRetReset = -1;
