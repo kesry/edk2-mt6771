@@ -1679,29 +1679,42 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 #if !A3_PATCH_ALL_AT_ONCE && A3_STP_RESYNC_AFTER_PATCH
 	/*
-	 * [A3] Rebuild the STP channel after the patch set, before anything else is sent.
+	 * [A3] Bring the MCU back after the patch set, then rebuild STP - in that order.
 	 *
-	 * With the 30-byte strip the patches land correctly (EMI+0x78000 = 0, +0x14 = 0x60500096)
-	 * and both per-patch WMT resets are acknowledged - and then every command after them fails:
+	 * Measured state with the patches finally correct (EMI+0x78000 = 0, +0x14 = 0x60500096,
+	 * both per-patch resets acknowledged):
 	 *
 	 *   reset ack after patch 1: yes (try 0, ret 0)
 	 *   set_mcuclk_table_4 fail(-1)
-	 *   set_chipid_script fail(-1) ... osc_type: evt len err(rx:0, exp:5)
+	 *   set_chipid_script fail(-1)
+	 *   set_wifi_ext_component_table fail(-1)
+	 *   bt_tssi_from_wifi_table fail(-1)
+	 *   init_coex fail(-1)
+	 *   osc_type: evt len err(rx:0, exp:5)
+	 *   WLAN block: WCIR 0x10000804, WHLPCR 0, driver-own fails 512 polls, cpupcr pinned
+	 *   at 0xF00B1C3E inside patch 0's own body
 	 *
-	 * The last patch carries FRAG_LAST, so the ROM applies the set and the MCU jumps into the
-	 * patched code. From that moment the STP sequence the host is using no longer matches what
-	 * the restarted MCU expects, which is exactly what the reference port measured and fixed
-	 * (their section 75.1): "stp_reset_seq_state + close/open/MODE/EN", after which the chip
-	 * answered on the first read - "hwcode 0x00000788 (ret 0)", STP codes 0/0/0/0.
+	 * The last patch carries FRAG_LAST, so the ROM applies the set and the MCU starts running
+	 * the patched code; from that moment nothing services WMT any more. Rebuilding STP alone
+	 * does not help (that was measured in the previous build: STP resync done (ret 0), then the
+	 * same eight failures). The reference port hit this exact wall and its fix, section 75.1, is
+	 * a warm MCU reset followed by the STP rebuild:
 	 *
-	 * This is a channel rebuild only: no MCU reset, so the patch just delivered stays in place.
+	 *   spm: iso+rst asserted 0x10e, released 0x10d
+	 *   warm reset from wmt_drv: hwcode 0x00000788 (ret 0), STP codes 0/0/0/0
+	 *
+	 * and the patch survives it because EMI outlives a CONSYS power cycle (their 66.2), so the
+	 * restarted ROM finds the body we just delivered.
 	 */
-	WMT_INFO_FUNC("[A3] patch set delivered, rebuilding the STP channel\n");
+	WMT_INFO_FUNC("[A3] patch set delivered, restoring the MCU\n");
 	osal_sleep_ms(A3_QUIET_MS);
+#if A3_RESET_AFTER_PATCH_SET
+	consys_hw_spm_partial_reset();
+#endif
 	wmt_core_stp_resync();
 	mtk_wcn_stp_flush_context();
-	osal_sleep_ms(20);
-	WMT_INFO_FUNC("[A3] STP rebuilt after the patch set\n");
+	osal_sleep_ms(50);
+	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
