@@ -620,7 +620,16 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				DBGLOG(INIT, WARN, "[A3] READY after %d polls, WCIR=0x%08x\n", i, u4Value);
 				break;
 			} else if ((i % 50) == 0) {
-				DBGLOG(INIT, WARN, "[A3] poll %d: WCIR=0x%08x\n", i, u4Value);
+				/*
+				 * [A3] WHLPCR says who owns the WLAN block while the driver waits for
+				 * READY: bit0 INT_EN, bit8 FW_OWN_REQ. The reference port's next step at
+				 * exactly this wall was to watch the WHLPCR ordering (their section 85).
+				 */
+				UINT_32 u4Hl = 0;
+
+				HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4Hl);
+				DBGLOG(INIT, WARN, "[A3] poll %d: WCIR=0x%08x WHLPCR=0x%08x fgIsFwOwn=%u\n",
+				       i, u4Value, u4Hl, prAdapter->fgIsFwOwn);
 			} else if (kalIsCardRemoved(prAdapter->prGlueInfo) == TRUE || fgIsBusAccessFailed == TRUE) {
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
