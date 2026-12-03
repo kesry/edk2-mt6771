@@ -2953,7 +2953,6 @@ WLAN_STATUS wlanImageQueryStatus(IN P_ADAPTER_T prAdapter)
 			nicGetMailbox(prAdapter, 0, &u4MailBox0);
 			nicGetMailbox(prAdapter, 1, &u4MailBox1);
 			DBGLOG(INIT, WARN, "Device to Host Mailbox 0x%08x, 0x%08x\n", u4MailBox0, u4MailBox1);
-			kalA3DumpHifState(prAdapter->prGlueInfo);
 			/*
 			 * [A3] Did CONSYS ever interrupt us? IsrCnt is bumped by HifAhbISR
 			 * (os/linux/hif/ahb_sdioLike/ahb.c:1049-1050), so a zero here means the
@@ -3045,7 +3044,6 @@ WLAN_STATUS wlanImageSectionDownloadStatus(IN P_ADAPTER_T prAdapter, IN UINT_8 u
 			       prAdapter->prGlueInfo->IsrCnt,
 			       prAdapter->prGlueInfo->IsrPassCnt,
 			       prAdapter->prGlueInfo->rHifInfo.HifIRQ);
-			kalA3DumpHifState(prAdapter->prGlueInfo);
 			GL_RESET_TRIGGER(prAdapter, RST_FLAG_DO_CORE_DUMP | RST_FLAG_PREVENT_POWER_OFF);
 			u4Status = WLAN_STATUS_FAILURE;
 		} else {

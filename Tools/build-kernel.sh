@@ -406,9 +406,10 @@ fi
 # modules present but never loaded (and no wlan0).
 cat > "$R/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
 [Unit]
-Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack
-After=local-fs.target
-Wants=local-fs.target
+Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack, early
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target shutdown.target
 ConditionPathExists=/lib/firmware/WMT_SOC.cfg
 
 [Service]
@@ -418,10 +419,10 @@ ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin
 ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target
 WIFIUNIT
-mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
-ln -sf ../a3-wifi.service "$R/etc/systemd/system/multi-user.target.wants/a3-wifi.service"
+mkdir -p "$R/etc/systemd/system/sysinit.target.wants"
+ln -sf ../a3-wifi.service "$R/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
 echo "a3-wifi.service installed (CONSYS modules + WiFi function-on)"
 sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
