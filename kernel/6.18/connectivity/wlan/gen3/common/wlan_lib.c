@@ -3033,6 +3033,17 @@ WLAN_STATUS wlanImageSectionDownloadStatus(IN P_ADAPTER_T prAdapter, IN UINT_8 u
 			nicGetMailbox(prAdapter, 0, &u4MailBox0);
 			nicGetMailbox(prAdapter, 1, &u4MailBox1);
 			DBGLOG(INIT, WARN, "Device to Host Mailbox 0x%08x, 0x%08x\n", u4MailBox0, u4MailBox1);
+			/*
+			 * [A3] The section-download response never came. IsrCnt is bumped by
+			 * HifAhbISR (os/linux/hif/ahb_sdioLike/ahb.c:1049-1050): zero means
+			 * CONSYS never raised the HIF line at all while we were waiting, i.e.
+			 * there was nothing to receive; non-zero means interrupts did arrive and
+			 * the RX path dropped them. HifIRQ reports which line got registered.
+			 */
+			DBGLOG(INIT, WARN, "[A3] HIF ISR count=%u pass=%u irq=%d\n",
+			       prAdapter->prGlueInfo->IsrCnt,
+			       prAdapter->prGlueInfo->IsrPassCnt,
+			       prAdapter->prGlueInfo->rHifInfo.HifIRQ);
 			GL_RESET_TRIGGER(prAdapter, RST_FLAG_DO_CORE_DUMP | RST_FLAG_PREVENT_POWER_OFF);
 			u4Status = WLAN_STATUS_FAILURE;
 		} else {
