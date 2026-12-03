@@ -345,69 +345,6 @@ function wireWifiDmaClock(root) {
   return "wifi-dma index " + old + " -> 49 (CLK_IFR_CQ_DMA, mt6765 map)";
 }
 
-// ---------------------------------------------------------------------------
-// Wi-Fi interrupts must hang off the GIC, not the vendor sysirq.
-//
-// In the bundle tree the wifi node has no interrupt-parent of its own, so it
-// inherits the root's:
-//
-//   /            interrupt-parent = 0x1   (intpol-controller@0c530620, sysirq)
-//   sysirq       interrupt-parent = 0x11  (interrupt-controller@0c000000, GICv3)
-//   wifi@180f0000 interrupts = <0 290 8>, <0 118 8>   (no interrupt-parent)
-//
-// so SPI 290 is translated through sysirq instead of the GIC. Measured on device:
-//
-//   [wlan]glBusSetIrq:(INIT TRACE) WIFI-HIF irq 44
-//
-// 44 instead of 322 (SPI 290 + 32). request_irq() succeeds on that bogus line, the
-// ISR can never fire for CONSYS, and every command the driver sends waits until it
-// times out - FW download config, section status, and the mailbox reads that follow.
-// That is the whole 'the MCU never answers' symptom: the MCU may answer, nobody is
-// listening.
-//
-// Mainline does not do this: mt6779.dtsi:15 sets the root parent to sysirq but every
-// SoC node that owns a real SPI sits under a parent with interrupt-parent = <&gic>
-// (mt6779.dtsi:87,107,123,146), and the cosmo MT6771 tree points its wifi node at the
-// GIC as well. Give wifi and consys an explicit GIC parent.
-function findGic(root) {
-  const stack = [root];
-  while (stack.length) {
-    const n = stack.pop();
-    const c = n.props.find(([k]) => k === "compatible");
-    if (c && c[1].toString("latin1").includes("arm,gic") &&
-        n.props.some(([k]) => k === "interrupt-controller"))
-      return n;
-    for (const ch of n.children) stack.push(ch);
-  }
-  return null;
-}
-
-function wireWifiIrqParent(root) {
-  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
-
-  const gic = findGic(root);
-  if (!gic) return "no GIC node";
-  const ph = phandleOf(gic);
-  if (ph === null) return "GIC has no phandle";
-
-  const buf = Buffer.alloc(4);
-  buf.writeUInt32BE(ph, 0);
-
-  const out = [];
-  for (const segs of [["wifi@180f0000"], ["consys@18070000"]]) {
-    const n = findPath(root, segs);
-    if (!n) {
-      out.push(segs[0] + " missing");
-      continue;
-    }
-    const cur = n.props.find(([k]) => k === "interrupt-parent");
-    const old = cur ? "0x" + cur[1].readUInt32BE(0).toString(16) : "inherited";
-    setProp(n, "interrupt-parent", buf);
-    out.push(segs[0] + " " + old + " -> 0x" + ph.toString(16));
-  }
-  return out.join(", ");
-}
-
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -469,14 +406,12 @@ function main() {
     added++;
   }
 
-  const wifiirq = wireWifiIrqParent(ours.root);
   const wifidma = wireWifiDmaClock(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
-  console.log(`wifi irq parent: ${wifiirq}`);
   console.log(`wifi dma clk : ${wifidma}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
