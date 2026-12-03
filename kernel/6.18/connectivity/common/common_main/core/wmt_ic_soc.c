@@ -120,6 +120,33 @@
  * If it does, the patch is not on the critical path and WiFi can ship first.
  */
 #define A3_SKIP_ROM_PATCH_DWN 0
+/*
+ * [A3] Treat the WMT reset that follows the ROM patch as best effort.
+ *
+ * With the patch body finally correct and the last fragment carrying the vendor flag
+ * 0x3, the ROM acknowledges the download and starts executing the patch:
+
+ *   [A3] last fragment 314/314: flag 0x03, 72 bytes
+ *   [A3] patch done: cpupcr 0x60272b08 -> 0x6037ee5c (MCU executing)
+ *
+ * and then the very next step fails:
+ *
+ *   mtk_wcn_soc_sw_init(1371): init_table_3 fail(-1)
+ *   wmt_core_stp_init(897): sw_init fail:-8
+ *   opfunc_pwr_on(1169): wmt_core_stp_init fail (-10)
+ *
+ * init_table_3 is the WMT_RESET_CMD table. It used to pass only because the MCU never
+ * left the ROM download loop, where the reset is answered; now that the patched code
+ * runs, the event no longer arrives. The t1100-ubuntu port hit the same thing and made
+ * the reset best effort - send it, log whether an EVT came back, continue either way
+ * ("WMT_RESET_CMD - best-effort: send, if no EVT log it and continue (iRet = 0), STP
+ * stays open", their section 54.1).
+ *
+ * Nothing is faked: the log says the ack is missing, and every later step still has to
+ * work on its own. If the reset really is required, the following coex/co-clock/
+ * calibration steps will fail and say so.
+ */
+#define A3_RESET_BEST_EFFORT 1
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
@@ -1368,8 +1395,15 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 		if (iRet) {
+#if A3_RESET_BEST_EFFORT
+			/* No EVT from a patched MCU - keep going, the next steps will tell. */
+			WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",
+				      iRet);
+			iRet = 0;
+#else
 			WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
 			return -8;
+#endif
 		}
 	}
 #endif
