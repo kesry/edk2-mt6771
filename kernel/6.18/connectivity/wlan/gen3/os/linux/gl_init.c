@@ -749,6 +749,12 @@ static void glLoadNvram(IN P_GLUE_INFO_T prGlueInfo, OUT P_REG_INFO_T prRegInfo)
 	if ((!prGlueInfo) || (!prRegInfo))
 		return;
 
+	/* [A3] userspace may not have delivered the blob; read it ourselves before giving up */
+	if (!fgNvramAvailable) {
+		if (kalNvramLoadFromFile((char *)g_aucNvram, sizeof(g_aucNvram)) == 0)
+			fgNvramAvailable = TRUE;
+	}
+
 	DBGLOG(INIT, INFO, "fgNvramAvailable = %u\n", fgNvramAvailable);
 	prGlueInfo->fgNvramAvailable = fgNvramAvailable;
 	if (!prGlueInfo->fgNvramAvailable) {

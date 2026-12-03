@@ -245,167 +245,57 @@ int glUnregisterEarlySuspend(struct early_suspend *prDesc)
 }
 #endif
 
-#if 0
-/*----------------------------------------------------------------------------*/
-/*!
-* \brief Utility function for reading data from files on NVRAM-FS
-*
-* \param[in]
-*           filename
-*           len
-*           offset
-* \param[out]
-*           buf
-* \return
-*           actual length of data being read
-*/
-/*----------------------------------------------------------------------------*/
-static int nvram_read(char *filename, char *buf, ssize_t len, int offset)
+/*
+ * [A3] Kernel-side NVRAM loader.
+ *
+ * The vendor code that used to live here was wrapped in #if 0 because it relied on
+ * get_fs(), set_fs() and __vfs_read(), all removed by 5.10. MTK moved NVRAM loading to
+ * userspace instead (wlanNvramBufHandler() via "WR-BUF:NVRAM" on /dev/wmtWifi). That
+ * path is kept, but it does not deliver here: the handler receives length 512 and then
+ * returns -EINVAL out of copy_from_user, so the write answers -ENOTSUPP (524) and
+ * fgNvramAvailable stays 0, leaving glLoadNvram to give up with "Nvram not available".
+ *
+ * Reading the file in the kernel avoids that protocol entirely. kernel_read() is the
+ * modern replacement for __vfs_read() and no set_fs() dance is needed any more.
+ *
+ * The nvdata file is 1026 bytes (two 512-byte records plus a 2-byte checksum) while the
+ * driver expects exactly CFG_FILE_WIFI_REC_SIZE = 512, so only the first record is read
+ * - which is the one that maps onto WIFI_CFG_PARAM_STRUCT (MAC at offset 4, ...).
+ */
+#define A3_NVRAM_PATHS 2
+int kalNvramLoadFromFile(char *buf, ssize_t len)
 {
-#if CFG_SUPPORT_NVRAM
+	static const char *const path[A3_NVRAM_PATHS] = {
+		"/mnt/vendor/nvdata/APCFG/APRDEB/WIFI",
+		"/lib/firmware/WIFI_NVRAM",
+	};
 	struct file *fd;
-	int retLen = -1;
 	loff_t pos;
-	char __user *p;
+	int n;
+	int i;
 
-	mm_segment_t old_fs = get_fs();
+	if (!buf || len <= 0)
+		return -EINVAL;
 
-	set_fs(KERNEL_DS);
+	for (i = 0; i < A3_NVRAM_PATHS; i++) {
+		fd = filp_open(path[i], O_RDONLY, 0);
+		if (IS_ERR(fd))
+			continue;
 
-	fd = filp_open(filename, O_RDONLY, 0644);
-
-	if (IS_ERR(fd)) {
-		DBGLOG(INIT, INFO, "[nvram_read] : failed to open!!\n");
-		set_fs(old_fs);
-		return -1;
+		pos = 0;
+		n = kernel_read(fd, buf, len, &pos);
+		filp_close(fd, NULL);
+		if (n == len) {
+			DBGLOG(INIT, INFO, "[A3] nvram loaded from %s (%d bytes)\n", path[i], n);
+			return 0;
+		}
+		DBGLOG(INIT, WARN, "[A3] %s: read %d of %d bytes\n", path[i], n, (int)len);
 	}
 
-	do {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		if (fd->f_op == NULL) {
-#else
-		if ((fd->f_op == NULL) || (fd->f_op->read == NULL)) {
-#endif
-			DBGLOG(INIT, INFO, "[nvram_read] : f_op is NULL!!\n");
-			break;
-		}
-
-		if (fd->f_pos != offset) {
-			if (fd->f_op->llseek) {
-				if (fd->f_op->llseek(fd, offset, 0) != offset) {
-					DBGLOG(INIT, INFO, "[nvram_read] : failed to seek!!\n");
-					break;
-				}
-			} else {
-				fd->f_pos = offset;
-			}
-		}
-
-		p = (__force char __user *)buf;
-		pos = (loff_t)offset;
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		retLen = __vfs_read(fd, p, len, &pos);
-#else
-		retLen = fd->f_op->read(fd, buf, len, &fd->f_pos);
-#endif
-		if (retLen < 0)
-			DBGLOG(INIT, ERROR, "[nvram_read] : read failed!! Error code: %d\n", retLen);
-
-	} while (FALSE);
-
-	filp_close(fd, NULL);
-
-	set_fs(old_fs);
-
-	return retLen;
-
-#else /* !CFG_SUPPORT_NVRAM */
-
-	return -EIO;
-
-#endif
+	DBGLOG(INIT, WARN, "[A3] no nvram file found\n");
+	return -ENOENT;
 }
-
-/*----------------------------------------------------------------------------*/
-/*!
-* \brief Utility function for writing data to files on NVRAM-FS
-*
-* \param[in]
-*           filename
-*           buf
-*           len
-*           offset
-* \return
-*           actual length of data being written
-*/
-/*----------------------------------------------------------------------------*/
-static int nvram_write(char *filename, char *buf, ssize_t len, int offset)
-{
-#if CFG_SUPPORT_NVRAM
-	struct file *fd;
-	int retLen = -1;
-	loff_t pos;
-	char __user *p;
-
-	mm_segment_t old_fs = get_fs();
-
-	set_fs(KERNEL_DS);
-
-	fd = filp_open(filename, O_WRONLY | O_CREAT, 0644);
-
-	if (IS_ERR(fd)) {
-		DBGLOG(INIT, INFO, "[nvram_write] : failed to open!!\n");
-		return -1;
-	}
-
-	do {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		if (fd->f_op == NULL) {
-#else
-		if ((fd->f_op == NULL) || (fd->f_op->write == NULL)) {
-#endif
-			DBGLOG(INIT, INFO, "[nvram_write] : f_op is NULL!!\n");
-			break;
-		}
-		/* End of if */
-		if (fd->f_pos != offset) {
-			if (fd->f_op->llseek) {
-				if (fd->f_op->llseek(fd, offset, 0) != offset) {
-					DBGLOG(INIT, INFO, "[nvram_write] : failed to seek!!\n");
-					break;
-				}
-			} else {
-				fd->f_pos = offset;
-			}
-		}
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		p = (__force char __user *)buf;
-		pos = (loff_t)offset;
-
-		retLen = __vfs_write(fd, p, len, &pos);
-#else
-		retLen = fd->f_op->write(fd, buf, len, &fd->f_pos);
-#endif
-		if (retLen < 0)
-			DBGLOG(INIT, ERROR, "[nvram_write] : write failed!! Error code: %d\n", retLen);
-
-	} while (FALSE);
-
-	filp_close(fd, NULL);
-
-	set_fs(old_fs);
-
-	return retLen;
-
-#else /* !CFG_SUPPORT_NVRAMS */
-
-	return -EIO;
-
-#endif
-}
-#endif
+EXPORT_SYMBOL(kalNvramLoadFromFile);
 /*----------------------------------------------------------------------------*/
 /*!
 * \brief API for reading data on NVRAM
