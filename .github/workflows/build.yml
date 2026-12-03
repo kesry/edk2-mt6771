@@ -419,7 +419,13 @@ jobs:
       - name: Smoke-test the kernel on QEMU virt
         run: |
           set -eu
-          sudo apt-get install -y -qq qemu-system-arm >/dev/null
+          # Do not let a slow mirror stall the whole job: install only if missing, and cap it.
+          if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+            timeout 180 sudo apt-get install -y -qq qemu-system-arm >/dev/null 2>&1 || \
+              timeout 180 sudo apt-get update -qq >/dev/null 2>&1 && \
+              timeout 180 sudo apt-get install -y -qq qemu-system-arm >/dev/null 2>&1 || true
+          fi
+          command -v qemu-system-aarch64 >/dev/null 2>&1 || { echo "SKIP: qemu-system-aarch64 unavailable (package install timed out or failed)"; exit 0; }
           rm -rf /tmp/smoke-kernel && mkdir -p /tmp/smoke-kernel
           tar xzf "$GITHUB_WORKSPACE/out-kernel/a3-kernel-boot.tar.gz" -C /tmp/smoke-kernel
           IMG=/tmp/smoke-kernel/boot/Image
