@@ -384,7 +384,19 @@ fi
 # WiFi firmware
 if [ -d firmware ]; then
   mkdir -p "$R/lib/firmware"
-  cp -a firmware/. "$R/lib/firmware/"
+  # WIFI_NVRAM is per-device (MAC, factory tx-power tables and the efuse mapping), so
+  # never overwrite the one already on the target: installing a bundle built for another
+  # unit would otherwise clone its MAC onto this phone. Everything else is generic
+  # firmware and is refreshed normally.
+  for f in firmware/*; do
+    [ -f "$f" ] || continue
+    b=$(basename "$f")
+    if [ "$b" = "WIFI_NVRAM" ] && [ -f "$R/lib/firmware/$b" ]; then
+      echo "   kept existing /lib/firmware/$b (device-local calibration)"
+      continue
+    fi
+    cp -a "$f" "$R/lib/firmware/$b"
+  done
 fi
 
 # Debug helper (physical memory peek), a normal module: /lib/modules/<ver>/extra.
