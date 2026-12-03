@@ -39,6 +39,8 @@
  *   quiet_ms=N       quiet wait after each patch before the WMT reset (0 = compiled 150)
  *   per_patch_reset=0|1  send the WMT reset after each patch (0 = only after the set)
  *   settle_ms=N      wait before the first command after the patch set (0 = none)
+ *   stp_full_mode=0|1  STP mode the post-patch resync restores (1 = BTIF full, as the driver
+ *                    runs after the pre-patch switch; 0 = MAND, what stp_init starts with)
  */
 typedef struct {
 	int patch_strip;
@@ -50,6 +52,7 @@ typedef struct {
 	int quiet_ms;
 	int per_patch_reset;
 	int settle_ms;
+	int stp_full_mode;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

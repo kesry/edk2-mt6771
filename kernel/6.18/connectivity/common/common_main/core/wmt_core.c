@@ -810,9 +810,21 @@ INT32 wmt_core_stp_resync(VOID)
 	ctrlPa2 = 0;
 	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
 
+	/*
+	 * [A3] Restore the mode the driver is actually in, not the one stp_init started with.
+	 *
+	 * wmt_core_stp_init() sets MTKSTP_BTIF_MAND_MODE, but mtk_wcn_soc_sw_init() switches to
+	 * MTKSTP_BTIF_FULL_MODE before the patch download ("non-PDA mode, enable full mode before
+	 * patch download") and never switches back for a non-PDA chip. Resyncing with MAND therefore
+	 * changed the transport mode underneath the driver: the MCU side stays in full mode while the
+	 * host announces MAND, and every frame after that is framed differently on one side only.
+	 *
+	 * The reference port's resync used MAND because its transport genuinely was MAND, which is
+	 * why copying it verbatim was wrong here.
+	 */
 	ctrlPa1 = WMT_STP_CONF_MODE;
 	if (pctx->wmtHifConf.hifType == WMT_HIF_BTIF)
-		ctrlPa2 = MTKSTP_BTIF_MAND_MODE;
+		ctrlPa2 = g_a3_tune.stp_full_mode ? MTKSTP_BTIF_FULL_MODE : MTKSTP_BTIF_MAND_MODE;
 	else if (pctx->wmtHifConf.hifType == WMT_HIF_UART)
 		ctrlPa2 = MTKSTP_UART_MAND_MODE;
 	else
@@ -824,7 +836,9 @@ INT32 wmt_core_stp_resync(VOID)
 	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
 
 	osal_sleep_ms(10);
-	WMT_INFO_FUNC("[A3] STP resync done (ret %d)\n", iRet);
+	WMT_INFO_FUNC("[A3] STP resync done (ret %d, mode %s)\n", iRet,
+		      (pctx->wmtHifConf.hifType == WMT_HIF_BTIF) ?
+		      (g_a3_tune.stp_full_mode ? "BTIF full" : "BTIF mand") : "non-BTIF");
 	return iRet;
 }
 
