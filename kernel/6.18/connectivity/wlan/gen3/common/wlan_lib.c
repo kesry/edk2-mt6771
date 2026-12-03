@@ -510,6 +510,14 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 			eFailReason = DRIVER_OWN_FAIL;
 			break;
 		}
+		/*
+		 * [A3] Read the patch area as soon as the MCU is reachable, before anything else can
+		 * fail. Twice now the run died before the late dump (the FW download failed), so the
+		 * one measurement that matters was lost. Four words here cost four sequence numbers
+		 * and answer the standing question: did the ROM keep the patch body we sent it?
+		 */
+		a3_mem_dump(prAdapter, 0xf0078000, 4, "patch-early");
+
 		/* 4 <1> Initialize the Adapter */
 		u4Status = nicInitializeAdapter(prAdapter);
 		if (u4Status != WLAN_STATUS_SUCCESS) {
