@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = do not let a failing STP-triggered whole-chip reset keep tearing down power-on. */
+#ifndef A3_SUPPRESS_STP_RST
+#define A3_SUPPRESS_STP_RST 1
+#endif
+
 /*
  * [A3] A dead WMT link after the ROM patch must not stop the WLAN bring-up.
  *

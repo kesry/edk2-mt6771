@@ -1957,9 +1957,32 @@ MTK_WCN_BOOL wmt_lib_btm_cb(MTKSTP_BTM_WMT_OP_T op)
 
 	if (op == BTM_RST_OP) {
 		/* high priority, not to enqueue into the queue of wmtd */
+#if A3_SUPPRESS_STP_RST
+		/*
+		 * [A3] Do not let a dead STP link keep resetting the chip.
+		 *
+		 * Measured on the device: after the ROM patch the MCU stops answering STP, the STP layer
+		 * therefore asks for a whole-chip reset, and that reset fails every time -
+		 *
+		 *   [whole chip reset] fail at wmt_lib_sw_rst!
+		 *   [whole chip reset] fail! retries = 10
+		 *
+		 * - once per ~20 s. Each cycle re-runs the entire power-on and sw_init sequence, which
+		 * tears down the state a previous power-on had already established (wmt_core_stp_init
+		 * succeeded, "set stp ready got no ack ... continuing"), and the WiFi func_on keeps
+		 * finding the WMT layer mid-reset instead of in DRV_STS_FUNC_ON. That is why
+		 * opfunc_wlan_probe has never once been reached.
+		 *
+		 * A reset that cannot succeed can only destroy state, so it is suppressed here. The WLAN
+		 * driver talks to the firmware over MCIF and does not need this reset.
+		 */
+		WMT_INFO_FUNC("whole chip reset from stp_btm suppressed (A3_SUPPRESS_STP_RST)\n");
+		bRet = MTK_WCN_BOOL_TRUE;
+#else
 		WMT_INFO_FUNC("Invoke whole chip reset from stp_btm!!!\n");
 		wmt_lib_cmb_rst(WMTRSTSRC_RESET_STP);
 		bRet = MTK_WCN_BOOL_TRUE;
+#endif
 	} else if (op == BTM_DMP_OP) {
 
 		WMT_WARN_FUNC("TBD!!!\n");
