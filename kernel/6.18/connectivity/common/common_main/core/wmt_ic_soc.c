@@ -1533,6 +1533,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * following step reports -1 and sw_init never lets func_on run, which is why the WLAN
 	 * probe never even started.
 	 */
+	/*
+	 * [A3] The MCU has to be restarted cleanly before it will answer again: the patch made
+	 * it jump and the host STP resync alone was not enough (measured: "STP resync done
+	 * (ret 0)" followed by the same unanswered init_table_3). Isolation plus reset, with no
+	 * power gating, keeps the patch in EMI.
+	 */
+	consys_hw_spm_partial_reset();
+
 	wmt_core_stp_resync();
 
 	/* All patches are in EMI; one reset for the whole set. */

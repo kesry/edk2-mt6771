@@ -179,3 +179,6 @@ extern struct bt_wifi_v33_status gBtWifiV33;
 */
 
 #endif /* _MTK_MT6771_H_ */
+
+/* [A3] partial MCU reset (iso+rst, no power gating); see platform/mt6771.c */
+INT32 consys_hw_spm_partial_reset(VOID);

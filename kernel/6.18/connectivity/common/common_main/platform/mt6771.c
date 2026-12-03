@@ -780,6 +780,59 @@ static MTK_WCN_BOOL consys_conn_pwr_sta(VOID)
  */
 #define CONSYS_TOP2_ACK_POLL	10000	/* x 10 us = 100 ms */
 
+/*
+ * [A3] Partial reset of the CONNSYS MCU: isolation plus reset, no power gating.
+ *
+ * Delivering the ROM patch makes the MCU jump into the patch, i.e. it restarts, but nothing
+ * in our power-on flow restarts it *cleanly* afterwards: the chip stays alive (cpupcr moves)
+ * while every WMT command goes unanswered, which is what has been blocking the WLAN probe
+ * for several rounds:
+ *
+ *   [A3] patch done: cpupcr 0x60272b08 -> 0x6037ee5c (MCU executing)
+ *   [A3] init_table_3 (WMT reset) got no ack (-1)
+ *   set_mcuclk_table_4 fail(-1) ... init_coex fail(-1) -> sw_init fail
+ *
+ * The reference port measured the fix on the same register this file already drives
+ * (SPM 0x1000632c == spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET), and reports the chip answering
+ * immediately afterwards ("hwcode 0x00000788 (ret 0)", STP codes 0/0/0/0 - their section
+ * 75.1/75.3):
+ *
+ *   before                       0x0000010d
+ *   iso+rst asserted             0x0000010e     (bit1 set, bit0 cleared)
+ *   iso released, rst released   0x0000010d
+ *
+ * Bit 1 is conn_top1_iso_en, bit 0 is conn_ap_sw_rst_b. SRAM_PD, CLK_DIS and PWR_ON/OFF are
+ * deliberately left alone so the patch that sits in EMI is not lost.
+ */
+INT32 consys_hw_spm_partial_reset(VOID)
+{
+	UINT32 v;
+	UINT32 before;
+
+	before = CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+	WMT_PLAT_PR_INFO("A3 spm partial: 0x%x before = 0x%08x\n",
+			 CONSYS_TOP1_PWR_CTRL_OFFSET, before);
+
+	/* assert isolation and hold the MCU in reset: bit1 = 1, bit0 = 0 */
+	CONSYS_REG_WRITE(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET,
+			 (before | CONSYS_SPM_PWR_ISO_S_BIT) & ~CONSYS_SPM_PWR_RST_BIT);
+	v = CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+	WMT_PLAT_PR_INFO("A3 spm partial: iso+rst asserted = 0x%08x\n", v);
+	msleep(10);
+
+	/* release both again */
+	CONSYS_REG_WRITE(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET,
+			 before | CONSYS_SPM_PWR_RST_BIT);
+	WMT_PLAT_PR_INFO("A3 spm partial: iso released, rst released = 0x%08x\n",
+			 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
+	msleep(50);
+
+	WMT_PLAT_PR_INFO("A3 spm partial: final = 0x%08x\n",
+			 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
+	return 0;
+}
+EXPORT_SYMBOL(consys_hw_spm_partial_reset);
+
 static MTK_WCN_BOOL consys_wait_top2_ack(void)
 {
 	UINT32 v = 0;
