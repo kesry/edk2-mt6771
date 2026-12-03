@@ -87,7 +87,7 @@
  * fragment was fine all along. If they fail, the ROM really did reject it and the
  * problem is in the data, not in the ack.
  */
-#define A3_NO_EVT_ON_LAST_FRAG 1
+#define A3_NO_EVT_ON_LAST_FRAG 0
 
 /*
  * [A3] Experiment switch: continue past a failed RF calibration.
@@ -192,7 +192,7 @@
  *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
  *     the ROM with both patches already in EMI.
  */
-#define A3_PATCH_ALL_AT_ONCE 0
+#define A3_PATCH_ALL_AT_ONCE 1
 
 /*
  * [A3] Stay quiet for a moment after the patch set has been handed over.
