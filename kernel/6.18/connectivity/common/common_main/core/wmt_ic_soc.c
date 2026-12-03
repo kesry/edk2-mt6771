@@ -87,7 +87,7 @@
  * fragment was fine all along. If they fail, the ROM really did reject it and the
  * problem is in the data, not in the ack.
  */
-#define A3_NO_EVT_ON_LAST_FRAG 0
+#define A3_NO_EVT_ON_LAST_FRAG 1
 
 /*
  * [A3] Experiment switch: continue past a failed RF calibration.
