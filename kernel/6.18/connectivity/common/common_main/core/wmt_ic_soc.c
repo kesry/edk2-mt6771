@@ -1483,6 +1483,38 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #else
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
+#if A3_RESET_AFTER_PATCH_SET
+	/*
+	 * [A3] Restart the MCU first, then patch it - the order the vendor uses at boot.
+	 *
+	 * The device says why this has to come before the patch, not after it:
+	 *
+	 *   [A3] reset ack after the patch set: yes        <- WMT link is healthy, so the ROM runs
+	 *   [A3] poll 0/50/100: WCIR=0x00100788           <- POR indicator still set, READY clear
+	 *                        WHLPCR=0x00000100         <- firmware holds the WLAN block
+	 *   cpupcr = 0x0001557A .. 0x0001569C             <- still inside the ROM range
+	 *
+	 * i.e. every command works, the firmware even took the block, but the MCU never jumps into
+	 * the downloaded RAM code, and WIFI_START is simply not acted upon. The reason is that the
+	 * partial reset came *after* the patch: the reference port measured exactly that case
+	 * ("patchmark ... = 0, i.e. the patch does not survive the partial reset, so the patch set
+	 * has to be re-downloaded after the reset, and only then WIFI_START" - their section 75.3).
+	 *
+	 * So: reset the MCU to a known state first, rebuild STP, and only then deliver the patches
+	 * and the WMT reset.
+	 */
+	{
+		if (A3_QUIET_MS)
+			osal_sleep_ms(A3_QUIET_MS);
+		consys_hw_spm_partial_reset();
+		wmt_core_stp_resync();
+		osal_sleep_ms(50);
+		/* drop anything the restarted MCU left in the queue before the download */
+		if (!wmt_core_rx_flush(0))
+			WMT_INFO_FUNC("[A3] rx queue drained after the pre-patch reset\n");
+	}
+#endif
+
 	WMT_INFO_FUNC("[A3] %d ROM patch(es) to deliver\n", patch_num);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
 #if A3_PATCH_ALL_AT_ONCE
@@ -1580,31 +1612,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		WMT_INFO_FUNC("[A3] rx queue drained after the patch set\n");
 
 #if A3_QUIET_AFTER_PATCH
-	/* Let the MCU settle first: no STP traffic, no register reads. */
+	/* Let the MCU settle with the patch applied before the WMT reset. */
 	osal_sleep_ms(A3_QUIET_MS);
-	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), then reset the MCU\n",
+	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",
 		      A3_QUIET_MS);
 #endif
 
-#if A3_RESET_AFTER_PATCH_SET
-	/*
-	 * [A3] Reset the MCU after the patch set, then rebuild STP - because the patch makes the
-	 * MCU restart and nothing else brings it back to a state that answers.
-	 *
-	 * The device shows the consequence plainly: after the last patch fragment the STP layer
-	 * sits in a retransmit storm (rxack/txack/txseq=7/7/1, "Resend from0->0", retry 1..8, then
-	 * tx timeout), every WMT command times out, and the WLAN probe - which only needs MCIF -
-	 * never gets a chance because power-on keeps failing.
-	 *
-	 * The reference port measured the remedy on this board (their sections 75.1/75.2):
-	 * isolation plus reset on SPM 0x1000632c, without power gating, followed by an STP rebuild,
-	 * after which the chip answers again on the first read ("hwcode 0x00000788 (ret 0)",
-	 * STP codes 0/0/0/0) and the patch in EMI survives because nothing is power gated.
-	 */
-	consys_hw_spm_partial_reset();
-	wmt_core_stp_resync();
-	osal_sleep_ms(50);
-#endif
 
 	/*
 	 * [A3] Reset the host side of STP before talking to the MCU again.
