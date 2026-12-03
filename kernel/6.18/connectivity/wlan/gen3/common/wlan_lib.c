@@ -31,6 +31,9 @@
  */
 #include "precomp.h"
 
+static WLAN_STATUS a3_mem_read(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 *pu4Val);
+static void a3_mem_dump(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Words, const char *tag);
+
 /*******************************************************************************
  *                              C O N S T A N T S
  ********************************************************************************
@@ -680,6 +683,15 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				nicGetMailbox(prAdapter, 0, &u4MailBox0);
 				DBGLOG(INIT, ERROR, "Waiting for Ready bit timeout, Device to Host MailBox 0x%x\n",
 				       (u4MailBox0 & 0x0000FFFF));
+				/*
+				 * [A3] The start failed, so ask the MCU what it actually holds. Done here, after the
+				 * READY window, so these commands cannot inflate WIFI_START's sequence number - the
+				 * reference port is explicit that extra MCIF traffic in the start window keeps READY
+				 * from ever arriving.
+				 */
+				a3_mem_dump(prAdapter, 0xf0078000, 8, "patch");
+				a3_mem_dump(prAdapter, 0xf0078020, 4, "patch+20");
+				a3_mem_dump(prAdapter, 0x000a5800, 4, "fw-ilm");
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				GL_RESET_TRIGGER(prAdapter, RST_FLAG_DO_CORE_DUMP | RST_FLAG_PREVENT_POWER_OFF);
@@ -3139,6 +3151,111 @@ WLAN_STATUS wlanImageSectionDownloadStatus(IN P_ADAPTER_T prAdapter, IN UINT_8 u
 * @return (none)
 */
 /*----------------------------------------------------------------------------*/
+/*
+ * [A3] Read the MCU address space through the ROM's own INIT_CMD_ID_ACCESS_REG (CID 3).
+ *
+ * This is the only way to see what the MCU actually holds. HAL_MCR_RD goes through a CMD53
+ * word whose address field is 17 bits wide, so an MCU address above that is truncated into
+ * the HIF window and reads back garbage. The ROM does serve CID 3 - its init command table
+ * ends at CID 4 - and answers with INIT_EVENT_ID_ACCESS_REG (EID 2), which echoes the
+ * address and carries the data word.
+ *
+ * Ported from the reference port's verified implementation (their patch 0020) with the three
+ * checks that make a reply meaningful: right EID, right sequence, echoed address. An earlier
+ * hand-rolled version in this port skipped them and reported 0x55555500 for every word.
+ */
+static WLAN_STATUS a3_mem_read(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 *pu4Val)
+{
+	P_CMD_INFO_T prCmdInfo;
+	P_INIT_HIF_TX_HEADER_T prHdr;
+	P_INIT_CMD_ACCESS_REG prReq;
+	P_INIT_HIF_RX_HEADER_T prRsp;
+	P_INIT_EVENT_ACCESS_REG prEvt;
+	UINT_8 aucBuf[sizeof(INIT_HIF_RX_HEADER_T) + sizeof(INIT_EVENT_ACCESS_REG)];
+	UINT_32 u4Len = 0;
+	UINT_8 ucSeq;
+	WLAN_STATUS u4Status;
+
+	*pu4Val = 0;
+
+	prCmdInfo = cmdBufAllocateCmdInfo(prAdapter,
+					  sizeof(INIT_HIF_TX_HEADER_T) + sizeof(INIT_CMD_ACCESS_REG));
+	if (!prCmdInfo)
+		return WLAN_STATUS_FAILURE;
+	kalMemZero(prCmdInfo->pucInfoBuffer,
+		   sizeof(INIT_HIF_TX_HEADER_T) + sizeof(INIT_CMD_ACCESS_REG));
+	prCmdInfo->u2InfoBufLen = sizeof(INIT_HIF_TX_HEADER_T) + sizeof(INIT_CMD_ACCESS_REG);
+
+	ucSeq = nicIncreaseCmdSeqNum(prAdapter);
+	prHdr = (P_INIT_HIF_TX_HEADER_T) prCmdInfo->pucInfoBuffer;
+	prHdr->u2TxByteCount = prCmdInfo->u2InfoBufLen;
+	prHdr->u2PQ_ID = INIT_CMD_PQ_ID;
+	prHdr->rInitWifiCmd.ucCID = INIT_CMD_ID_ACCESS_REG;
+	prHdr->rInitWifiCmd.ucPktTypeID = INIT_CMD_PACKET_TYPE_ID;
+	prHdr->rInitWifiCmd.ucSeqNum = ucSeq;
+
+	prReq = (P_INIT_CMD_ACCESS_REG) prHdr->rInitWifiCmd.aucBuffer;
+	prReq->ucSetQuery = 0;	/* 0 = read (query), 1 = write */
+	prReq->u4Address = u4Addr;
+	prReq->u4Data = 0;
+
+	while (1) {
+		if (nicTxAcquireResource(prAdapter, TC0_INDEX,
+					 nicTxGetPageCount(prCmdInfo->u2InfoBufLen, TRUE)) == WLAN_STATUS_RESOURCES) {
+			if (nicTxPollingResource(prAdapter, TC0_INDEX) != WLAN_STATUS_SUCCESS) {
+				pr_info("[A3] mem[0x%08x]: no TX resource\n", u4Addr);
+				cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
+				return WLAN_STATUS_FAILURE;
+			}
+			continue;
+		}
+		break;
+	}
+	if (nicTxInitCmd(prAdapter, prCmdInfo) != WLAN_STATUS_SUCCESS) {
+		cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
+		return WLAN_STATUS_FAILURE;
+	}
+	cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
+
+	u4Status = nicRxWaitResponse(prAdapter, 0, aucBuf, sizeof(aucBuf), &u4Len);
+	if (u4Status != WLAN_STATUS_SUCCESS)
+		return u4Status;
+
+	prRsp = (P_INIT_HIF_RX_HEADER_T) aucBuf;
+	if (prRsp->rInitWifiEvent.ucEID != INIT_EVENT_ID_ACCESS_REG) {
+		pr_info("[A3] mem[0x%08x]: unexpected EID %u (want %u)\n", u4Addr,
+			prRsp->rInitWifiEvent.ucEID, INIT_EVENT_ID_ACCESS_REG);
+		return WLAN_STATUS_FAILURE;
+	}
+	if (prRsp->rInitWifiEvent.ucSeqNum != ucSeq) {
+		pr_info("[A3] mem[0x%08x]: seq %u, want %u\n", u4Addr,
+			prRsp->rInitWifiEvent.ucSeqNum, ucSeq);
+		return WLAN_STATUS_FAILURE;
+	}
+
+	prEvt = (P_INIT_EVENT_ACCESS_REG) prRsp->rInitWifiEvent.aucBuffer;
+	if (prEvt->u4Address != u4Addr) {
+		pr_info("[A3] mem[0x%08x]: event reports 0x%08x\n", u4Addr, prEvt->u4Address);
+		return WLAN_STATUS_FAILURE;
+	}
+	*pu4Val = prEvt->u4Data;
+	return WLAN_STATUS_SUCCESS;
+}
+
+/* Stop at the first refusal; a silent chip costs 1 s per word otherwise. */
+static void a3_mem_dump(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Words, const char *tag)
+{
+	UINT_32 n, u4Val = 0;
+	WLAN_STATUS rc;
+
+	for (n = 0; n < u4Words; n++) {
+		rc = a3_mem_read(prAdapter, u4Addr + n * 4, &u4Val);
+		pr_info("[A3] mcu[%s] 0x%08x = 0x%08x (rc %d)\n",
+			tag, u4Addr + n * 4, u4Val, (int)rc);
+		if (rc != WLAN_STATUS_SUCCESS)
+			break;
+	}
+}
 WLAN_STATUS wlanConfigWifiFunc(IN P_ADAPTER_T prAdapter, IN BOOLEAN fgEnable, IN UINT_32 u4StartAddress)
 {
 	P_CMD_INFO_T prCmdInfo;
