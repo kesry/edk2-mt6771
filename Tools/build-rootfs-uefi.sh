@@ -315,13 +315,8 @@ if [ -d "$KB/firmware" ]; then
   mkdir -p "$ROOT/lib/firmware"
   cp -a "$KB/firmware/." "$ROOT/lib/firmware/"
   # The vendor partition names the WiFi firmware WIFI_RAM_CODE_6759, while the
-  # gen4m driver asks request_firmware() for WIFI_RAM_CODE_soc1_0[.bin]. Install
-  # the same blob under both names so the request at least resolves; if the
-  # content is wrong for the driver we will see that in the download stage.
-  if [ -f "$ROOT/lib/firmware/WIFI_RAM_CODE_6759" ]; then
-    cp -f "$ROOT/lib/firmware/WIFI_RAM_CODE_6759" "$ROOT/lib/firmware/WIFI_RAM_CODE_soc1_0.bin"
-    cp -f "$ROOT/lib/firmware/WIFI_RAM_CODE_6759" "$ROOT/lib/firmware/WIFI_RAM_CODE_soc1_0"
-  fi
+  # Only the vendor names. The two soc1_0 copies existed for a gen4m experiment; the
+  # gen3 driver asks for WIFI_RAM_CODE_6759 and nothing else.
   echo "   installed WiFi firmware: $(ls "$ROOT/lib/firmware" | tr '\n' ' ')"
 fi
 
