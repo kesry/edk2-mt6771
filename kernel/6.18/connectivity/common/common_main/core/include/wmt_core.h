@@ -466,6 +466,7 @@ extern INT32 wmt_core_deinit(VOID);
 extern INT32 wmt_core_opid(P_WMT_OP pWmtOp);
 
 extern INT32 wmt_core_ctrl(ENUM_WMT_CTRL_T ctrId, PULONG pPa1, PULONG pPa2);
+extern INT32 wmt_core_rx_flush(UINT32 type);
 extern INT32 wmt_core_stp_resync(VOID);
 
 extern INT32 wmt_core_func_ctrl_cmd(ENUM_WMTDRV_TYPE_T type, MTK_WCN_BOOL fgEn);

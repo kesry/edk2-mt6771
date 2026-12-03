@@ -87,7 +87,7 @@
  * fragment was fine all along. If they fail, the ROM really did reject it and the
  * problem is in the data, not in the ack.
  */
-#define A3_NO_EVT_ON_LAST_FRAG 1
+#define A3_NO_EVT_ON_LAST_FRAG 0
 
 /*
  * [A3] Experiment switch: continue past a failed RF calibration.
@@ -1560,6 +1560,23 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * fail(-1)" on frag 314) and only finishes the set once the second one arrives. The
 	 * reset therefore belongs after the loop, once, not between patches.
 	 */
+	/*
+	 * [A3] Drain the receive queue before waiting for anything else.
+	 *
+	 * The patch stage deliberately does not read the event of every last fragment, and a
+	 * WMT_PATCH_EVT left sitting in the STP receive queue is read by the next command that
+	 * waits for an answer. The ids and lengths do not match, the driver reports "no ack",
+	 * and from that point the queue is out of step - which is exactly the pattern in the
+	 * logs: every command after the patch times out while the chip is demonstrably alive.
+	 *
+	 * Draining is the honest fix for "we chose not to read it": throw the leftovers away
+	 * instead of letting them corrupt the next transaction.
+	 */
+	if (wmt_core_rx_flush(0))
+		WMT_WARN_FUNC("[A3] rx flush after the patch set failed\n");
+	else
+		WMT_INFO_FUNC("[A3] rx queue drained after the patch set\n");
+
 #if A3_QUIET_AFTER_PATCH
 	osal_sleep_ms(A3_QUIET_MS);
 	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",
@@ -1588,20 +1605,6 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		int try_no;
 
 		for (try_no = 0; try_no < 3; try_no++) {
-			/*
-			 * [A3] Flush before every attempt, not just once.
-			 *
-			 * A failed WMT command keeps its STP window slot until the context is reset, so
-			 * after the first timeout the layer is already reporting
-			 *
-			 *   wmt_core_tx: wmt_ctrl_tx_ex failed and written ret:0,
-			 *                maybe no winspace in STP layer
-			 *
-			 * and the next retry cannot even write. Flushing the context hands the window
-			 * back, so each retry starts from a clean STP state.
-			 */
-			if (try_no > 0)
-				mtk_wcn_stp_flush_context();
 			iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 			WMT_INFO_FUNC("[A3] reset ack after the patch set: %s (try %d, ret %d)\n",
 				      iRetReset ? "no" : "yes", try_no, iRetReset);
