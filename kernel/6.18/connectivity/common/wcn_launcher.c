@@ -76,6 +76,40 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 	}
 	hif_info = 1;
 	pr_info("wcn-launcher: STP mode 0x%lx set (BTIF full, FM common)\n", arg);
+
+	/*
+	 * [A3] Power the chip on here, at init - the vendor does exactly this on this device.
+	 *
+	 * Evidence, from the vendor image itself (/etc/init/init_connectivity.rc):
+	 *
+	 *   service wmt_launcher /vendor/bin/wmt_launcher -p /vendor/firmware/ -o 1
+	 *
+	 * and the launcher's own option text for -o: "Power on MTK WCN chip while boot up",
+	 * which it implements as "create pwr on thread" (both strings are in the binary).
+	 *
+	 * So on stock the CONSYS power-on, the ROMv4 patch download and the whole WMT init run
+	 * at boot, separately from any WiFi request. This port skipped that stage and let
+	 * func_on(WIFI) do the power-on and the patching inside the very operation that then had
+	 * to talk to the restarted MCU - which is why the WMT link was dead right after every
+	 * patch, no matter how the reset was timed.
+	 *
+	 * Fire and forget: the WMT core runs the op on its own thread and logs the result.
+	 */
+	{
+		P_OSAL_OP pwrOp = wmt_lib_get_free_op();
+
+		if (!pwrOp) {
+			pr_err("wcn-launcher: no free op for WMT_OPID_PWR_ON\n");
+		} else {
+			pwrOp->op.opId = WMT_OPID_PWR_ON;
+			pwrOp->op.u4InfoBit = WMT_OP_HIF_BIT;
+			pwrOp->signal.timeoutValue = 0;
+			if (wmt_lib_put_act_op(pwrOp) == MTK_WCN_BOOL_FALSE)
+				pr_err("wcn-launcher: WMT_OPID_PWR_ON failed\n");
+			else
+				pr_info("wcn-launcher: WMT_OPID_PWR_ON issued (stock -o 1: CONSYS + ROM patch at boot)\n");
+		}
+	}
 	return 0;
 }
 
