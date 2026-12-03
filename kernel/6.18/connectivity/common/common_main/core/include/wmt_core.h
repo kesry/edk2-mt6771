@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = after a READY timeout, drive MCIF commands to read MCU memory. Off: the link is dead there. */
+#ifndef A3_LATE_MEM_DUMP
+#define A3_LATE_MEM_DUMP 0
+#endif
+
 /* [A3] 1 = launcher raises WMT_OPID_PWR_ON at boot (stock -o 1). 0 = the working port behaviour. */
 #ifndef A3_LAUNCHER_PWR_ON
 #define A3_LAUNCHER_PWR_ON 0

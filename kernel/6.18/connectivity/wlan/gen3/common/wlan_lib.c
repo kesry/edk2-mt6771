@@ -702,9 +702,11 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				 * reference port is explicit that extra MCIF traffic in the start window keeps READY
 				 * from ever arriving.
 				 */
+#if A3_LATE_MEM_DUMP
 				a3_mem_dump(prAdapter, 0xf0078000, 8, "patch");
 				a3_mem_dump(prAdapter, 0xf0078020, 4, "patch+20");
 				a3_mem_dump(prAdapter, 0x000a5800, 4, "fw-ilm");
+#endif
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				GL_RESET_TRIGGER(prAdapter, RST_FLAG_DO_CORE_DUMP | RST_FLAG_PREVENT_POWER_OFF);
