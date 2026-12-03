@@ -609,6 +609,15 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
 
+		/*
+		 * [A3] Measurement, not a fix. The firmware is 480 KB and 424 KB of it sits in
+		 * EMI, so booting it may simply take longer than the shared
+		 * CFG_RESPONSE_POLLING_TIMEOUT (105 x 10 ms, about one second). Only this wait is
+		 * widened, to 3 s, and WCIR is sampled every 50 polls so the log shows whether
+		 * the register ever moves. If it stays at 0x00100788 for the whole window, timing
+		 * is ruled out and this goes back to the vendor's constant.
+		 */
+#define A3_READY_POLL 300
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
 		i = 0;
@@ -619,13 +628,13 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				DBGLOG(INIT, INFO, "Ready bit asserted\n");
 				DBGLOG(INIT, WARN, "[A3] READY after %d polls, WCIR=0x%08x\n", i, u4Value);
 				break;
-			} else if (i < 3 || (i % 500) == 0) {
+			} else if ((i % 50) == 0) {
 				DBGLOG(INIT, WARN, "[A3] poll %d: WCIR=0x%08x\n", i, u4Value);
 			} else if (kalIsCardRemoved(prAdapter->prGlueInfo) == TRUE || fgIsBusAccessFailed == TRUE) {
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
-			} else if (i >= CFG_RESPONSE_POLLING_TIMEOUT) {
+			} else if (i >= A3_READY_POLL) {
 				UINT_32 u4MailBox0;
 
 				nicGetMailbox(prAdapter, 0, &u4MailBox0);
