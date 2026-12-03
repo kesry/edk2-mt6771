@@ -237,7 +237,9 @@
  *
  * Clearly marked, so no later reader mistakes a broken WMT link for a working one.
  */
+#ifndef A3_POST_PATCH_BEST_EFFORT
 #define A3_POST_PATCH_BEST_EFFORT 1
+#endif
 
 /* Set by the patch loop in mtk_wcn_soc_sw_init(): is the patch being sent the final one?
  * UINT8/1 rather than BOOLEAN/TRUE: those types are not in scope this early in the file

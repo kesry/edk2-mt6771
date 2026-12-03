@@ -22,6 +22,18 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/*
+ * [A3] A dead WMT link after the ROM patch must not stop the WLAN bring-up.
+ *
+ * The patch restarts the MCU, after which it stops answering WMT/STP commands, while the WLAN
+ * driver talks to the firmware over MCIF (HIF registers + CQDMA) and needs none of that. Kept in
+ * this header because both wmt_ic_soc.c (the init scripts) and wmt_core.c (the last STP step
+ * before func_on) have to agree on it.
+ */
+#ifndef A3_POST_PATCH_BEST_EFFORT
+#define A3_POST_PATCH_BEST_EFFORT 1
+#endif
+
 #include "wmt_ctrl.h"
 #include "wmt_exp.h"
 #include "wmt_plat.h"

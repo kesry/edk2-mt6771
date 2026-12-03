@@ -967,6 +967,20 @@ static INT32 wmt_core_stp_init(VOID)
 	ctrlPa1 = WMT_STP_CONF_RDY;
 	ctrlPa2 = 1;
 	iRet = wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+#if A3_POST_PATCH_BEST_EFFORT
+	/*
+	 * [A3] This is the last gate before func_on and therefore before opfunc_wlan_probe.
+	 *
+	 * Setting STP ready is another WMT command, and after the ROM patch the MCU does not
+	 * answer those, so this returned an error and took the whole power-on with it - which is
+	 * why the WLAN probe has never executed once in this port. The probe talks to the
+	 * firmware over MCIF, not over WMT, so a dead WMT link must not decide whether it runs.
+	 */
+	if (iRet) {
+		WMT_INFO_FUNC("[A3] set stp ready got no ack (%d), continuing to func_on\n", iRet);
+		iRet = 0;
+	}
+#endif
 	return iRet;
 }
 
