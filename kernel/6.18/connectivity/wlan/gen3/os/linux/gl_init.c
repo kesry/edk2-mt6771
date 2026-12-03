@@ -749,9 +749,17 @@ static void glLoadNvram(IN P_GLUE_INFO_T prGlueInfo, OUT P_REG_INFO_T prRegInfo)
 	if ((!prGlueInfo) || (!prRegInfo))
 		return;
 
-	/* [A3] userspace may not have delivered the blob; read it ourselves before giving up */
+	/* [A3] userspace may not have delivered the blob; read it ourselves before giving up.
+	 * The path comes from the wifi node (mediatek,nvram-file), so the kernel does not
+	 * need to know where the image keeps its calibration data.
+	 */
 	if (!fgNvramAvailable) {
-		if (kalNvramLoadFromFile((char *)g_aucNvram, sizeof(g_aucNvram)) == 0)
+		const char *nv_path = NULL;
+
+		if (prGlueInfo->rHifInfo.Dev && prGlueInfo->rHifInfo.Dev->of_node)
+			of_property_read_string(prGlueInfo->rHifInfo.Dev->of_node,
+						"mediatek,nvram-file", &nv_path);
+		if (kalNvramLoadFromFile(nv_path, (char *)g_aucNvram, sizeof(g_aucNvram)) == 0)
 			fgNvramAvailable = TRUE;
 	}
 

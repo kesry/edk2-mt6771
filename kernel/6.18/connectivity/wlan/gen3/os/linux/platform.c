@@ -249,26 +249,33 @@ int glUnregisterEarlySuspend(struct early_suspend *prDesc)
  * [A3] Kernel-side NVRAM loader.
  *
  * The vendor code that used to live here was wrapped in #if 0 because it relied on
- * get_fs(), set_fs() and __vfs_read(), all removed by 5.10. MTK moved NVRAM loading to
- * userspace instead (wlanNvramBufHandler() via "WR-BUF:NVRAM" on /dev/wmtWifi). That
- * path is kept, but it does not deliver here: the handler receives length 512 and then
- * returns -EINVAL out of copy_from_user, so the write answers -ENOTSUPP (524) and
- * fgNvramAvailable stays 0, leaving glLoadNvram to give up with "Nvram not available".
+ * get_fs(), set_fs() and __vfs_read(), all removed by 5.10. MTK moved the load to
+ * userspace (wlanNvramBufHandler() via "WR-BUF:NVRAM" on /dev/wmtWifi); that path is
+ * still registered but does not deliver here - the handler gets length 512 and then
+ * returns -EINVAL out of copy_from_user, so the write answers -ENOTSUPP and
+ * fgNvramAvailable stays 0.
  *
- * Reading the file in the kernel avoids that protocol entirely. kernel_read() is the
- * modern replacement for __vfs_read() and no set_fs() dance is needed any more.
+ * kernel_read() is the modern replacement for __vfs_read() and needs no set_fs() dance,
+ * so the blob is read here instead. The path is NOT hardcoded: the wifi node carries
+ *
+ *	mediatek,nvram-file = "/run/nvdata/APCFG/APRDEB/WIFI";
+ *
+ * and glLoadNvram() passes it in (devicetree/mt6771-oppo-a3-mainline.dts wires it, and
+ * a3-wifi.service mounts the nvdata partition on /run/nvdata). The Android-style path
+ * stays only as a fallback for a tree that does not set the property, plus
+ * /lib/firmware/WIFI_NVRAM for images that ship a blob.
  *
  * The nvdata file is 1026 bytes (two 512-byte records plus a 2-byte checksum) while the
  * driver expects exactly CFG_FILE_WIFI_REC_SIZE = 512, so only the first record is read
- * - which is the one that maps onto WIFI_CFG_PARAM_STRUCT (MAC at offset 4, ...).
+ * - the one that maps onto WIFI_CFG_PARAM_STRUCT (version at offset 0, MAC at 4, ...).
  */
-#define A3_NVRAM_PATHS 2
-int kalNvramLoadFromFile(char *buf, ssize_t len)
+int kalNvramLoadFromFile(const char *dt_path, char *buf, ssize_t len)
 {
-	static const char *const path[A3_NVRAM_PATHS] = {
+	static const char *const fallback[] = {
 		"/mnt/vendor/nvdata/APCFG/APRDEB/WIFI",
 		"/lib/firmware/WIFI_NVRAM",
 	};
+	const char *path;
 	struct file *fd;
 	loff_t pos;
 	int n;
@@ -277,8 +284,12 @@ int kalNvramLoadFromFile(char *buf, ssize_t len)
 	if (!buf || len <= 0)
 		return -EINVAL;
 
-	for (i = 0; i < A3_NVRAM_PATHS; i++) {
-		fd = filp_open(path[i], O_RDONLY, 0);
+	for (i = -1; i < (int)ARRAY_SIZE(fallback); i++) {
+		path = (i < 0) ? dt_path : fallback[i];
+		if (!path)
+			continue;
+
+		fd = filp_open(path, O_RDONLY, 0);
 		if (IS_ERR(fd))
 			continue;
 
@@ -286,16 +297,17 @@ int kalNvramLoadFromFile(char *buf, ssize_t len)
 		n = kernel_read(fd, buf, len, &pos);
 		filp_close(fd, NULL);
 		if (n == len) {
-			DBGLOG(INIT, INFO, "[A3] nvram loaded from %s (%d bytes)\n", path[i], n);
+			DBGLOG(INIT, INFO, "[A3] nvram loaded from %s (%d bytes)\n", path, n);
 			return 0;
 		}
-		DBGLOG(INIT, WARN, "[A3] %s: read %d of %d bytes\n", path[i], n, (int)len);
+		DBGLOG(INIT, WARN, "[A3] %s: read %d of %d bytes\n", path, n, (int)len);
 	}
 
-	DBGLOG(INIT, WARN, "[A3] no nvram file found\n");
+	DBGLOG(INIT, WARN, "[A3] no nvram file found (dt_path=%s)\n", dt_path ? dt_path : "unset");
 	return -ENOENT;
 }
 EXPORT_SYMBOL(kalNvramLoadFromFile);
+
 /*----------------------------------------------------------------------------*/
 /*!
 * \brief API for reading data on NVRAM

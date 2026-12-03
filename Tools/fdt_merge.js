@@ -322,6 +322,19 @@ function wireMmcTiming(root) {
 // CONSYS, and wlanAdapterStart ends in
 //   Waiting for Ready bit timeout, Device to Host MailBox 0x80
 //   FW Ver DEC[0.0] HEX[0.0]
+// ---------------------------------------------------------------------------
+// NVRAM path for the WLAN driver: the kernel reads the calibration blob itself
+// (kalNvramLoadFromFile in the vendored platform.c) and takes the path from this
+// property instead of hardcoding an Android mount point. a3-wifi.service mounts the
+// nvdata partition there before loading the modules.
+function wireWifiNvram(root) {
+  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
+  const wifi = findPath(root, ["wifi@180f0000"]);
+  if (!wifi) return "no wifi@180f0000 node";
+  setProp(wifi, "mediatek,nvram-file", Buffer.from("/lib/firmware/WIFI_NVRAM\0", "latin1"));
+  return "/lib/firmware/WIFI_NVRAM";
+}
+
 function wireWifiDmaClock(root) {
   if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
 
@@ -406,12 +419,14 @@ function main() {
     added++;
   }
 
+  const wifinvram = wireWifiNvram(ours.root);
   const wifidma = wireWifiDmaClock(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
+  console.log(`wifi nvram    : ${wifinvram}`);
   console.log(`wifi dma clk : ${wifidma}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);

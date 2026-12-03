@@ -513,3 +513,35 @@ flag=3 被芯片当作非法值拒绝并触发 assert，所以最后一个分片
 `/dev/mmcblk*p13` 逐个尝试挂载，直到出现 `APCFG/APRDEB/WIFI` 为止——设备名在这台
 机器上会在 mmcblk0/mmcblk1 之间变化，写死不可靠。挂载失败不阻塞启动，服务日志会说明
 是 "nvdata mounted, WIFI nvram present" 还是 "no APCFG/APRDEB/WIFI mounted"。
+
+## 10. NVRAM 直接打进固件目录（2026-12-03）
+
+第 9 节的做法（启动时挂 `nvdata` 分区）能用但没必要。改为把校准数据作为普通固件文件打包：
+
+| 项 | 值 |
+|---|---|
+| 源 | `nvdata` 分区（p13）的 `/APCFG/APRDEB/WIFI`，取前 512 字节 |
+| 仓库内 | `Platform/OPPO/A3Pkg/Firmware/WIFI_NVRAM` |
+| 安装后 | `/lib/firmware/WIFI_NVRAM` |
+| 驱动读取路径 | 设备树 `wifi@180f0000` 的 `mediatek,nvram-file` 属性 |
+
+为什么是 512 字节：`sizeof(WIFI_CFG_PARAM_STRUCT)` 有编译期断言等于 512
+（`CFG_Wifi_File.h:340`），而分区的文件是 1026 字节（两条 512 字节记录 + 2 字节校验）。
+前 512 字节正好对应结构体：偏移 0 版本 `0x0107`、偏移 4 MAC。
+
+内核侧 `kalNvramLoadFromFile(dt_path, buf, len)`（`platform.c`）按顺序尝试：
+设备树属性 → `/mnt/vendor/nvdata/APCFG/APRDEB/WIFI` → `/lib/firmware/WIFI_NVRAM`。
+`glLoadNvram()` 在 `fgNvramAvailable == 0` 时调用它。
+
+> **注意**：`WIFI_NVRAM` 里有本机 MAC（`7c:6b:9c:ae:b0:d9`）和工厂发射功率表，
+> 是**单机数据**。做给其他机器的镜像时必须替换：从目标机的 nvdata 分区取
+> 前 512 字节覆盖该文件即可：
+
+```sh
+mkdir -p /mnt/nv && mount -o ro /dev/mmcblk1p13 /mnt/nv
+head -c 512 /mnt/nv/APCFG/APRDEB/WIFI > Platform/OPPO/A3Pkg/Firmware/WIFI_NVRAM
+```
+
+为什么不用用户态那条路：`/dev/wmtWifi` 的 `WR-BUF:NVRAM` 协议在这里不可用——
+handler 收到正确长度后从 `copy_from_user` 返回 `-EINVAL`，写操作得到 `-ENOTSUPP(524)`，
+`fgNvramAvailable` 始终为 0。
