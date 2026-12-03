@@ -23,6 +23,23 @@
 #define _WMT_CORE_H_
 
 /*
+ * [A3] Inside A3_T1100_PATCH_MODE: 1 keeps the low byte of u4PatchAddr as the reference port
+ * does, 0 zeroes it.
+ *
+ * Measured, same recipe otherwise:
+ *   low byte kept (0x21) : MCU executes (cpupcr leaves 0x1170 and moves), but the body lands at
+ *                          EMI+0x78021 and the WLAN block stays inaccessible (WHLPCR reads 0,
+ *                          driver-own fails 504 polls, WCIR 0x10000804)
+ *   low byte zeroed      : body lands at EMI+0x78000 as verified, WLAN window alive
+ *                          (WHLPCR bit8 set, driver-own count 13), but the MCU stayed at 0x1170
+ * Combining them - reference last-fragment handling with a zeroed low byte - is the one
+ * combination not yet run.
+ */
+#ifndef A3_KEEP_ADDR_LOW_BYTE
+#define A3_KEEP_ADDR_LOW_BYTE 0
+#endif
+
+/*
  * [A3] 1 = use the reference port's exact patch-loading recipe, as a set:
  *   header 48 (no checksum skip), address low byte kept, no EVT wait on the last fragment,
  *   and only the first patch file delivered.
