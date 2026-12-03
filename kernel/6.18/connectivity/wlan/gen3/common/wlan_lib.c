@@ -603,11 +603,45 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 #endif
 
 		/* 4. send Wi-Fi Start command */
+		/*
+		 * [A3] Sample the handshake registers around WIFI_START.
+		 *
+		 * The reference port reached exactly this state - patch in the MCU, firmware downloaded,
+		 * WIFI_START accepted with status=0, and READY still clear - and its conclusion was that
+		 * the barrier sits in the handover (MCU entering RAM code and raising READY), naming three
+		 * things to watch: the WHLPCR driver-own ordering, CHLPCR, and the mailbox handshake
+		 * (D2HRM0R, 0x02000020 in their trace) - their section 85.
+		 *
+		 * So print WCIR (POR/READY), WHLPCR (INT_EN/FW_OWN), mailbox 0 and cpupcr immediately
+		 * before and after the start command. Nothing is changed by this.
+		 */
+		{
+			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
+
+			HAL_MCR_RD(prAdapter, MCR_WCIR, &u4W);
+			HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4H);
+			nicGetMailbox(prAdapter, 0, &u4Mb);
+			DBGLOG(INIT, WARN, "[A3] handshake before WIFI_START: WCIR=0x%08x WHLPCR=0x%08x"
+			       " MBOX=0x%08x fgIsFwOwn=%u\n",
+			       u4W, u4H, u4Mb, prAdapter->fgIsFwOwn);
+		}
+
 #if CFG_OVERRIDE_FW_START_ADDRESS
 		wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress);
 #else
 		wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
+
+		{
+			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
+
+			HAL_MCR_RD(prAdapter, MCR_WCIR, &u4W);
+			HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4H);
+			nicGetMailbox(prAdapter, 0, &u4Mb);
+			DBGLOG(INIT, WARN, "[A3] handshake after WIFI_START: WCIR=0x%08x WHLPCR=0x%08x"
+			       " MBOX=0x%08x\n",
+			       u4W, u4H, u4Mb);
+		}
 
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
