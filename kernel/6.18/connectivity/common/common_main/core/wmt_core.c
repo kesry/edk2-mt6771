@@ -1348,6 +1348,25 @@ static INT32 opfunc_func_on(P_WMT_OP pWmtOp)
 	/* check if chip power on is needed */
 	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] != DRV_STS_FUNC_ON) {
 		iRet = opfunc_pwr_on(pWmtOp);
+#if A3_POST_PATCH_BEST_EFFORT
+		/*
+		 * [A3] "already powered on" is not a failure for the WLAN path.
+		 *
+		 * After a power-on whose WMT init could not finish, the WMT state is left at
+		 * DRV_STS_POWER_ON (0x2), so this call returns -1 with
+		 *
+		 *   opfunc_pwr_on(1221): already powered on, WMT DRV_STS_[0x2]
+		 *
+		 * and func_on gives up - which is why the WLAN probe never runs even though the chip is
+		 * powered and the probe itself would use MCIF. -1 means "the hardware is already on",
+		 * which is exactly the state func_on wants, so continue to the function-on branch.
+		 */
+		if (iRet == -1) {
+			WMT_INFO_FUNC("[A3] func(%d): chip already powered (%d), continuing to func_on\n",
+				      drvType, iRet);
+			iRet = 0;
+		}
+#endif
 		if (iRet) {
 			WMT_ERR_FUNC("func(%d) pwr_on fail(%d)\n", drvType, iRet);
 			osal_assert(0);
