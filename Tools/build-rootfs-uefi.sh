@@ -272,25 +272,32 @@ cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
 # report a missing file, which is a separate step from getting wlan0 to appear.
 cat > "$ROOT/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
 [Unit]
-Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack
-After=local-fs.target
-Wants=local-fs.target
+Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack, early
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target shutdown.target
 ConditionPathExists=/lib/firmware/WMT_SOC.cfg
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
+# MTK keeps the per-device WiFi/BT calibration data (MAC, country code, tx power,
+# EfuseMapping) in the nvdata partition; the WLAN driver opens
+# /mnt/vendor/nvdata/APCFG/APRDEB/WIFI by path (os/linux/platform.c:55) and silently
+# falls back to defaults when it is missing ("Nvram not available"). Mount the real
+# partition read-only so each device keeps its own values instead of a baked-in file.
+ExecStartPre=/bin/sh -c 'mkdir -p /mnt/vendor/nvdata; grep -q " /mnt/vendor/nvdata " /proc/mounts || mount -o ro -t ext4 /dev/disk/by-partlabel/nvdata /mnt/vendor/nvdata 2>/dev/null || true; if [ -e /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ]; then echo "a3-wifi: nvdata mounted, WIFI nvram present"; else echo "a3-wifi: no APCFG/APRDEB/WIFI on nvdata"; fi'
 ExecStart=/bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target
 WIFIUNIT
 # Enable it here rather than relying on a preset. The symlink used to be created
 # without checking the result, so a missing directory turned into a service that
 # exists but never runs - which is exactly how the first 6.18 boot ended up with no
 # CONSYS at all. Fail the build instead.
-WANTS="$ROOT/etc/systemd/system/multi-user.target.wants"
+WANTS="$ROOT/etc/systemd/system/sysinit.target.wants"
 mkdir -p "$WANTS"
 ln -sf /etc/systemd/system/a3-wifi.service "$WANTS/a3-wifi.service"
 [ -L "$WANTS/a3-wifi.service" ] || {

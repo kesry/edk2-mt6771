@@ -609,15 +609,6 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
 
-		/*
-		 * [A3] The firmware has just been downloaded and the MCU has to jump into it,
-		 * bring up the 802.11 stack and only then set WCIR_WLAN_READY. The shared
-		 * CFG_RESPONSE_POLLING_TIMEOUT (105 x 10 ms = about one second) is sized for
-		 * command/event round-trips, not for that first boot, and it is also used by
-		 * nic_pwr_mgt.c and two other waits, so it stays as it is and this wait gets
-		 * its own budget: 500 x 10 ms = 5 s.
-		 */
-#define A3_WIFI_READY_POLL_TIMEOUT 500
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
 		i = 0;
@@ -634,7 +625,7 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
-			} else if (i >= A3_WIFI_READY_POLL_TIMEOUT) {
+			} else if (i >= CFG_RESPONSE_POLLING_TIMEOUT) {
 				UINT_32 u4MailBox0;
 
 				nicGetMailbox(prAdapter, 0, &u4MailBox0);
