@@ -3708,7 +3708,7 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * [A3] Vendor default, matched against the MT6771 stock kernel source
 	 * (CyberJalagam/kernel_oppo_mt6771, android-12, common_main/core/wmt_ic_soc.c):
 	 *
-	 *   patchSize -= sizeof(WMT_PATCH);   /* 28 bytes, always */
+	 *   patchSize -= sizeof(WMT_PATCH);     28 bytes, always
 	 *   pPatchBuf += sizeof(WMT_PATCH);
 	 *   then the extra checksum is stripped only for 0x6765 0x3967 0x6761 0x6768
 	 *   0x6779 0x6785 0x8168 - not for 0x0788.
