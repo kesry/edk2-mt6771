@@ -3601,6 +3601,42 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 		goto done;
 	}
 
+	/*
+	 * [A3] Take the patch address from the file header instead of from userspace.
+	 *
+	 * addressByte normally comes from WMT_IOCTL_SET_PATCH_INFO, which on stock Android is
+	 * issued by wmt_launcher. There is no launcher here, so those bytes arrive as zero - and
+	 * the low byte of this word is not part of the address at all: it packs num/seq
+	 * ("num = b >> 4, seq = b & 0xf", the reference port's section 66.1). The ROM uses it to
+	 * know whether the patch it just received is the last of a set.
+	 *
+	 * With a zero byte it believes every download is the only one, so the first patch's last
+	 * fragment makes it jump straight into the patch - which is exactly what the device
+	 * shows, and it explains the whole dead end:
+	 *
+	 *   [A3] last fragment 314/314: flag 0x03, 72 bytes
+	 *   [A3] patch done: cpupcr 0x60241094 -> 0x6039cac4 (MCU executing)
+	 *   [A3] reset ack after patch 0: no (try 0/1/2, ret -1)      <- ROM is gone
+	 *   [A3] patch 1 failed (-1) - continuing with 0              <- nobody answers
+	 *
+	 * The header carries the right word at offset 24, which in this file is the same place
+	 * as WMT_PATCH.u4PatchVer: ROMv4_be_patch_1_1 -> 0xf0078021 (num 2, seq 1) and
+	 * ROMv4_be_patch_1_0 -> 0x00098022 (num 2, seq 2).
+	 */
+	if (wmt_ic_ops_soc.icId == 0x0788) {
+		UINT32 u4Addr = patchHdr->u4PatchVer;
+
+		WMT_INFO_FUNC("[A3] patch %d: address bytes from userspace %02x %02x %02x %02x\n",
+			      index, addressByte[0], addressByte[1], addressByte[2], addressByte[3]);
+		addressByte[0] = (UINT8)(u4Addr & 0xff);
+		addressByte[1] = (UINT8)((u4Addr >> 8) & 0xff);
+		addressByte[2] = (UINT8)((u4Addr >> 16) & 0xff);
+		addressByte[3] = (UINT8)((u4Addr >> 24) & 0xff);
+		WMT_INFO_FUNC("[A3] patch %d: address bytes %02x %02x %02x %02x (num %u, seq %u)\n",
+			      index, addressByte[0], addressByte[1], addressByte[2], addressByte[3],
+			      addressByte[0] >> 4, addressByte[0] & 0xf);
+	}
+
 	if (emiInfo->pda_dl_patch_flag)
 		iRet = mtk_wcn_soc_pda_patch_dwn(pPatchBuf, patchSize, addressByte);
 	else
