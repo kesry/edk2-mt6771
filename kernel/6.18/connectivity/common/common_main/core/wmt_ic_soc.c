@@ -1565,6 +1565,24 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",
 		      A3_QUIET_MS);
 #endif
+	/*
+	 * [A3] Reset the host side of STP before talking to the MCU again.
+	 *
+	 * The patch makes the MCU restart, so its STP sequence state starts from zero while the
+	 * host keeps counting from where it was. Every command after that goes out with a
+	 * sequence the restarted MCU does not expect, and is simply dropped - which is exactly
+	 * what the device shows: hwcode, fragments and address commands are answered before the
+	 * patch, and after it nothing is, while cpupcr proves the chip is alive.
+	 *
+	 * mtk_wcn_stp_flush_context() runs stp_rest_ctx_state(), which zeroes txseq/txack/rxack/
+	 * expected_rxseq and puts the parser back in MTKSTP_SYNC - the same primitive
+	 * wmt_lib_sw_rst() uses when it resets STP ("Reset STP data structure"). The reference
+	 * port does the equivalent by hand ("stp_reset_seq_state + close/open/MODE/EN", their
+	 * section 75.1); flushing the context is the in-tree way to say the same thing.
+	 */
+	WMT_INFO_FUNC("[A3] flushing the STP context the MCU restart invalidated\n");
+	mtk_wcn_stp_flush_context();
+	osal_sleep_ms(20);
 	{
 		INT32 iRetReset = -1;
 		int try_no;
