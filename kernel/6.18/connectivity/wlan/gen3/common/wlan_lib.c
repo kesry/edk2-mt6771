@@ -609,6 +609,15 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
 
+		/*
+		 * [A3] The firmware has just been downloaded and the MCU has to jump into it,
+		 * bring up the 802.11 stack and only then set WCIR_WLAN_READY. The shared
+		 * CFG_RESPONSE_POLLING_TIMEOUT (105 x 10 ms = about one second) is sized for
+		 * command/event round-trips, not for that first boot, and it is also used by
+		 * nic_pwr_mgt.c and two other waits, so it stays as it is and this wait gets
+		 * its own budget: 500 x 10 ms = 5 s.
+		 */
+#define A3_WIFI_READY_POLL_TIMEOUT 500
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
 		i = 0;
@@ -617,12 +626,15 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 
 			if (u4Value & WCIR_WLAN_READY) {
 				DBGLOG(INIT, INFO, "Ready bit asserted\n");
+				DBGLOG(INIT, WARN, "[A3] READY after %d polls, WCIR=0x%08x\n", i, u4Value);
 				break;
+			} else if (i < 3 || (i % 500) == 0) {
+				DBGLOG(INIT, WARN, "[A3] poll %d: WCIR=0x%08x\n", i, u4Value);
 			} else if (kalIsCardRemoved(prAdapter->prGlueInfo) == TRUE || fgIsBusAccessFailed == TRUE) {
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
-			} else if (i >= CFG_RESPONSE_POLLING_TIMEOUT) {
+			} else if (i >= A3_WIFI_READY_POLL_TIMEOUT) {
 				UINT_32 u4MailBox0;
 
 				nicGetMailbox(prAdapter, 0, &u4MailBox0);
@@ -2648,6 +2660,7 @@ wlanImageSectionConfig(IN P_ADAPTER_T prAdapter, IN UINT_32 u4DestAddr, IN UINT_
 
 	/* 3. Increase command sequence number */
 	ucCmdSeqNum = nicIncreaseCmdSeqNum(prAdapter);
+	DBGLOG(INIT, WARN, "[A3] section-config seq=%u\n", ucCmdSeqNum);
 
 	/* 4. Setup common CMD Info Packet */
 	prInitHifTxHeader = (P_INIT_HIF_TX_HEADER_T) (prCmdInfo->pucInfoBuffer);
@@ -3148,6 +3161,13 @@ WLAN_STATUS wlanConfigWifiFunc(IN P_ADAPTER_T prAdapter, IN BOOLEAN fgEnable, IN
 
 		break;
 	};
+
+	/* [A3] WIFI_START carries the command sequence number the firmware validates.
+	 * The t1100-ubuntu MT6771/MT6631 port found seq=3 accepted and seq=33 rejected -
+	 * diagnostic commands issued earlier in the same window push this number up.
+	 */
+	DBGLOG(INIT, WARN, "[A3] WIFI_START override=%u addr=0x%08x seq=%u status=%u\n",
+	       fgEnable ? 1 : 0, u4StartAddress, ucCmdSeqNum, u4Status);
 
 	/* 6. Free CMD Info Packet. */
 	cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
