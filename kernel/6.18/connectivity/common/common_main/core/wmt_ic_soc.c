@@ -87,7 +87,7 @@
  * fragment was fine all along. If they fail, the ROM really did reject it and the
  * problem is in the data, not in the ack.
  */
-#define A3_NO_EVT_ON_LAST_FRAG 0
+#define A3_NO_EVT_ON_LAST_FRAG 1
 
 /*
  * [A3] Experiment switch: continue past a failed RF calibration.
@@ -3418,6 +3418,8 @@ patch_download:
 		if (fragSeq == (fragNum - 1)) {
 			WMT_INFO_FUNC("[A3] last fragment (seq %d, %d bytes) sent; this ROM sends no "
 				      "WMT_PATCH_EVT for it, not waiting\n", fragSeq, fragSize);
+			/* the ROM applies the patch here; give it time before the next command */
+			osal_sleep_ms(100);
 			offset += patchSizePerFrag;
 			++fragSeq;
 			continue;
