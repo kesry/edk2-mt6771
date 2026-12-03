@@ -1579,6 +1579,13 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	else
 		WMT_INFO_FUNC("[A3] rx queue drained after the patch set\n");
 
+#if A3_QUIET_AFTER_PATCH
+	/* Let the MCU settle first: no STP traffic, no register reads. */
+	osal_sleep_ms(A3_QUIET_MS);
+	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), then reset the MCU\n",
+		      A3_QUIET_MS);
+#endif
+
 #if A3_RESET_AFTER_PATCH_SET
 	/*
 	 * [A3] Reset the MCU after the patch set, then rebuild STP - because the patch makes the
@@ -1599,11 +1606,6 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	osal_sleep_ms(50);
 #endif
 
-#if A3_QUIET_AFTER_PATCH
-	osal_sleep_ms(A3_QUIET_MS);
-	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",
-		      A3_QUIET_MS);
-#endif
 	/*
 	 * [A3] Reset the host side of STP before talking to the MCU again.
 	 *
