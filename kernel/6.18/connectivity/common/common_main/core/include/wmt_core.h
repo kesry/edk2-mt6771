@@ -22,6 +22,16 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/*
+ * [A3] 1 = after the per-patch patch set, rebuild the STP channel (close/open/EN/RDY/MODE/EN)
+ * before sending anything else. The last patch makes the MCU jump into the patched code, which
+ * leaves the host's STP sequence stale; rebuilding is the reference port's measured fix
+ * (their section 75.1). No MCU reset is involved, so the patch stays in place.
+ */
+#ifndef A3_STP_RESYNC_AFTER_PATCH
+#define A3_STP_RESYNC_AFTER_PATCH 1
+#endif
+
 /* [A3] 1 = after a READY timeout, drive MCIF commands to read MCU memory. Off: the link is dead there. */
 #ifndef A3_LATE_MEM_DUMP
 #define A3_LATE_MEM_DUMP 0
