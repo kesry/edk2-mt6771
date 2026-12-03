@@ -1483,3 +1483,43 @@ VOID glUnmapConnsysAddr(P_GLUE_INFO_T prGlueInfo, PUINT_8 remapAddr, UINT_32 con
 	writel(u4ConfCrValue, hifInfo->confRegBaseAddr);
 }
 #endif
+
+/*
+ * [A3] Read-only snapshot of the state that decides whether a host packet can reach
+ * CONSYS. Called where the firmware download gives up, because the ISR counter there
+ * reads zero: CONSYS never interrupted us, so the question is no longer whether the
+ * reply was parsed but whether the packet ever arrived.
+ *
+ * Reads only. kalDumpAhbDebugInfo() writes to the PSE client debug register to make it
+ * produce output, which is not something to do on a failure path.
+ */
+void kalA3DumpHifState(P_GLUE_INFO_T prGlueInfo)
+{
+	PUINT_8 hif;
+	PUINT_8 infra;
+	PUINT_8 conn;
+
+	if (!prGlueInfo)
+		return;
+	hif = prGlueInfo->rHifInfo.HifRegBaseAddr;
+	infra = prGlueInfo->rHifInfo.InfraRegBaseAddr;
+	conn = prGlueInfo->rHifInfo.ConnCfgRegBaseAddr;
+	if (!hif)
+		return;
+
+	DBGLOG(RX, WARN, "[A3] HIF DBGCR02=0x%08x DBGCR08=0x%08x DBGCR12=0x%08x\n",
+	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR02),
+	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR08),
+	       CONNSYS_REG_READ(hif, CONN_HIF_DBGCR12));
+	DBGLOG(RX, WARN, "[A3] HIF +0x00=0x%08x +0x10=0x%08x +0x90=0x%08x\n",
+	       CONNSYS_REG_READ(hif, 0x0000),
+	       CONNSYS_REG_READ(hif, 0x0010),
+	       CONNSYS_REG_READ(hif, 0x0090));
+	if (infra)
+		DBGLOG(RX, WARN, "[A3] INFRA_AO PSE(0x394)=0x%08x\n",
+		       CONNSYS_REG_READ(infra, 0x0394));
+	if (conn)
+		DBGLOG(RX, WARN, "[A3] CONN remap PSE_CLIENT_DBGCR=0x%08x +0x00=0x%08x\n",
+		       CONNSYS_REG_READ(conn, CONN_REMAP_PSE_CLIENT_DBGCR),
+		       CONNSYS_REG_READ(conn, 0x0000));
+}

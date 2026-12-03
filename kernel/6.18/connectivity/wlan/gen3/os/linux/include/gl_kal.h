@@ -818,6 +818,7 @@ kalDevPortWrite(P_GLUE_INFO_T prGlueInfo,
 
 #if defined(MT6631)
 void kalDumpAhbDebugInfo(P_GLUE_INFO_T prGlueInfo, UINT_16 u2ChipID);
+void kalA3DumpHifState(P_GLUE_INFO_T prGlueInfo);
 #endif
 
 /* dump WTBL settings in HW */
