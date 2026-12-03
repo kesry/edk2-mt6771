@@ -3206,6 +3206,7 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	WMT_CTRL_DATA ctrlData;
 	P_CONSYS_EMI_ADDR_INFO emiInfo;
 	UINT8 addressByte[4];
+	UINT32 hdrLen;
 
 	/*1.check hardware information */
 	if (gp_soc_info == NULL) {
@@ -3250,6 +3251,35 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	/* check patch file information */
 	patchHdr = (P_WMT_PATCH) pPatchBuf;
 
+	/*
+	 * [A3] How much of the file in front of the patch body has to be skipped.
+	 *
+	 * Measured on the device: after a "successful" download the chip had 0x000081CC at
+	 * EMI+0x78000, which is u4PatchVer sitting at file offset 28 - i.e. this board's
+	 * kernel was sending the header itself as the body. It strips sizeof(WMT_PATCH) =
+	 * 28 bytes, but a ROMv4 patch file carries the larger struct wmt_rom_patch (48
+	 * bytes: the same leading fields plus u4PatchAddr, u4PatchType and u4CRC[4]),
+	 * followed by a 2-byte checksum, and only then the body:
+	 *
+	 *   ROMv4_be_patch_1_1_hdr.bin
+	 *   0..47   struct wmt_rom_patch   (u4PatchAddr 0xf0078021 at offset 24)
+	 *   48..49  checksum              (7f ff)
+	 *   50..    body                  (96 00 50 60 80 08 5c f0 ...)
+	 *
+	 * The t1100-ubuntu port reached the same conclusion for the same firmware family:
+	 * their patch header is 48 bytes and the body of this very file landed at
+	 * EMI+0x78000 starting with 0x60500096 once the download was right. The vendor code
+	 * strips BCNT_PATCH_BUF_CHECKSUM for 0x6765/0x3967/0x6761 for the same reason, so
+	 * 0x0788 needs both pieces too.
+	 *
+	 * cpupcr and the EMI content are the check: 0x18070160 was stuck at 0x1170 and
+	 * EMI+0x78000 held 0x000081CC, both of which say the MCU never left the ROM.
+	 */
+	if (wmt_ic_ops_soc.icId == 0x0788)
+		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
+	else
+		hdrLen = osal_sizeof(WMT_PATCH);
+
 	cDataTime = patchHdr->ucDateTime;
 	u2HwVer = patchHdr->u2HwVer;
 	u2SwVer = patchHdr->u2SwVer;
@@ -3266,16 +3296,17 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	}
 	osal_memcpy(&gp_soc_patch_info, patchHdr, osal_sizeof(WMT_PATCH));
 
-	/* remove patch header:
-	 * |<-patch body: X Bytes (X=patchSize)--->|
-	 */
-	if (patchSize < sizeof(WMT_PATCH)) {
-		WMT_ERR_FUNC("error patch size\n");
+	/* remove patch header (and, for 0x0788, the 2-byte checksum that follows it) */
+	if (patchSize < hdrLen) {
+		WMT_ERR_FUNC("error patch size %u < header %u\n", patchSize, hdrLen);
 		iRet = -1;
 		goto done;
 	}
-	patchSize -= sizeof(WMT_PATCH);
-	pPatchBuf += sizeof(WMT_PATCH);
+	WMT_INFO_FUNC("[A3] patch %d: skipping %u header bytes, body %u bytes, first body word 0x%08x\n",
+		      index, hdrLen, patchSize - hdrLen,
+		      *(UINT32 *)(pPatchBuf + hdrLen));
+	patchSize -= hdrLen;
+	pPatchBuf += hdrLen;
 
 #if A3_PAD_PATCH_TO_FRAG
 	{

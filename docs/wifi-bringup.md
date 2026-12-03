@@ -549,3 +549,65 @@ head -c 512 /mnt/nv/APCFG/APRDEB/WIFI > Platform/OPPO/A3Pkg/Firmware/WIFI_NVRAM
 为什么不用用户态那条路：`/dev/wmtWifi` 的 `WR-BUF:NVRAM` 协议在这里不可用——
 handler 收到正确长度后从 `copy_from_user` 返回 `-EINVAL`，写操作得到 `-ENOTSUPP(524)`，
 `fgNvramAvailable` 始终为 0。
+
+## 11. ROMv4 补丁从来没被应用（2026-12-03）
+
+### 现象
+
+`section-config seq=1/2 status=0`、`WIFI_START override=1 addr=0x000a5800 seq=3 status=0`
+全部正常，但固件就是不跑：`WCIR=0x00100788`（bit20 `POR_INDICATOR` 置位、bit21
+`WLAN_READY` 清零）。
+
+### 用 devmem 定位
+
+```sh
+busybox devmem 0xbfc78000 32     # 补丁 1_1 正文应该在 EMI+0x78000
+busybox devmem 0x18070160 32     # cpupcr
+```
+
+实测：
+
+```
+0xbfc78000 = 0x000081CC        (应为 0x60500096)
+0x18070160 = 0x00001170        (两次读相同 = MCU 不动)
+```
+
+`0x000081CC` 正好是补丁文件**偏移 28** 处的 `u4PatchVer` —— 说明内核把
+**头部当成正文**发出去了。`cpupcr` 停在 `0x1170` 与参考移植项目
+（t1100-ubuntu §66.1）记录的"MCU 仍在 ROM"完全一致。
+
+### 根因：两个长度都错
+
+`mtk_wcn_soc_patch_dwn()` 用 `sizeof(WMT_PATCH)`（**28 字节**）剥头，但这类文件是：
+
+| 区段 | 长度 | 内容 |
+|---|---|---|
+| `struct wmt_rom_patch` | **48** | DateTime[16] + PLat[4] + HwVer + SwVer + **u4PatchAddr** + u4PatchType + **u4CRC[4]** |
+| 校验 | **2** | `7f ff` |
+| 正文 | 余下 | `96 00 50 60 80 08 5c f0 ...` |
+
+48 + 2 = **50** 才是正文起点。厂商代码对 `0x6765/0x3967/0x6761` 会额外
+`pPatchBuf += BCNT_PATCH_BUF_CHECKSUM`，`0x0788` 不在那份列表里，所以两处都要补。
+
+### 修复
+
+`mtk_wcn_soc_patch_dwn()` 里按芯片选择头长度，并打印实际跳过量和正文首字：
+
+```c
+if (wmt_ic_ops_soc.icId == 0x0788)
+        hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;  /* 48 + 2 */
+else
+        hdrLen = osal_sizeof(WMT_PATCH);
+...
+WMT_INFO_FUNC("[A3] patch %d: skipping %u header bytes, body %u bytes, first body word 0x%08x\n",
+              index, hdrLen, patchSize - hdrLen, *(UINT32 *)(pPatchBuf + hdrLen));
+```
+
+### 验证方法（下次开机）
+
+```sh
+busybox devmem 0xbfc78000 32     # 期望 0x60500096
+busybox devmem 0x18070160 32; sleep 1; busybox devmem 0x18070160 32   # 期望两次不同
+```
+
+补丁真正生效后，`WIFI_START` 之后固件才会开始执行，`WLAN_READY` 才可能置起。
