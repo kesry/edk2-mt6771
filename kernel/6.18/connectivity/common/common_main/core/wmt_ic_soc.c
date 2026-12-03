@@ -1604,6 +1604,43 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	consys_hw_spm_partial_reset();
 	wmt_core_stp_resync();
 	osal_sleep_ms(50);
+
+#if A3_REPATCH_AFTER_RESET
+	/*
+	 * [A3] Deliver the patch set a second time, now to a freshly restarted MCU.
+	 *
+	 * Both orders were measured on the device:
+	 *
+	 *   patches -> reset : WMT reset acknowledged ("yes"), MCIF alive, probe runs, firmware
+	 *                      downloads, WIFI_START accepted - but the MCU stays in ROM and
+	 *                      READY never comes (cpupcr inside 0x594..0x18000, WCIR POR set)
+	 *   reset -> patches : WMT reset never acknowledged, section-config times out
+	 *
+	 * The first order is the only one that keeps the link, and the second observation
+	 * explains the missing READY: the reset that revives the link also drops the ROM patch
+	 * mark, so the MCU runs an unpatched ROM and does not act on WIFI_START. The reference
+	 * port measured the same thing (section 75.3: after a partial reset the patch does not
+	 * survive, so the patch set has to be re-downloaded after the reset, and only then
+	 * WIFI_START).
+	 *
+	 * So: keep the order that keeps the link, and re-deliver the patches after the reset.
+	 */
+	{
+		int re_idx;
+
+		WMT_INFO_FUNC("[A3] re-delivering %d patch(es) after the MCU reset\n", patch_num);
+		for (re_idx = 0; re_idx < patch_num; re_idx++) {
+#if A3_PATCH_ALL_AT_ONCE
+			g_a3_patch_is_last = (re_idx == (patch_num - 1));
+#endif
+			iRet = mtk_wcn_soc_patch_dwn(re_idx);
+			if (iRet) {
+				WMT_INFO_FUNC("[A3] re-patch %d failed (%d), continuing\n", re_idx, iRet);
+				iRet = 0;
+			}
+		}
+	}
+#endif
 #endif
 
 	/*

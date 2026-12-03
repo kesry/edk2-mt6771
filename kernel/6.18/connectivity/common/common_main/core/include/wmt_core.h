@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = re-deliver the ROM patches after the partial MCU reset (reference 75.3). */
+#ifndef A3_REPATCH_AFTER_RESET
+#define A3_REPATCH_AFTER_RESET 1
+#endif
+
 /* [A3] 1 = partial MCU reset + STP rebuild after the ROM patch set (reference 75.1). */
 #ifndef A3_RESET_AFTER_PATCH_SET
 #define A3_RESET_AFTER_PATCH_SET 1
