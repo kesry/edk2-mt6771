@@ -1322,6 +1322,15 @@ static INT32 opfunc_func_on(P_WMT_OP pWmtOp)
 	INT32 iRet = -1;
 	UINT32 drvType = pWmtOp->au4OpData[0];
 
+	/*
+	 * [A3] Entry trace. The device shows "OPID(3) type(3) fail" without any of the messages this
+	 * function prints on its early exits, so either it never runs or it leaves through a path that
+	 * is silent. This line, plus the branch markers below, settles which.
+	 */
+	WMT_INFO_FUNC("[A3] func_on enter: drvType=%u status=0x%x wmt=0x%x gnss->wifi_on_off=%d\n",
+		      drvType, gMtkWmtCtx.eDrvStatus[drvType],
+		      gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT], atomic_read(&g_wifi_on_off_ready));
+
 	/* Check abnormal type */
 	if (drvType > WMTDRV_TYPE_COREDUMP) {
 		WMT_ERR_FUNC("abnormal Fun(%d)\n", drvType);
@@ -1382,6 +1391,8 @@ static INT32 opfunc_func_on(P_WMT_OP pWmtOp)
 			/* special handling for Wi-Fi */
 			if (drvType == WMTDRV_TYPE_WIFI) {
 				P_OSAL_OP pOp = wmt_lib_get_current_op(&gDevWmt);
+
+				WMT_INFO_FUNC("[A3] func_on: queueing WMT_OPID_WLAN_PROBE\n");
 				atomic_set(&g_wifi_on_off_ready, 1);
 
 				pOp->op.opId = WMT_OPID_WLAN_PROBE;
