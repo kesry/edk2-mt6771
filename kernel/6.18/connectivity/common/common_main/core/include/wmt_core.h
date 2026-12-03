@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = launcher raises WMT_OPID_PWR_ON at boot (stock -o 1). 0 = the working port behaviour. */
+#ifndef A3_LAUNCHER_PWR_ON
+#define A3_LAUNCHER_PWR_ON 0
+#endif
+
 /* [A3] 1 = read the patch area right after driver-own (4 MCIF commands inside the start window). */
 #ifndef A3_EARLY_MEM_DUMP
 #define A3_EARLY_MEM_DUMP 0

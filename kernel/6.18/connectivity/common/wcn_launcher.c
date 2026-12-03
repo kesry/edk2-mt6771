@@ -95,6 +95,7 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 	 *
 	 * Fire and forget: the WMT core runs the op on its own thread and logs the result.
 	 */
+#if A3_LAUNCHER_PWR_ON
 	{
 		P_OSAL_OP pwrOp = wmt_lib_get_free_op();
 
@@ -110,6 +111,21 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 				pr_info("wcn-launcher: WMT_OPID_PWR_ON issued (stock -o 1: CONSYS + ROM patch at boot)\n");
 		}
 	}
+#else
+	/*
+	 * [A3] No power-on from the launcher, matching the same-SoC port that works.
+	 *
+	 * Its in-kernel stand-in for wmt_loader/wmt_launcher does exactly four things: set the SoC
+	 * chip id, run the common driver init, answer "srh_patch", and set the STP mode. It never
+	 * raises WMT_OPID_PWR_ON at boot, so the first power-on happens inside func_on(WIFI) when
+	 * userspace asks for Wi-Fi - one power-on, one patch download, one owner.
+	 *
+	 * Issuing it here as well creates the state this port kept tripping over: a power-on that
+	 * cannot finish leaves DRV_STS_POWER_ON set, and the later func_on then gets
+	 * "already powered on" (-1) and gives up before the probe is even queued.
+	 */
+	pr_info("wcn-launcher: no boot-time power-on (A3_LAUNCHER_PWR_ON=0, as the working port)\n");
+#endif
 	return 0;
 }
 
