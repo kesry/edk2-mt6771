@@ -192,7 +192,7 @@
  *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
  *     the ROM with both patches already in EMI.
  */
-#define A3_PATCH_ALL_AT_ONCE 1
+#define A3_PATCH_ALL_AT_ONCE 0
 
 /*
  * [A3] Stay quiet for a moment after the patch set has been handed over.
@@ -3704,10 +3704,20 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #else
-	if (wmt_ic_ops_soc.icId == 0x0788)
-		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
-	else
-		hdrLen = osal_sizeof(WMT_PATCH);
+	/*
+	 * [A3] Vendor default, matched against the MT6771 stock kernel source
+	 * (CyberJalagam/kernel_oppo_mt6771, android-12, common_main/core/wmt_ic_soc.c):
+	 *
+	 *   patchSize -= sizeof(WMT_PATCH);   /* 28 bytes, always */
+	 *   pPatchBuf += sizeof(WMT_PATCH);
+	 *   then the extra checksum is stripped only for 0x6765 0x3967 0x6761 0x6768
+	 *   0x6779 0x6785 0x8168 - not for 0x0788.
+	 *
+	 * This port special-cased 0x0788 to 48 + 2 = 50 on the theory that the ROMv4 header is
+	 * 48 bytes, which came from a different firmware build. The vendor driver is the
+	 * authority for this chip.
+	 */
+	hdrLen = osal_sizeof(WMT_PATCH);
 #endif
 
 	cDataTime = patchHdr->ucDateTime;
