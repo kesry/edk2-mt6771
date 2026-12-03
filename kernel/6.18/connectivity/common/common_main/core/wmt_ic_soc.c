@@ -90,6 +90,18 @@
 #define A3_NO_EVT_ON_LAST_FRAG 1
 
 /*
+ * [A3] 1 = do not send set_mcuclk_table_4 after the patch set.
+ *
+ * It is the first WMT command after the patches and the first one that fails. The reference port
+ * names it as the first thing to bypass (their 84.4): stock runs the same step and keeps its MCIF,
+ * so the step itself may not be the cause - but skipping it is the cheapest way to learn whether
+ * the MCU dies on it or before it.
+ */
+#ifndef A3_SKIP_MCUCLK4
+#define A3_SKIP_MCUCLK4 1
+#endif
+
+/*
  * [A3] Experiment switch: continue past a failed RF calibration.
  *
  * Calibration is currently the last step that fails (patch download and the WMT
@@ -1440,9 +1452,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] patch-path switches: ALL_AT_ONCE=%d NO_EVT_ON_LAST=%d RESET_AFTER=%d STP_RESYNC=%d\n",
+	WMT_INFO_FUNC("[A3] patch-path switches: ALL_AT_ONCE=%d NO_EVT_ON_LAST=%d RESET_AFTER=%d STP_RESYNC=%d SKIP_MCUCLK4=%d\n",
 		      A3_PATCH_ALL_AT_ONCE, A3_NO_EVT_ON_LAST_FRAG,
-		      A3_RESET_AFTER_PATCH_SET, A3_STP_RESYNC_AFTER_PATCH);
+		      A3_RESET_AFTER_PATCH_SET, A3_STP_RESYNC_AFTER_PATCH, A3_SKIP_MCUCLK4);
 
 	a3_consys_state("sw-init-start");
 
@@ -1755,10 +1767,15 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		    wmt_ic_ops_soc.icId == 0x0788 ||
 		    wmt_ic_ops_soc.icId == 0x0688) {
 			a3_consys_state("before-mcuclk4");
+#if A3_SKIP_MCUCLK4
+			WMT_INFO_FUNC("[A3] set_mcuclk_table_4 skipped (A3_SKIP_MCUCLK4=1)\n");
+			iRet = 0;
+#else
 			iRet = wmt_core_init_script(set_mcuclk_table_4, osal_array_size(set_mcuclk_table_4));
-			a3_consys_state("after-mcuclk4");
 			if (iRet)
 				WMT_ERR_FUNC("set_mcuclk_table_4 fail(%d)\n", iRet);
+#endif
+			a3_consys_state("after-mcuclk4");
 		} else {
 			iRet = wmt_core_init_script(set_mcuclk_table_2, osal_array_size(set_mcuclk_table_2));
 			if (iRet)
