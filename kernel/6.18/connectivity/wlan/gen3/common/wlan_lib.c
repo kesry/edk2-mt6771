@@ -516,7 +516,9 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		 * one measurement that matters was lost. Four words here cost four sequence numbers
 		 * and answer the standing question: did the ROM keep the patch body we sent it?
 		 */
+#if A3_EARLY_MEM_DUMP
 		a3_mem_dump(prAdapter, 0xf0078000, 4, "patch-early");
+#endif
 
 		/* 4 <1> Initialize the Adapter */
 		u4Status = nicInitializeAdapter(prAdapter);

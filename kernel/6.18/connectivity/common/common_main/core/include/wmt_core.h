@@ -22,6 +22,11 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
+/* [A3] 1 = read the patch area right after driver-own (4 MCIF commands inside the start window). */
+#ifndef A3_EARLY_MEM_DUMP
+#define A3_EARLY_MEM_DUMP 0
+#endif
+
 /*
  * [A3] 1 = tell the ROM the set is a complete single-patch set: the nibble pair in the address
  * byte becomes 0x11 (count 1, seq 1) regardless of what the file header says.
@@ -77,7 +82,7 @@
  * its MCU came up patched. Testing them apart is not testing their recipe.
  */
 #ifndef A3_T1100_PATCH_MODE
-#define A3_T1100_PATCH_MODE 1
+#define A3_T1100_PATCH_MODE 0
 #endif
 
 /* [A3] 1 = a stuck STP coredump flag must not block power-on / func-on / the WLAN probe. */

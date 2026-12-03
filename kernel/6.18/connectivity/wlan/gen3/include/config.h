@@ -614,7 +614,7 @@
  * The cost is power save: without FW own the chip cannot be parked. The reference port
  * shipped in the same state and calls fixing that a later step.
  */
-#define A3_NO_FW_OWN 1
+#define A3_NO_FW_OWN 0
 #define CFG_FW_START_ADDRESS                    0x00091400
 
 /*------------------------------------------------------------------------------
