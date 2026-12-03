@@ -41,6 +41,9 @@
  *   settle_ms=N      wait before the first command after the patch set (0 = none)
  *   stp_full_mode=0|1  STP mode the post-patch resync restores (1 = BTIF full, as the driver
  *                    runs after the pre-patch switch; 0 = MAND, what stp_init starts with)
+ *   reassert_full=0|1  after the resync, send the full-mode sequence to the MCU again. The mode
+ *                    is set on the chip by WMT commands, so a restarted MCU may be back in MAND
+ *                    while the host is in full mode - this puts both sides back on full.
  */
 typedef struct {
 	int patch_strip;
@@ -53,6 +56,7 @@ typedef struct {
 	int per_patch_reset;
 	int settle_ms;
 	int stp_full_mode;
+	int reassert_full;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

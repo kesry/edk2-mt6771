@@ -1459,11 +1459,11 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d stp_full_mode=%d reassert_full=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
 		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
-		      g_a3_tune.loaded);
+		      g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1774,6 +1774,25 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 	if (g_a3_tune.stp_resync)
 		wmt_core_stp_resync();
+
+	/*
+	 * [A3] The full-mode switch is a WMT command (init_table_1_2, init_table_4), not a host-side
+	 * bit: mtk_wcn_soc_sw_init() told the chip to go to full mode before the patch download. If
+	 * the MCU restarted when it applied the patch, it may be back in its default MAND mode while
+	 * the host believes full mode - and then every frame is framed differently on the two sides,
+	 * which is exactly what "every command after the patches fails" looks like.
+	 *
+	 * This re-sends the sequence so both sides agree again. osal_assert inside the helper only
+	 * prints, so a chip that does not answer here costs log lines, not a crash.
+	 */
+	if (g_a3_tune.reassert_full) {
+		INT32 iRetFull;
+
+		WMT_INFO_FUNC("[A3] reassert_full: sending the full-mode sequence after the patch set\n");
+		iRetFull = _wmt_soc_mode_ctrl(MTKSTP_BTIF_FULL_MODE);
+		WMT_INFO_FUNC("[A3] reassert_full: ret %d\n", iRetFull);
+		a3_consys_state("after-reassert-full");
+	}
 	mtk_wcn_stp_flush_context();
 	osal_sleep_ms(50);
 	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
