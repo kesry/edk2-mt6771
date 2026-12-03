@@ -22,9 +22,21 @@
 #ifndef _WMT_CORE_H_
 #define _WMT_CORE_H_
 
-/* [A3] 1 = partial MCU reset + STP rebuild after the ROM patch set (reference 75.1). */
+/*
+ * [A3] 0 = do NOT reset the MCU after the ROM patch set.
+ *
+ * The reset was added because the WMT link dies after the patches, and it did revive the link
+ * (reset ack "yes"). But it also costs the thing that matters: the reference port measured that a
+ * partial reset drops the ROM patch mark (section 75.3), and the device shows the consequence -
+ * cpupcr stays inside the ROM range (0x156xx) for the whole READY wait, i.e. the MCU never enters
+ * the downloaded RAM code, because the ROM it is running has no patch to jump to.
+ *
+ * Their working configuration performs no MCU reset at all. With every WMT-dependent step now
+ * allowed to fail (A3_POST_PATCH_BEST_EFFORT) the power-on no longer needs the link to succeed,
+ * and the WLAN probe talks over MCIF anyway - so the reset can go and the patch mark can survive.
+ */
 #ifndef A3_RESET_AFTER_PATCH_SET
-#define A3_RESET_AFTER_PATCH_SET 1
+#define A3_RESET_AFTER_PATCH_SET 0
 #endif
 
 /* [A3] 1 = do not let a failing STP-triggered whole-chip reset keep tearing down power-on. */
