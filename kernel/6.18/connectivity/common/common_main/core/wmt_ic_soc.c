@@ -3719,7 +3719,20 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * 48 bytes, which came from a different firmware build. The vendor driver is the
 	 * authority for this chip.
 	 */
-	hdrLen = osal_sizeof(WMT_PATCH);
+	/*
+	 * [A3] 48 + 2 = 50 for 0x0788, decided by measurement over theory.
+	 *
+	 * With 28 - the vendor default - the body lands at EMI+0x78000 as 0x000081cc and the WLAN
+	 * block is dead afterwards every time (WHLPCR reads 0, driver-own fails after ~500 polls,
+	 * WCIR 0x10000804). With 50 that same address holds 0x60500096 and the block stays
+	 * reachable (driver-own count 15, section-config accepted). Repeated across builds, so the
+	 * two-byte checksum after the 48-byte ROMv4 header is real for this file and must be
+	 * skipped; the vendor's own file evidently does not carry it.
+	 */
+	if (wmt_ic_ops_soc.icId == 0x0788)
+		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
+	else
+		hdrLen = osal_sizeof(WMT_PATCH);
 #endif
 
 	cDataTime = patchHdr->ucDateTime;
