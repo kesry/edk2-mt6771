@@ -1718,7 +1718,21 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	WMT_INFO_FUNC("[A3] patch set delivered, restoring the MCU\n");
 	osal_sleep_ms(A3_QUIET_MS);
 #if A3_RESET_AFTER_PATCH_SET
-	consys_hw_spm_partial_reset();
+	/*
+	 * [A3] CPU warm reset, not the power domain.
+	 *
+	 * The reference port's section 70.1 does exactly this - AP_RGU CPU reset bit only,
+	 * without SPM iso/sram-pd - and its 70.3 shows the state it leaves behind:
+	 *
+	 *   t1100-hif[after-rompatch]: WCIR=0x00100788 chipid=0x0788 rev=0 POR=1 READY=0
+	 *
+	 * i.e. the WLAN block still answers after the patches. Asserting the SPM isolation bit,
+	 * which is what consys_hw_spm_partial_reset() did, cuts that block off instead: the device
+	 * then reads WCIR 0x10000804 and WHLPCR 0, and driver own can never be taken.
+	 */
+	consys_hw_warm_reset();
+	WMT_INFO_FUNC("[A3] cpupcr after the warm reset: 0x%08x (0x1170 = ROM idle, 0x6xxxxxxx = patched code)\n",
+		      mtk_wcn_consys_read_cpupcr());
 #endif
 	wmt_core_stp_resync();
 	mtk_wcn_stp_flush_context();

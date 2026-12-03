@@ -80,6 +80,44 @@
 */
 static INT32 consys_clock_buffer_ctrl(MTK_WCN_BOOL enable);
 static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable);
+/*
+ * [A3] Warm reset of the MCU CPU only - AP_RGU, not the power domain.
+ *
+ * The reference port measured what a partial reset must not touch (their section 70.1):
+ *
+ *   consys_hw_warm_reset(): only the AP_RGU CPU reset bit (0x10007018 bit 12, key 0x88):
+ *   assert -> 10 ms -> deassert -> 50 ms. **Without** SPM iso/sram-pd and without
+ *   wmt_plat_pwr_ctrl(OFF).
+ *
+ * and the state it produced (their 70.2/70.3):
+ *
+ *   post-warm stp reinit 0/0/0/0
+ *   after quiet hwcode 0x00000788 (ret 0)
+ *   after quiet wmt reset: 0
+ *   reset ack after patch 1: yes
+ *   t1100-hif[after-rompatch]: WCIR=0x00100788 chipid=0x0788 rev=0 POR=1 READY=0
+ *
+ * i.e. after the patches the WLAN block still answers - chip id 0x0788 readable. This port
+ * instead used consys_hw_spm_partial_reset(), which toggles SPM 0x1000632c bit 1
+ * (conn_top1_iso_en) and bit 0 (conn_ap_sw_rst_b). Asserting the isolation bit cuts the WLAN
+ * block off, and that is exactly what the device showed: WCIR reads 0x10000804 (chip id 0x0804,
+ * garbage) and WHLPCR reads 0, so driver own can never be taken.
+ *
+ * A CPU reset leaves the CONSYS power domain, its clocks and the EMI window alone, so the
+ * patch we just delivered survives and the restarted MCU runs it.
+ */
+INT32 consys_hw_warm_reset(VOID)
+{
+	WMT_PLAT_PR_INFO("warm reset: AP_RGU conn MCU reset bit\n");
+	consys_hw_reset_bit_set(MTK_WCN_BOOL_TRUE);
+	msleep(10);
+	consys_hw_reset_bit_set(MTK_WCN_BOOL_FALSE);
+	msleep(50);
+	WMT_PLAT_PR_INFO("warm reset: released, TOP1_PWR_CTRL_OFFSET=0x%08x\n",
+			 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
+	return 0;
+}
+
 static VOID consys_hw_spm_clk_gating_enable(VOID);
 static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable);
 static INT32 consys_ahb_clock_ctrl(MTK_WCN_BOOL enable);
