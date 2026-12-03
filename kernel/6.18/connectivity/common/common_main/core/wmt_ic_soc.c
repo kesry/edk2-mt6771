@@ -1504,6 +1504,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 
 #if A3_PATCH_ALL_AT_ONCE
+	/*
+	 * [A3] The MCU restarted when it took the patch, so the STP channel has to be
+	 * re-established before any further WMT command can be answered. Without this every
+	 * following step reports -1 and sw_init never lets func_on run, which is why the WLAN
+	 * probe never even started.
+	 */
+	wmt_core_stp_resync();
+
 	/* All patches are in EMI; one reset for the whole set. */
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
 	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));

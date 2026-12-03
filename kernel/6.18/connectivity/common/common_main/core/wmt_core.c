@@ -766,6 +766,68 @@ static INT32 wmt_core_trigger_assert(VOID)
 	return ret;
 }
 
+/*
+ * [A3] Re-establish the STP link after the MCU restarts.
+ *
+ * Delivering a ROM patch makes the MCU jump into the patch, i.e. it restarts. The host-side
+ * STP state machine keeps its channel state and sequence numbers, so from that moment every
+ * WMT command is out of step and simply gets no answer:
+ *
+ *   [A3] patch done: cpupcr 0x60272b08 -> 0x6037ee5c (MCU executing)
+ *   [A3] init_table_3 (WMT reset) got no ack (-1)
+ *   set_mcuclk_table_4 fail(-1) ... init_coex fail(-1) -> sw_init fail:-10
+ *
+ * That is also what the reference port describes: after its partial reset it runs
+ * "stp_reset_seq_state + close/open/MODE/EN" before talking to the chip again (their
+ * section 75.1), and only then does the MCU answer (hwcode read back, STP codes 0/0/0/0).
+ *
+ * This does the same handshake - close, reopen, mode, enable - so the next WMT command has a
+ * channel to go out on. Nothing about the patch is touched.
+ */
+INT32 wmt_core_stp_resync(VOID)
+{
+	ULONG ctrlPa1;
+	ULONG ctrlPa2;
+	INT32 iRet = 0;
+	P_WMT_CTX pctx = &gMtkWmtCtx;
+
+	WMT_INFO_FUNC("[A3] resyncing STP after the MCU restarted with the ROM patch\n");
+
+	ctrlPa1 = 0;
+	ctrlPa2 = 0;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_CLOSE, &ctrlPa1, &ctrlPa2);
+	osal_sleep_ms(10);
+
+	ctrlPa1 = 0;
+	ctrlPa2 = 0;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_OPEN, &ctrlPa1, &ctrlPa2);
+
+	ctrlPa1 = WMT_STP_CONF_EN;
+	ctrlPa2 = 0;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+
+	ctrlPa1 = WMT_STP_CONF_RDY;
+	ctrlPa2 = 0;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+
+	ctrlPa1 = WMT_STP_CONF_MODE;
+	if (pctx->wmtHifConf.hifType == WMT_HIF_BTIF)
+		ctrlPa2 = MTKSTP_BTIF_MAND_MODE;
+	else if (pctx->wmtHifConf.hifType == WMT_HIF_UART)
+		ctrlPa2 = MTKSTP_UART_MAND_MODE;
+	else
+		ctrlPa2 = MTKSTP_SDIO_MODE;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+
+	ctrlPa1 = WMT_STP_CONF_EN;
+	ctrlPa2 = 1;
+	iRet += wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+
+	osal_sleep_ms(10);
+	WMT_INFO_FUNC("[A3] STP resync done (ret %d)\n", iRet);
+	return iRet;
+}
+
 static INT32 wmt_core_stp_init(VOID)
 {
 	INT32 iRet = -1;
