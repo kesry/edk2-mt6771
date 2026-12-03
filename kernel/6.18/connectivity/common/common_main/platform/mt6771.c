@@ -81,6 +81,48 @@
 static INT32 consys_clock_buffer_ctrl(MTK_WCN_BOOL enable);
 static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable);
 /*
+ * [A3] State probe for the CONSYS domain and the WLAN HIF window.
+ *
+ * The reference port built exactly this to answer why the WLAN window dies after the ROM
+ * patch (their 84.2/84.4), and stated the reading rule:
+ *
+ *   if spm loses pwr_on/rst_b or cpupcr leaves the ROM range (0x594..0x18000), the domain is
+ *   off or held in reset; if spm is fine but wlan-hif@180f0000 reads zeros, the HIF block was
+ *   never configured by the MCU, and the culprit is the specific step between two markers
+ *   (full-mode switch, ROMv4 patch + WMT_RESET, set_mcuclk_table_4).
+ *
+ * Mapped independently of the WLAN driver on purpose, so a driver-side mapping problem cannot
+ * be mistaken for a dead block.
+ */
+#define A3_WLAN_HIF_BASE	0x180f0000
+#define A3_WLAN_HIF_SIZE	0x100
+
+void a3_consys_state(const char *tag)
+{
+	static void __iomem *a3_hif;
+	UINT32 spm, ack, cpupcr, wcir, mbox, whlpcr;
+
+	if (!a3_hif)
+		a3_hif = ioremap(A3_WLAN_HIF_BASE, A3_WLAN_HIF_SIZE);
+
+	spm = CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+	ack = CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_OFFSET);
+	cpupcr = mtk_wcn_consys_read_cpupcr();
+	wcir = a3_hif ? readl(a3_hif + 0x00) : 0xdeadbeef;
+	mbox = a3_hif ? readl(a3_hif + 0x04) : 0xdeadbeef;
+	whlpcr = a3_hif ? readl(a3_hif + 0x18) : 0xdeadbeef;
+
+	WMT_PLAT_PR_INFO("[A3] consys[%s]: spm=0x%08x ack=0x%08x cpupcr=0x%08x | WCIR=0x%08x MBOX=0x%08x WHLPCR=0x%08x\n",
+			 tag, spm, ack, cpupcr, wcir, mbox, whlpcr);
+
+	/* one-line verdict, so the log does not need decoding by hand */
+	WMT_PLAT_PR_INFO("[A3] consys[%s]: %s%s\n", tag,
+			 ((wcir & 0xffff) == 0x0788) ? "WLAN-HIF alive (chip id 0x0788)" :
+			 ((wcir == 0) ? "WLAN-HIF reads zero" : "WLAN-HIF garbage"),
+			 (cpupcr >= 0x594 && cpupcr <= 0x18000) ? ", MCU in ROM" : ", MCU out of ROM");
+}
+
+/*
  * [A3] Warm reset of the MCU CPU only - AP_RGU, not the power domain.
  *
  * The reference port measured what a partial reset must not touch (their section 70.1):

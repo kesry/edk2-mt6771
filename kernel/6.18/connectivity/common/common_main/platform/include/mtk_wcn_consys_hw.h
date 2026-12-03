@@ -293,6 +293,9 @@ INT32 consys_hw_spm_partial_reset(VOID);
 
 /* [A3] MCU CPU warm reset (AP_RGU bit only, power domain untouched). */
 INT32 consys_hw_warm_reset(VOID);
+
+/* [A3] Log SPM / conn-ack / cpupcr and the WLAN HIF window, tagged with a marker name. */
+void a3_consys_state(const char *tag);
 VOID mtk_wcn_force_trigger_assert_debug_pin(VOID);
 INT32 mtk_wcn_consys_read_irq_info_from_dts(PINT32 irq_num, PUINT32 irq_flag);
 INT32 mtk_wcn_consys_reg_ctrl(UINT32 is_write, enum CONSYS_BASE_ADDRESS_INDEX index, UINT32 offset,

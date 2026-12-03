@@ -1444,6 +1444,8 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		      A3_PATCH_ALL_AT_ONCE, A3_NO_EVT_ON_LAST_FRAG,
 		      A3_RESET_AFTER_PATCH_SET, A3_STP_RESYNC_AFTER_PATCH);
 
+	a3_consys_state("sw-init-start");
+
 	/* 6. download patch */
 #if CFG_WMT_MULTI_PATCH
 	/* 6.1 Let launcher to search patch info */
@@ -1563,6 +1565,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			 */
 			if (!wmt_core_rx_flush(0))
 				WMT_INFO_FUNC("[A3] rx drained before the reset of patch %d\n", patch_index);
+			a3_consys_state(patch_index ? "after-patch-1" : "after-patch-0");
 
 			for (try_no = 0; try_no < 3; try_no++) {
 				iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
@@ -1574,6 +1577,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			}
 			if (!wmt_core_rx_flush(0))
 				WMT_INFO_FUNC("[A3] rx drained after the reset of patch %d\n", patch_index);
+			a3_consys_state(patch_index ? "after-reset-1" : "after-reset-0");
 			iRet = iRetReset;
 		}
 		if (iRet) {
@@ -1738,6 +1742,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	mtk_wcn_stp_flush_context();
 	osal_sleep_ms(50);
 	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
+	a3_consys_state("after-mcu-restore");
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
@@ -1749,7 +1754,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		    wmt_ic_ops_soc.icId == 0x0713 ||
 		    wmt_ic_ops_soc.icId == 0x0788 ||
 		    wmt_ic_ops_soc.icId == 0x0688) {
+			a3_consys_state("before-mcuclk4");
 			iRet = wmt_core_init_script(set_mcuclk_table_4, osal_array_size(set_mcuclk_table_4));
+			a3_consys_state("after-mcuclk4");
 			if (iRet)
 				WMT_ERR_FUNC("set_mcuclk_table_4 fail(%d)\n", iRet);
 		} else {
