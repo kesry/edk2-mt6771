@@ -1429,7 +1429,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		}
 		/* non-PDA mode, enable full mode before patch download */
 		if (!emiInfo->pda_dl_patch_flag) {
+			/*
+			 * [A3] The reference port brackets this switch with its own markers (their 84.3:
+			 * "before-stp-full", "after-stp-full"), because the WLAN window is one of the
+			 * things the full-mode transition could take away.
+			 */
+			a3_consys_state("before-stp-full");
 			iRet = _wmt_soc_mode_ctrl(MTKSTP_BTIF_FULL_MODE);
+			a3_consys_state("after-stp-full");
 			if (iRet)
 				return iRet;
 		}
@@ -2295,6 +2302,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #endif
 
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_END);
+
+	/* [A3] Last marker of the reference port's power-on trace (their 84.3: power-on-end). */
+	a3_consys_state("power-on-end");
 
 	return 0;
 }
