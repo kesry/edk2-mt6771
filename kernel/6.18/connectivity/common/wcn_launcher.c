@@ -160,13 +160,7 @@ static INT32 wcn_srh_patch(VOID)
 		 * the file ("read patch info:0x%02x,..." against raw header bytes) and the
 		 * kernel hands addressByte[0..3] to the command unchanged.
 		 */
-		/*
-		 * [A3] Keep the low byte of the address, as the working same-SoC port does:
-		 * it feeds all four bytes of the header field into the command, so the offset
-		 * the ROM is given carries this nibble pair (0x21 here = count 2, seq 1).
-		 * Zeroing it was this port's own change and is reverted.
-		 */
-		info[seq - 1].addRess[0] = fw->data[24];
+		info[seq - 1].addRess[0] = 0;
 		info[seq - 1].addRess[1] = fw->data[25];
 		info[seq - 1].addRess[2] = fw->data[26];
 		info[seq - 1].addRess[3] = fw->data[27];
