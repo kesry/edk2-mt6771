@@ -31,6 +31,24 @@
  */
 #include "precomp.h"
 
+/*
+ * [A3] Diagnostics inside the WIFI_START window, off by default.
+ *
+ * The reference port removed exactly these and got READY (their 0040/0041/0035):
+ *
+ *   0040 t1100_mcr_dump      - all MCR/HIF dumps in the start window off by default
+ *                              ("stock in this window reads only WCIR")
+ *   0041 quiet start window  - wlanImageQueryStatus and hif_state("after-download") removed
+ *   0035 t1100_ready_trace   - wlanGetCpupcr() inside the READY wait loop removed
+ *
+ * and their 97 says why it matters: the extra MCIF commands themselves consumed the window
+ * ("by the time WIFI_START went out the MCU was already busy with them"), which pushed seq from
+ * 3 to 33. Every read below is an MCR transaction the stock driver does not make here.
+ */
+#ifndef A3_DBG_START_WINDOW
+#define A3_DBG_START_WINDOW 0
+#endif
+
 static WLAN_STATUS a3_mem_read(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 *pu4Val);
 static void a3_mem_dump(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Words, const char *tag);
 
@@ -637,6 +655,7 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		 * Reading it through the ROM (CID 3) covers the one thing the AP-side EMI check
 		 * cannot: whether the body is where the patch header points, and at which offset.
 		 */
+#if A3_DBG_START_WINDOW
 		{
 			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
 
@@ -647,6 +666,7 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 			       " MBOX=0x%08x fgIsFwOwn=%u\n",
 			       u4W, u4H, u4Mb, prAdapter->fgIsFwOwn);
 		}
+#endif
 
 #if CFG_OVERRIDE_FW_START_ADDRESS
 		wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress);
@@ -654,6 +674,7 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
 
+#if A3_DBG_START_WINDOW
 		{
 			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
 
@@ -664,6 +685,7 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 			       " MBOX=0x%08x\n",
 			       u4W, u4H, u4Mb);
 		}
+#endif
 
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
@@ -675,18 +697,17 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				DBGLOG(INIT, INFO, "Ready bit asserted\n");
 				DBGLOG(INIT, WARN, "[A3] READY after %d polls, WCIR=0x%08x\n", i, u4Value);
 				break;
-			} else if ((i % 50) == 0) {
-				/*
-				 * [A3] WHLPCR says who owns the WLAN block while the driver waits for
-				 * READY: bit0 INT_EN, bit8 FW_OWN_REQ. The reference port's next step at
-				 * exactly this wall was to watch the WHLPCR ordering (their section 85).
-				 */
+			}
+#if A3_DBG_START_WINDOW
+			else if ((i % 50) == 0) {
 				UINT_32 u4Hl = 0;
 
 				HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4Hl);
 				DBGLOG(INIT, WARN, "[A3] poll %d: WCIR=0x%08x WHLPCR=0x%08x fgIsFwOwn=%u\n",
 				       i, u4Value, u4Hl, prAdapter->fgIsFwOwn);
-			} else if (kalIsCardRemoved(prAdapter->prGlueInfo) == TRUE || fgIsBusAccessFailed == TRUE) {
+			}
+#endif
+			if (kalIsCardRemoved(prAdapter->prGlueInfo) == TRUE || fgIsBusAccessFailed == TRUE) {
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
