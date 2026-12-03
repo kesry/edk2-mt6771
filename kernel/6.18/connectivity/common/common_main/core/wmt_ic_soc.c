@@ -192,7 +192,7 @@
  *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
  *     the ROM with both patches already in EMI.
  */
-#define A3_PATCH_ALL_AT_ONCE 1
+#define A3_PATCH_ALL_AT_ONCE 0
 
 /*
  * [A3] Stay quiet for a moment after the patch set has been handed over.
@@ -1506,7 +1506,37 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		if (patch_index == (patch_num - 1))
 			WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
 
-		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+#if A3_QUIET_AFTER_PATCH
+		/*
+		 * [A3] The reference port measured this exactly (their 83.2). The STP reinit it used
+		 * to run between patches is what broke the channel - "stp reinit ... hwcode
+		 * 0x00000000 (ret -3)" - and replacing it with a quiet wait is what made the WMT
+		 * reset after each patch get acknowledged:
+		 *
+		 *   seq 1: 315 fragments, quiet end, after quiet hwcode 0x00000788 (ret 0),
+		 *          reset ack after patch 0: yes
+		 *   seq 2: 230 fragments, the same, reset ack after patch 1: yes
+		 *
+		 * So: no STP traffic, no STP reinit, no MCU reset toggling - wait, then reset.
+		 */
+		osal_sleep_ms(A3_QUIET_MS);
+		WMT_INFO_FUNC("[A3] quiet end after patch %d (%d ms), sending the WMT reset\n",
+			      patch_index, A3_QUIET_MS);
+#endif
+		{
+			INT32 iRetReset = -1;
+			int try_no;
+
+			for (try_no = 0; try_no < 3; try_no++) {
+				iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+				WMT_INFO_FUNC("[A3] reset ack after patch %d: %s (try %d, ret %d)\n",
+					      patch_index, iRetReset ? "no" : "yes", try_no, iRetReset);
+				if (!iRetReset)
+					break;
+				osal_sleep_ms(A3_QUIET_MS);
+			}
+			iRet = iRetReset;
+		}
 		if (iRet) {
 #if A3_RESET_BEST_EFFORT
 			WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",
@@ -1519,44 +1549,6 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		}
 #endif
 	}
-
-#if A3_PATCH_ALL_AT_ONCE
-#if A3_QUIET_AFTER_PATCH
-	/* Let the MCU settle with the patch applied before touching it again. */
-	osal_sleep_ms(A3_QUIET_MS);
-	WMT_INFO_FUNC("[A3] quiet window after patch: %d ms, no STP/register traffic\n",
-		      A3_QUIET_MS);
-#endif
-	/*
-	 * [A3] The MCU restarted when it took the patch, so the STP channel has to be
-	 * re-established before any further WMT command can be answered. Without this every
-	 * following step reports -1 and sw_init never lets func_on run, which is why the WLAN
-	 * probe never even started.
-	 */
-	/*
-	 * [A3] The MCU has to be restarted cleanly before it will answer again: the patch made
-	 * it jump and the host STP resync alone was not enough (measured: "STP resync done
-	 * (ret 0)" followed by the same unanswered init_table_3). Isolation plus reset, with no
-	 * power gating, keeps the patch in EMI.
-	 */
-	consys_hw_spm_partial_reset();
-
-	wmt_core_stp_resync();
-
-	/* All patches are in EMI; one reset for the whole set. */
-	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
-	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
-	if (iRet) {
-#if A3_RESET_BEST_EFFORT
-		WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",
-			      iRet);
-		iRet = 0;
-#else
-		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-		return -8;
-#endif
-	}
-#endif
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
