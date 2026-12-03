@@ -67,7 +67,7 @@ static int a3_tune_key(const char *key)
 void a3_tune_load(void)
 {
 	const struct firmware *fw = NULL;
-	char *buf, *line, *save;
+	char *buf;
 	int *slots = (int *)&g_a3_tune;
 	int ret;
 
@@ -89,22 +89,43 @@ void a3_tune_load(void)
 	memcpy(buf, fw->data, fw->size);
 	buf[fw->size] = '\0';
 
-	for (line = strtok_r(buf, "\n\r", &save); line; line = strtok_r(NULL, "\n\r", &save)) {
-		char *eq = strchr(line, '=');
-		int idx, val;
+	/*
+	 * Walk the lines by hand: the kernel has no strtok_r here, and the format is trivial -
+	 * key=value, one per line, '#' lines ignored because a key never starts with '#'.
+	 */
+	{
+		char *p = buf;
 
-		if (!eq)
-			continue;
-		*eq = '\0';
-		idx = a3_tune_key(line);
-		if (idx < 0) {
-			pr_info("wcn-launcher: %s: unknown key %s\n", A3_TUNE_FILE, line);
-			continue;
+		while (*p) {
+			char *eol = strchr(p, '\n');
+			char *cr, *eq;
+			int idx, val;
+
+			if (eol)
+				*eol = '\0';
+			cr = strchr(p, '\r');
+			if (cr)
+				*cr = '\0';
+
+			if (*p == '#')
+				eq = NULL;
+			else
+				eq = strchr(p, '=');
+			if (eq) {
+				*eq = '\0';
+				idx = a3_tune_key(p);
+				if (idx < 0)
+					pr_info("wcn-launcher: %s: unknown key %s\n", A3_TUNE_FILE, p);
+				else if (!kstrtoint(eq + 1, 0, &val)) {
+					slots[idx] = val;
+					pr_info("wcn-launcher: %s: %s = %d\n", A3_TUNE_FILE, p, val);
+				}
+			}
+
+			if (!eol)
+				break;
+			p = eol + 1;
 		}
-		if (kstrtoint(eq + 1, 0, &val))
-			continue;
-		slots[idx] = val;
-		pr_info("wcn-launcher: %s: %s = %d\n", A3_TUNE_FILE, line, val);
 	}
 
 	kfree(buf);
