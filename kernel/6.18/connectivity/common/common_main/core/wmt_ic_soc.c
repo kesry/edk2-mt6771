@@ -3682,9 +3682,25 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * EMI+0x78000 held 0x000081CC, both of which say the MCU never left the ROM.
 	 */
 #if A3_T1100_PATCH_MODE
-	/* [A3] reference recipe: header is struct wmt_rom_patch, nothing else skipped */
+	/*
+	 * [A3] Reference recipe, except the header length - measured, not copied.
+	 *
+	 * With hdrLen = 48 the MCU does run the patch (cpupcr left 0x1170 and moved through
+	 * 0x02389c9c / 0x025408a4) and then halts at cpupcr = 0. The reason is visible in EMI:
+	 *
+	 *   EMI+0x78000 = 0x0096ff7f
+	 *
+	 * Those are the file's bytes at offset 48 (7f ff 96 00), i.e. the body starts at the two
+	 * trailing checksum bytes, so the whole patch executes shifted by two bytes and jumps into
+	 * nonsense. Our files carry BCNT_PATCH_BUF_CHECKSUM after the 48-byte struct wmt_rom_patch,
+	 * so 50 is the alignment that lands 0x60500096 at EMI+0x78000, measured repeatedly, while
+	 * the reference's file apparently does not.
+	 *
+	 * So keep the reference's last-fragment handling - that is what makes the ROM apply and
+	 * jump at all - and use the header length this file needs.
+	 */
 	if (wmt_ic_ops_soc.icId == 0x0788)
-		hdrLen = osal_sizeof(struct wmt_rom_patch);
+		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #else
