@@ -1588,6 +1588,20 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		int try_no;
 
 		for (try_no = 0; try_no < 3; try_no++) {
+			/*
+			 * [A3] Flush before every attempt, not just once.
+			 *
+			 * A failed WMT command keeps its STP window slot until the context is reset, so
+			 * after the first timeout the layer is already reporting
+			 *
+			 *   wmt_core_tx: wmt_ctrl_tx_ex failed and written ret:0,
+			 *                maybe no winspace in STP layer
+			 *
+			 * and the next retry cannot even write. Flushing the context hands the window
+			 * back, so each retry starts from a clean STP state.
+			 */
+			if (try_no > 0)
+				mtk_wcn_stp_flush_context();
 			iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 			WMT_INFO_FUNC("[A3] reset ack after the patch set: %s (try %d, ret %d)\n",
 				      iRetReset ? "no" : "yes", try_no, iRetReset);
