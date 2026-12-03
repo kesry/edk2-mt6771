@@ -483,3 +483,33 @@ flag=3 被芯片当作非法值拒绝并触发 assert，所以最后一个分片
   `return PTR_ERR(...)` 被注释掉了，所以不影响 probe。
   主线 DTS 写的正确值是 `<&infracfg CLK_INFRA_CQ_DMA>`。
 - wifi 节点的 `reg`（4 段）与 `interrupts`（2 个 SPI）与实际 DTB 完全一致，不是失败原因。
+
+## 9. NVRAM（校准数据）在 nvdata 分区（2026-12-03）
+
+驱动按路径读两份数据（`os/linux/platform.c:55-56`）：
+
+```
+/mnt/vendor/nvdata/APCFG/APRDEB/WIFI
+/mnt/vendor/nvdata/APCFG/APRDEB/WIFI_CUSTOM
+```
+
+读不到时只打印 `[wlan]glLoadNvram:(INIT WARN) Nvram not available` 然后用默认值继续
+（`gl_init.c:752-803`）。这两份数据在 **p13 `nvdata`**（ext4）里，不在 `vendor` 分区——
+`vendor.img` 的 `/firmware` 只有四个固件文件。
+
+本机实测提取到的 `WIFI`（1026 字节，格式见 `include/CFG_Wifi_File.h:250`）：
+
+```
+偏移 0   u2Part1OwnVersion  = 0x0107
+偏移 4   aucMacAddress      = 7c:6b:9c:ae:b0:d9
+偏移 10  aucCountryCode     = 00 00
+末尾     ���验和 aa 5e
+```
+
+`BT_Addr` 是 `7c:6b:9c:ae:b0:d8`（比 WiFi MAC 小 1），蓝牙工作需要时也从同一目录取。
+
+`a3-wifi.service` 因此在加载模块之前把该分区只读挂到 `/mnt/vendor/nvdata`：
+不依赖 `by-partlabel`（sysinit 阶段 udev 可能还没建好符号链接），而是遍历
+`/dev/mmcblk*p13` 逐个尝试挂载，直到出现 `APCFG/APRDEB/WIFI` 为止——设备名在这台
+机器上会在 mmcblk0/mmcblk1 之间变化，写死不可靠。挂载失败不阻塞启动，服务日志会说明
+是 "nvdata mounted, WIFI nvram present" 还是 "no APCFG/APRDEB/WIFI mounted"。
