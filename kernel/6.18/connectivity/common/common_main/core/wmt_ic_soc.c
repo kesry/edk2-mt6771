@@ -3701,8 +3701,23 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * So keep the reference's last-fragment handling - that is what makes the ROM apply and
 	 * jump at all - and use the header length this file needs.
 	 */
+	/*
+	 * [A3] 28 + 2 = 30 for 0x0788, derived from a working same-SoC port rather than guessed.
+	 *
+	 * The Cosmo MT6771 unit brings Wi-Fi up with this driver, delivering 1_1 (seq 1, address
+	 * 00 80 07 f0) and 1_0 (seq 2, 00 80 09 00) - our configuration exactly - and its firmware
+	 * files are 2 bytes shorter than ours (314120 vs 314122 for 1_1). Its driver strips
+	 * sizeof(WMT_PATCH) = 28 and lets the fragment sender put the 5-byte command over the last
+	 * bytes before that, so the payload it streams is
+	 *
+	 *   [20 bytes of header tail][patch body 314072]
+	 *
+	 * Ours must produce the same payload from a file carrying 2 extra checksum bytes, so the
+	 * strip has to be 28 + 2 = 30. Stripping 50 (body only) loses the 20 header bytes; stripping
+	 * 28 shifts everything by the two checksum bytes.
+	 */
 	if (wmt_ic_ops_soc.icId == 0x0788)
-		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
+		hdrLen = osal_sizeof(WMT_PATCH) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #else
