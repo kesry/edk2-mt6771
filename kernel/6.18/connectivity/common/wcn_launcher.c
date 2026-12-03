@@ -160,8 +160,10 @@ static INT32 wcn_srh_patch(VOID)
 		 * the file ("read patch info:0x%02x,..." against raw header bytes) and the
 		 * kernel hands addressByte[0..3] to the command unchanged.
 		 */
-#if A3_T1100_PATCH_MODE && A3_KEEP_ADDR_LOW_BYTE
-		/* [A3] reference recipe sends the low byte too; see A3_KEEP_ADDR_LOW_BYTE */
+#if A3_FORCE_SINGLE_PATCH_TAG
+		/* [A3] declare a complete single-patch set: count 1, seq 1 */
+		info[seq - 1].addRess[0] = 0x11;
+#elif A3_T1100_PATCH_MODE && A3_KEEP_ADDR_LOW_BYTE
 		info[seq - 1].addRess[0] = fw->data[24];
 #else
 		info[seq - 1].addRess[0] = 0;

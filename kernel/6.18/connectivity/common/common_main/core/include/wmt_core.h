@@ -23,6 +23,22 @@
 #define _WMT_CORE_H_
 
 /*
+ * [A3] 1 = tell the ROM the set is a complete single-patch set: the nibble pair in the address
+ * byte becomes 0x11 (count 1, seq 1) regardless of what the file header says.
+ *
+ * Measured, with everything else identical:
+ *   one patch, tag from file (0x21 = count 2) : patch applies and runs (cpupcr 0x608ac240 ->
+ *                                               0x609b611c) but the WLAN block is gone afterwards
+ *   two patches, tags 0x21/0x22               : block alive (driver-own count 15) but the patch is
+ *                                               never applied (cpupcr 0x1170)
+ * The ROM evidently treats count as a promise: it applies a set only when it believes the set is
+ * complete, and a set it believes is complete is the only way to get both halves at once.
+ */
+#ifndef A3_FORCE_SINGLE_PATCH_TAG
+#define A3_FORCE_SINGLE_PATCH_TAG 1
+#endif
+
+/*
  * [A3] Inside A3_T1100_PATCH_MODE: 1 = deliver only the first patch file, as the reference port
  * does; 0 = deliver the whole set.
  *
@@ -33,7 +49,7 @@
  * (WHLPCR reads 0, WCIR 0x10000804, driver-own fails after 513 polls).
  */
 #ifndef A3_T1100_ONE_PATCH
-#define A3_T1100_ONE_PATCH 0
+#define A3_T1100_ONE_PATCH 1
 #endif
 
 /*
