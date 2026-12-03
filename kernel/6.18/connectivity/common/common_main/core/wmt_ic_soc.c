@@ -1459,11 +1459,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d stp_full_mode=%d reassert_full=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d stp_full_mode=%d reassert_full=%d wait_last_evt=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
 		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
-		      g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.loaded);
+		      g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.wait_last_evt,
+		      g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -3585,9 +3586,14 @@ patch_download:
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
 
 #if A3_NO_EVT_ON_LAST_FRAG
-		if (fragSeq == (fragNum - 1)) {
-			WMT_INFO_FUNC("[A3] last fragment (seq %d, %d bytes) sent; this ROM sends no "
-				      "WMT_PATCH_EVT for it, not waiting\n", fragSeq, fragSize);
+		/*
+		 * [A3] wait_last_evt=1 falls through to the normal EVT read below, which is what the vendor
+		 * always does. The skip was introduced while the strip was still wrong, so "correct patch,
+		 * event does arrive" had never been tested.
+		 */
+		if (fragSeq == (fragNum - 1) && !g_a3_tune.wait_last_evt) {
+			WMT_INFO_FUNC("[A3] last fragment (seq %d, %d bytes) sent; not waiting for its EVT\n",
+				      fragSeq, fragSize);
 			/* the ROM applies the patch here; give it time before the next command */
 			osal_sleep_ms(100);
 			offset += patchSizePerFrag;

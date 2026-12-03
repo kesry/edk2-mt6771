@@ -44,6 +44,9 @@
  *   reassert_full=0|1  after the resync, send the full-mode sequence to the MCU again. The mode
  *                    is set on the chip by WMT commands, so a restarted MCU may be back in MAND
  *                    while the host is in full mode - this puts both sides back on full.
+ *   wait_last_evt=0|1  read the WMT_PATCH_EVT that follows the last fragment. The vendor always
+ *                    reads it; this port skips it, but that decision was made while the strip was
+ *                    still wrong, so the case "correct patch, event does arrive" was never tested.
  */
 typedef struct {
 	int patch_strip;
@@ -57,6 +60,7 @@ typedef struct {
 	int settle_ms;
 	int stp_full_mode;
 	int reassert_full;
+	int wait_last_evt;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 
