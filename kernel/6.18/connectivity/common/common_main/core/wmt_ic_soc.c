@@ -87,7 +87,7 @@
  * fragment was fine all along. If they fail, the ROM really did reject it and the
  * problem is in the data, not in the ack.
  */
-#define A3_NO_EVT_ON_LAST_FRAG 0
+#define A3_NO_EVT_ON_LAST_FRAG 1
 
 /*
  * [A3] Experiment switch: continue past a failed RF calibration.
@@ -192,7 +192,7 @@
  *   - only the final patch's last fragment carries 0x3, which is what lets the MCU leave
  *     the ROM with both patches already in EMI.
  */
-#define A3_PATCH_ALL_AT_ONCE 0
+#define A3_PATCH_ALL_AT_ONCE 1
 
 /*
  * [A3] Stay quiet for a moment after the patch set has been handed over.
@@ -1547,6 +1547,45 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			return -8;
 #endif
 		}
+#endif
+	}
+#endif
+
+#if A3_PATCH_ALL_AT_ONCE
+	/*
+	 * [A3] One WMT reset for the whole set.
+	 *
+	 * With the num/seq byte in the address command the ROM knows two patches are coming, so
+	 * it withholds the last fragment of patch 0 (measured: "read WMT_PATCH_EVT length(5,0)
+	 * fail(-1)" on frag 314) and only finishes the set once the second one arrives. The
+	 * reset therefore belongs after the loop, once, not between patches.
+	 */
+#if A3_QUIET_AFTER_PATCH
+	osal_sleep_ms(A3_QUIET_MS);
+	WMT_INFO_FUNC("[A3] quiet end after the patch set (%d ms), sending the WMT reset\n",
+		      A3_QUIET_MS);
+#endif
+	{
+		INT32 iRetReset = -1;
+		int try_no;
+
+		for (try_no = 0; try_no < 3; try_no++) {
+			iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+			WMT_INFO_FUNC("[A3] reset ack after the patch set: %s (try %d, ret %d)\n",
+				      iRetReset ? "no" : "yes", try_no, iRetReset);
+			if (!iRetReset)
+				break;
+			osal_sleep_ms(A3_QUIET_MS);
+		}
+		iRet = iRetReset;
+	}
+	if (iRet) {
+#if A3_RESET_BEST_EFFORT
+		WMT_INFO_FUNC("[A3] set reset got no ack (%d), continuing best-effort\n", iRet);
+		iRet = 0;
+#else
+		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
+		return -8;
 #endif
 	}
 #endif
