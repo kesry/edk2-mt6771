@@ -3186,10 +3186,10 @@ static void a3ReadMcuMemory(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Wor
 		prAccess->u4Data = 0;
 
 		if (nicTxInitCmd(prAdapter, prCmdInfo) != WLAN_STATUS_SUCCESS) {
-			cmdBufFreeCmdInfo(prCmdInfo);
+			cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
 			continue;
 		}
-		cmdBufFreeCmdInfo(prCmdInfo);
+		cmdBufFreeCmdInfo(prAdapter, prCmdInfo);
 
 		{
 			UINT_8 aucRsp[64];
