@@ -30,6 +30,8 @@
  ********************************************************************************
  */
 #include "precomp.h"
+
+static void a3ReadMcuMemory(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Words);
 /*******************************************************************************
  *                              C O N S T A N T S
  ********************************************************************************
@@ -615,6 +617,12 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		 * So print WCIR (POR/READY), WHLPCR (INT_EN/FW_OWN), mailbox 0 and cpupcr immediately
 		 * before and after the start command. Nothing is changed by this.
 		 */
+		/*
+		 * [A3] What does the MCU itself see at the patch address before the start command?
+		 * Reading it through the ROM (CID 3) covers the one thing the AP-side EMI check
+		 * cannot: whether the body is where the patch header points, and at which offset.
+		 */
+		a3ReadMcuMemory(prAdapter, 0xf0078000, 8);
 		{
 			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
 
@@ -3133,6 +3141,69 @@ WLAN_STATUS wlanImageSectionDownloadStatus(IN P_ADAPTER_T prAdapter, IN UINT_8 u
 * @return (none)
 */
 /*----------------------------------------------------------------------------*/
+/*
+ * [A3] Read MCU memory through the ROM itself (INIT_CMD_ID_ACCESS_REG, CID 3).
+ *
+ * The AP-side check only proves the patch body reached the reserved memory
+ * (EMI+0x78000 = 0x60500096). It says nothing about what the MCU sees at 0xf0078000,
+ * which is the address the patch header names. The reference port used exactly this
+ * command to settle the question (their section 82.4) and found its patch body at
+ * 0xf0078000, with the word 0x60500096 at +0x14 rather than at +0 - a 20-byte offset
+ * difference worth checking against our file.
+ *
+ * The ROM's init-command table ends at CID 4, so CID 3 is still served at this stage.
+ */
+static void a3ReadMcuMemory(P_ADAPTER_T prAdapter, UINT_32 u4Addr, UINT_32 u4Words)
+{
+	P_CMD_INFO_T prCmdInfo;
+	P_INIT_HIF_TX_HEADER_T prInitHifTxHeader;
+	P_CMD_ACCESS_REG prAccess;
+	UINT_32 u4Seq, i;
+
+	for (i = 0; i < u4Words; i++) {
+		UINT_32 u4A = u4Addr + i * 4;
+		UINT_32 u4Val = 0;
+
+		prCmdInfo = cmdBufAllocateCmdInfo(prAdapter,
+				sizeof(INIT_HIF_TX_HEADER_T) + sizeof(CMD_ACCESS_REG));
+		if (!prCmdInfo)
+			return;
+
+		kalMemZero(prCmdInfo->pucInfoBuffer,
+			   sizeof(INIT_HIF_TX_HEADER_T) + sizeof(CMD_ACCESS_REG));
+		prCmdInfo->u2InfoBufLen = sizeof(INIT_HIF_TX_HEADER_T) + sizeof(CMD_ACCESS_REG);
+
+		u4Seq = nicIncreaseCmdSeqNum(prAdapter);
+		prInitHifTxHeader = (P_INIT_HIF_TX_HEADER_T) prCmdInfo->pucInfoBuffer;
+		prInitHifTxHeader->u2TxByteCount = prCmdInfo->u2InfoBufLen;
+		prInitHifTxHeader->u2PQ_ID = INIT_CMD_PQ_ID;
+		prInitHifTxHeader->rInitWifiCmd.ucCID = INIT_CMD_ID_ACCESS_REG;
+		prInitHifTxHeader->rInitWifiCmd.ucPktTypeID = INIT_CMD_PACKET_TYPE_ID;
+		prInitHifTxHeader->rInitWifiCmd.ucSeqNum = u4Seq;
+
+		prAccess = (P_CMD_ACCESS_REG) prInitHifTxHeader->rInitWifiCmd.aucBuffer;
+		prAccess->u4Address = u4A;
+		prAccess->u4Data = 0;
+
+		if (nicTxInitCmd(prAdapter, prCmdInfo) != WLAN_STATUS_SUCCESS) {
+			cmdBufFreeCmdInfo(prCmdInfo);
+			continue;
+		}
+		cmdBufFreeCmdInfo(prCmdInfo);
+
+		{
+			UINT_8 aucRsp[64];
+			UINT_32 u4RspLen = 0;
+
+			if (nicRxWaitResponse(prAdapter, 0, aucRsp, sizeof(aucRsp),
+					      &u4RspLen) == WLAN_STATUS_SUCCESS &&
+			    u4RspLen >= 4 + sizeof(CMD_ACCESS_REG))
+				u4Val = ((P_CMD_ACCESS_REG) (aucRsp + 4))->u4Data;
+		}
+
+		DBGLOG(INIT, WARN, "[A3] mcu[0x%08x] = 0x%08x\n", u4A, u4Val);
+	}
+}
 WLAN_STATUS wlanConfigWifiFunc(IN P_ADAPTER_T prAdapter, IN BOOLEAN fgEnable, IN UINT_32 u4StartAddress)
 {
 	P_CMD_INFO_T prCmdInfo;
