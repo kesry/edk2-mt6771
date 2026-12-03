@@ -1536,6 +1536,25 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			INT32 iRetReset = -1;
 			int try_no;
 
+			/*
+			 * [A3] Drop the WMT_PATCH_EVT we deliberately did not read.
+			 *
+			 * A3_NO_EVT_ON_LAST_FRAG = 1 skips the last fragment's event, so one 5-byte
+			 * WMT_PATCH_EVT stays in the receive queue per patch. init_table_3 then reads THAT
+			 * event instead of its own WMT_RESET_EVT - both are five bytes and the content is
+			 * not compared - so the ack can be a stale patch event, and every later command is
+			 * one transaction out of step. The log matches:
+			 *
+			 *   reset ack after patch 1: yes (try 0, ret 0)
+			 *   set_mcuclk_table_4 fail(-1)
+			 *   set_chipid_script fail(-1) ... osc_type: evt len err(rx:0, exp:5)
+			 *
+			 * Draining before the reset makes the ack real; draining after it clears whatever
+			 * the reset itself left behind.
+			 */
+			if (!wmt_core_rx_flush(0))
+				WMT_INFO_FUNC("[A3] rx drained before the reset of patch %d\n", patch_index);
+
 			for (try_no = 0; try_no < 3; try_no++) {
 				iRetReset = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 				WMT_INFO_FUNC("[A3] reset ack after patch %d: %s (try %d, ret %d)\n",
@@ -1544,6 +1563,8 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 					break;
 				osal_sleep_ms(A3_QUIET_MS);
 			}
+			if (!wmt_core_rx_flush(0))
+				WMT_INFO_FUNC("[A3] rx drained after the reset of patch %d\n", patch_index);
 			iRet = iRetReset;
 		}
 		if (iRet) {
