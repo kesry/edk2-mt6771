@@ -361,6 +361,11 @@ VOID nicEnableInterrupt(IN P_ADAPTER_T prAdapter)
 
 	prAdapter->fgIsIntEnable = TRUE;	/* NOTE(Kevin): It must be placed before MCR GINT write. */
 
+#if A3_NO_FW_OWN
+	/* [A3] Never arm LP own: entering FW own closes the HIF window. See config.h. */
+	prAdapter->fgIsIntEnableWithLPOwnSet = FALSE;
+#endif
+
 	/* If need enable INT and also set LPOwn at the same time. */
 	if (prAdapter->fgIsIntEnableWithLPOwnSet) {
 		prAdapter->fgIsIntEnableWithLPOwnSet = FALSE;	/* NOTE(Kevin): It's better to place it

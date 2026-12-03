@@ -588,7 +588,33 @@
  * this on makes WIFI_START carry override=1 addr=0x000a5800. The driver logs what it
  * sent: [A3] WIFI_START override=1 addr=0x000a5800 seq=3 status=0
  */
-#define CFG_OVERRIDE_FW_START_ADDRESS           1
+/*
+ * [A3] Back to the stock start order.
+ *
+ * This tree tried 1 first (WIFI_START override=1 addr=0x000a5800 from the device tree) and
+ * READY never came. The t1100-ubuntu port ran the same experiment and reverted it: their
+ * patch 0039 "stock start order" restores exactly one wlanConfigWifiFunc(FALSE, 0), i.e.
+ * override=0 addr=0, and that is the configuration its radio finally worked in - "WIFI_START
+ * override=0 addr=0 seq=3 -> status=0, Ready bit asserted, wlan0 created" (their section 86).
+ * The chip finds its own entry point once the ROM patch is applied, which is now the case.
+ */
+#define CFG_OVERRIDE_FW_START_ADDRESS           0
+
+/*
+ * [A3] Keep the WLAN block in driver ownership permanently (1 = never hand it to the FW).
+ *
+ * Once the firmware takes the WLAN block (WHLPCR.FW_OWN_REQ_SET), the HIF window at
+ * 0x180f0000 stops answering: reads come back zero, writes are dropped, and
+ * nicpmSetDriverOwn can never get BIT(8) back. The reference port hit exactly this
+ * ("LP fail, Timeout(516ms)", "Power control is FW own!! ignore HAL_PORT_WR access!!")
+ * and its radio only worked with the handover disabled - patch 0045, t1100_no_fw_own=1:
+ * nicpmSetFWOwn() does not give ownership away and nicEnableInterrupt() does not arm LP
+ * own, so the MCU stays reachable and commands keep flowing (their section 86).
+ *
+ * The cost is power save: without FW own the chip cannot be parked. The reference port
+ * shipped in the same state and calls fixing that a later step.
+ */
+#define A3_NO_FW_OWN 1
 #define CFG_FW_START_ADDRESS                    0x00091400
 
 /*------------------------------------------------------------------------------

@@ -87,6 +87,15 @@ VOID nicpmSetFWOwn(IN P_ADAPTER_T prAdapter, IN BOOLEAN fgEnableGlobalInt)
 
 	ASSERT(prAdapter);
 
+#if A3_NO_FW_OWN
+	/* [A3] Stay in driver own: the HIF window must keep answering. See config.h. */
+	if (prAdapter->fgIsFwOwn != FALSE) {
+		prAdapter->fgIsFwOwn = FALSE;
+		DBGLOG(NIC, INFO, "[A3] FW own suppressed (A3_NO_FW_OWN=1), driver keeps the block\n");
+	}
+	return;
+#endif
+
 	HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4RegValue);
 	fgHifFwOwn = !(u4RegValue & WHLPCR_FW_OWN_REQ_SET);
 	if (fgHifFwOwn != prAdapter->fgIsFwOwn) {
