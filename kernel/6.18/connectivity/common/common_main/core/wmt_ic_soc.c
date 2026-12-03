@@ -1769,8 +1769,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	    wmt_ic_ops_soc.icId != 0x6761) {
 		iRet = wmt_stp_init_coex();
 		if (iRet) {
+#if A3_POST_PATCH_BEST_EFFORT
+			WMT_ERR_FUNC("init_coex fail(%d) - WMT link is dead, continuing: the WLAN probe\n", iRet);
+			WMT_ERR_FUNC("uses MCIF, not WMT. See A3_POST_PATCH_BEST_EFFORT\n");
+			iRet = 0;
+#else
 			WMT_ERR_FUNC("init_coex fail(%d)\n", iRet);
 			return -10;
+#endif
 		}
 		WMT_DBG_FUNC("init_coex ok\n");
 	}
@@ -1831,8 +1837,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 
 			iRet = wmt_core_init_script(osc_type_table, osal_array_size(osc_type_table));
 			if (iRet) {
-				WMT_ERR_FUNC("osc_type_table fail(%d), goes on\n", iRet);
+				WMT_ERR_FUNC("osc_type_table fail(%d), continues anyway\n", iRet);
+#if A3_POST_PATCH_BEST_EFFORT
+				iRet = 0;
+#else
 				return -11;
+#endif
 			}
 		} else {
 			WMT_WARN_FUNC("co-clock disabled.\n");
@@ -1841,8 +1851,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if (MTK_WCN_CMB_MERGE_INTERFACE_SUPPORT)
 	iRet = wmt_core_init_script(merge_pcm_table, osal_array_size(merge_pcm_table));
 	if (iRet) {
-		WMT_ERR_FUNC("merge_pcm_table fail(%d), goes on\n", iRet);
+		WMT_ERR_FUNC("merge_pcm_table fail(%d), continues anyway\n", iRet);
+#if A3_POST_PATCH_BEST_EFFORT
+		iRet = 0;
+#else
 		return -12;
+#endif
 	}
 #endif
 
