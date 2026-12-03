@@ -47,6 +47,9 @@
  *   wait_last_evt=0|1  read the WMT_PATCH_EVT that follows the last fragment. The vendor always
  *                    reads it; this port skips it, but that decision was made while the strip was
  *                    still wrong, so the case "correct patch, event does arrive" was never tested.
+ *   rx_timeout_assert=0|1  on an STP RX timeout, raise the in-band assert (1, vendor behaviour)
+ *                    or not (0). The assert tears STP down, so with 1 the FIRST timeout during
+ *                    bring-up closes the transport and every retry after it cannot even be sent.
  */
 typedef struct {
 	int patch_strip;
@@ -61,6 +64,7 @@ typedef struct {
 	int stp_full_mode;
 	int reassert_full;
 	int wait_last_evt;
+	int rx_timeout_assert;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

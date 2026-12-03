@@ -303,9 +303,18 @@ INT32 wmt_ctrl_rx(P_WMT_CTRL_DATA pWmtCtrlData /*UINT8 *pBuff, UINT32 buffLen, U
 
 				/* Reason number 44 means that stp data path still has data,
 				 * possibly a driver problem
+				 *
+				 * [A3] The assert tears STP down (wmt_core_trigger_assert closes it), so during
+				 * bring-up the FIRST timeout closes the transport and every retry after it cannot
+				 * even be sent. The reference port hit exactly this cascade and its note (52.4) is to
+				 * suppress the trigger for the duration of the patch phase so the retries reach the
+				 * chip. rx_timeout_assert=1 restores the vendor behaviour.
 				 */
-				if (stpRxState != 0)
+				if (stpRxState != 0 && g_a3_tune.rx_timeout_assert) {
 					wmt_lib_trigger_assert(WMTDRV_TYPE_WMT, 44);
+				} else if (stpRxState != 0) {
+					WMT_WARN_FUNC("[A3] rx timeout: in-band assert suppressed (rx_timeout_assert=0)\n");
+				}
 				return -1;
 			}
 		} else if (waitRet < 0) {
