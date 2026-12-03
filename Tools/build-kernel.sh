@@ -395,6 +395,12 @@ if [ -d firmware ]; then
       echo "   kept existing /lib/firmware/$b (device-local calibration)"
       continue
     fi
+    # A3_WMT.conf is the runtime tune file the user edits to test a hypothesis without a
+    # rebuild; never overwrite a local one either.
+    if [ "$b" = "A3_WMT.conf" ] && [ -f "$R/lib/firmware/$b" ]; then
+      echo "   kept existing /lib/firmware/$b (local tune)"
+      continue
+    fi
     cp -a "$f" "$R/lib/firmware/$b"
   done
 fi

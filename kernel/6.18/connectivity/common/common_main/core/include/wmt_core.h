@@ -23,6 +23,32 @@
 #define _WMT_CORE_H_
 
 /*
+ * [A3] Runtime tune block.
+ *
+ * One flashed image, several experiments: the values below are read once from
+ * /lib/firmware/A3_WMT.conf at launcher start, so a hypothesis can be tested by editing that
+ * file and rebooting instead of rebuilding and reflashing the whole system. Anything absent from
+ * the file keeps the compiled default, which is the behaviour the previous build had.
+ *
+ *   patch_strip=N    bytes of ROMv4 header to skip (0 = compiled default)
+ *   skip_mcuclk4=0|1 send set_mcuclk_table_4 after the patches
+ *   reset_mode=0|1|2 after the patch set: 0 nothing, 1 SPM partial (iso+rst), 2 CPU warm reset
+ *   stp_resync=0|1   rebuild the STP channel after the patch set
+ *   launcher_pwr_on=0|1  raise WMT_OPID_PWR_ON at boot (stock -o 1)
+ */
+typedef struct {
+	int patch_strip;
+	int skip_mcuclk4;
+	int reset_mode;
+	int stp_resync;
+	int launcher_pwr_on;
+	int loaded;
+} A3_TUNE, *P_A3_TUNE;
+
+extern A3_TUNE g_a3_tune;
+void a3_tune_load(void);
+
+/*
  * [A3] 1 = after the per-patch patch set, rebuild the STP channel (close/open/EN/RDY/MODE/EN)
  * before sending anything else. The last patch makes the MCU jump into the patched code, which
  * leaves the host's STP sequence stale; rebuilding is the reference port's measured fix

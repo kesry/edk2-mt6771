@@ -1452,9 +1452,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] patch-path switches: ALL_AT_ONCE=%d NO_EVT_ON_LAST=%d RESET_AFTER=%d STP_RESYNC=%d SKIP_MCUCLK4=%d\n",
-		      A3_PATCH_ALL_AT_ONCE, A3_NO_EVT_ON_LAST_FRAG,
-		      A3_RESET_AFTER_PATCH_SET, A3_STP_RESYNC_AFTER_PATCH, A3_SKIP_MCUCLK4);
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d loaded=%d\n",
+		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
+		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1639,7 +1639,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		      A3_QUIET_MS);
 #endif
 
-#if A3_RESET_AFTER_PATCH_SET
+	if (g_a3_tune.reset_mode) {
 	/*
 	 * [A3] Reset the MCU after the patch set, then rebuild STP - because the patch makes the
 	 * MCU restart and nothing else brings it back to a state that answers.
@@ -1746,11 +1746,19 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * which is what consys_hw_spm_partial_reset() did, cuts that block off instead: the device
 	 * then reads WCIR 0x10000804 and WHLPCR 0, and driver own can never be taken.
 	 */
-	consys_hw_warm_reset();
+	if (g_a3_tune.reset_mode == 1) {
+		WMT_INFO_FUNC("[A3] reset_mode=1: SPM partial reset (iso+rst, no power gating)\n");
+		consys_hw_spm_partial_reset();
+	} else {
+		WMT_INFO_FUNC("[A3] reset_mode=2: CPU warm reset (AP_RGU bit only)\n");
+		consys_hw_warm_reset();
+	}
 	WMT_INFO_FUNC("[A3] cpupcr after the warm reset: 0x%08x (0x1170 = ROM idle, 0x6xxxxxxx = patched code)\n",
 		      mtk_wcn_consys_read_cpupcr());
-#endif
-	wmt_core_stp_resync();
+	}
+
+	if (g_a3_tune.stp_resync)
+		wmt_core_stp_resync();
 	mtk_wcn_stp_flush_context();
 	osal_sleep_ms(50);
 	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
@@ -1767,14 +1775,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		    wmt_ic_ops_soc.icId == 0x0788 ||
 		    wmt_ic_ops_soc.icId == 0x0688) {
 			a3_consys_state("before-mcuclk4");
-#if A3_SKIP_MCUCLK4
-			WMT_INFO_FUNC("[A3] set_mcuclk_table_4 skipped (A3_SKIP_MCUCLK4=1)\n");
-			iRet = 0;
-#else
-			iRet = wmt_core_init_script(set_mcuclk_table_4, osal_array_size(set_mcuclk_table_4));
-			if (iRet)
-				WMT_ERR_FUNC("set_mcuclk_table_4 fail(%d)\n", iRet);
-#endif
+			if (g_a3_tune.skip_mcuclk4) {
+				WMT_INFO_FUNC("[A3] set_mcuclk_table_4 skipped (skip_mcuclk4=1)\n");
+				iRet = 0;
+			} else {
+				iRet = wmt_core_init_script(set_mcuclk_table_4, osal_array_size(set_mcuclk_table_4));
+				if (iRet)
+					WMT_ERR_FUNC("set_mcuclk_table_4 fail(%d)\n", iRet);
+			}
 			a3_consys_state("after-mcuclk4");
 		} else {
 			iRet = wmt_core_init_script(set_mcuclk_table_2, osal_array_size(set_mcuclk_table_2));
@@ -3875,6 +3883,16 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #endif
+
+	/*
+	 * [A3] Runtime override from /lib/firmware/A3_WMT.conf (patch_strip=N).
+	 *
+	 * The compiled value is 30 for this chip, derived from the reference port MCU dump; the
+	 * override lets the other candidates (28 header only, 32, 48, 50) be tested by editing one
+	 * line and rebooting. 0 keeps the compiled value.
+	 */
+	if (g_a3_tune.patch_strip > 0 && g_a3_tune.patch_strip < (INT32)patchSize)
+		hdrLen = g_a3_tune.patch_strip;
 
 	cDataTime = patchHdr->ucDateTime;
 	u2HwVer = patchHdr->u2HwVer;

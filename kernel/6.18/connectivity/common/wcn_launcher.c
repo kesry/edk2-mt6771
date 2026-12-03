@@ -25,6 +25,8 @@
 #include <linux/firmware.h>
 #include <linux/kthread.h>
 #include <linux/slab.h>
+#include <linux/stddef.h>
+#include <linux/kernel.h>
 #include <linux/string.h>
 #include "osal_typedef.h"
 #include "osal.h"
@@ -34,6 +36,83 @@
 #include "wcn_launcher.h"
 #include "wmt_detect.h"
 #include "mtk_wcn_cmb_stub.h"
+
+/* [A3] Runtime tune block, defaults first so a missing file changes nothing. */
+A3_TUNE g_a3_tune = {
+	.patch_strip = 0,
+	.skip_mcuclk4 = 1,
+	.reset_mode = 2,
+	.stp_resync = 1,
+	.launcher_pwr_on = 0,
+	.loaded = 0,
+};
+
+#define A3_TUNE_FILE "A3_WMT.conf"
+
+static int a3_tune_key(const char *key)
+{
+	if (!strcmp(key, "patch_strip"))
+		return offsetof(A3_TUNE, patch_strip) / sizeof(int);
+	if (!strcmp(key, "skip_mcuclk4"))
+		return offsetof(A3_TUNE, skip_mcuclk4) / sizeof(int);
+	if (!strcmp(key, "reset_mode"))
+		return offsetof(A3_TUNE, reset_mode) / sizeof(int);
+	if (!strcmp(key, "stp_resync"))
+		return offsetof(A3_TUNE, stp_resync) / sizeof(int);
+	if (!strcmp(key, "launcher_pwr_on"))
+		return offsetof(A3_TUNE, launcher_pwr_on) / sizeof(int);
+	return -1;
+}
+
+void a3_tune_load(void)
+{
+	const struct firmware *fw = NULL;
+	char *buf, *line, *save;
+	int *slots = (int *)&g_a3_tune;
+	int ret;
+
+	if (g_a3_tune.loaded)
+		return;
+	g_a3_tune.loaded = 1;
+
+	ret = request_firmware(&fw, A3_TUNE_FILE, NULL);
+	if (ret || !fw) {
+		pr_info("wcn-launcher: no %s, using compiled defaults\n", A3_TUNE_FILE);
+		return;
+	}
+
+	buf = kmalloc(fw->size + 1, GFP_KERNEL);
+	if (!buf) {
+		release_firmware(fw);
+		return;
+	}
+	memcpy(buf, fw->data, fw->size);
+	buf[fw->size] = '\0';
+
+	for (line = strtok_r(buf, "\n\r", &save); line; line = strtok_r(NULL, "\n\r", &save)) {
+		char *eq = strchr(line, '=');
+		int idx, val;
+
+		if (!eq)
+			continue;
+		*eq = '\0';
+		idx = a3_tune_key(line);
+		if (idx < 0) {
+			pr_info("wcn-launcher: %s: unknown key %s\n", A3_TUNE_FILE, line);
+			continue;
+		}
+		if (kstrtoint(eq + 1, 0, &val))
+			continue;
+		slots[idx] = val;
+		pr_info("wcn-launcher: %s: %s = %d\n", A3_TUNE_FILE, line, val);
+	}
+
+	kfree(buf);
+	release_firmware(fw);
+	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d\n",
+		g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
+		g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on);
+}
 
 extern UINT32 hif_info;	/* wmt_dev.c, set once the STP mode is configured */
 
@@ -95,8 +174,7 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 	 *
 	 * Fire and forget: the WMT core runs the op on its own thread and logs the result.
 	 */
-#if A3_LAUNCHER_PWR_ON
-	{
+	if (g_a3_tune.launcher_pwr_on) {
 		P_OSAL_OP pwrOp = wmt_lib_get_free_op();
 
 		if (!pwrOp) {
@@ -110,8 +188,7 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 			else
 				pr_info("wcn-launcher: WMT_OPID_PWR_ON issued (stock -o 1: CONSYS + ROM patch at boot)\n");
 		}
-	}
-#else
+	} else {
 	/*
 	 * [A3] No power-on from the launcher, matching the same-SoC port that works.
 	 *
@@ -124,8 +201,8 @@ static INT32 wcn_set_stp_mode(ULONG arg)
 	 * cannot finish leaves DRV_STS_POWER_ON set, and the later func_on then gets
 	 * "already powered on" (-1) and gives up before the probe is even queued.
 	 */
-	pr_info("wcn-launcher: no boot-time power-on (A3_LAUNCHER_PWR_ON=0, as the working port)\n");
-#endif
+	pr_info("wcn-launcher: no boot-time power-on (launcher_pwr_on=0, as the working port)\n");
+	}
 	return 0;
 }
 
@@ -239,6 +316,8 @@ INT32 wcn_launcher_start(VOID)
 {
 	UINT32 chipid;
 	INT32 ret;
+
+	a3_tune_load();
 
 	/*
 	 * [A3] Print every switch that changes behaviour, at boot, so any log can be checked against
