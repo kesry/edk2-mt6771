@@ -1459,9 +1459,10 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
-		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.loaded);
+		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
+		      g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1520,6 +1521,16 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		patch_num = 1;
 	}
 #endif
+	/*
+	 * [A3] Runtime patch_count from A3_WMT.conf: 0 = deliver the whole set, N > 0 = deliver only
+	 * the first N. The window dies exactly when the last patch (the one carrying FRAG_LAST) makes
+	 * the MCU jump, so delivering only the first one tells whether the second is what kills it.
+	 */
+	if (g_a3_tune.patch_count > 0 && g_a3_tune.patch_count < (int)patch_num) {
+		WMT_INFO_FUNC("[A3] patch_count=%d: delivering only the first %d of %u patches\n",
+			      g_a3_tune.patch_count, g_a3_tune.patch_count, patch_num);
+		patch_num = g_a3_tune.patch_count;
+	}
 	WMT_INFO_FUNC("[A3] %d ROM patch(es) to deliver\n", patch_num);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
 #if A3_PATCH_ALL_AT_ONCE

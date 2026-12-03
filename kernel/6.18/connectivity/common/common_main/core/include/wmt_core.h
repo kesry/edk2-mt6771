@@ -35,6 +35,7 @@
  *   reset_mode=0|1|2 after the patch set: 0 nothing, 1 SPM partial (iso+rst), 2 CPU warm reset
  *   stp_resync=0|1   rebuild the STP channel after the patch set
  *   launcher_pwr_on=0|1  raise WMT_OPID_PWR_ON at boot (stock -o 1)
+ *   patch_count=N    deliver only the first N ROMv4 patches (0 = the whole set)
  */
 typedef struct {
 	int patch_strip;
@@ -42,6 +43,7 @@ typedef struct {
 	int reset_mode;
 	int stp_resync;
 	int launcher_pwr_on;
+	int patch_count;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 
