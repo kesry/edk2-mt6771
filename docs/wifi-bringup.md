@@ -520,14 +520,18 @@ flag=3 被芯片当作非法值拒绝并触发 assert，所以最后一个分片
 
 | 项 | 值 |
 |---|---|
-| 源 | `nvdata` 分区（p13）的 `/APCFG/APRDEB/WIFI`，取前 512 字节 |
+| 源 | `nvdata` 分区（p13）的 `/APCFG/APRDEB/WIFI`，取前 1024 字节 |
 | 仓库内 | `Platform/OPPO/A3Pkg/Firmware/WIFI_NVRAM` |
 | 安装后 | `/lib/firmware/WIFI_NVRAM` |
 | 驱动读取路径 | 设备树 `wifi@180f0000` 的 `mediatek,nvram-file` 属性 |
 
-为什么是 512 字节：`sizeof(WIFI_CFG_PARAM_STRUCT)` 有编译期断言等于 512
-（`CFG_Wifi_File.h:340`），而分区的文件是 1026 字节（两条 512 字节记录 + 2 字节校验）。
-前 512 字节正好对应结构体：偏移 0 版本 `0x0107`、偏移 4 MAC。
+为什么是 1024 字节：`CFG_SUPPORT_PCC = 1`（`include/config.h:880`）时 `EXTEND_NVRAM_SIZE = 1024`，
+`CFG_Wifi_File.h:342` 的编译期断言就是 `sizeof(WIFI_CFG_PARAM_STRUCT) == 1024`。
+分区里的文件是 1026 字节（两条 512 字节记录 + 2 字节校验），所以取**前 1024 字节**。
+偏移 0 版本 `0x0107`、偏移 4 MAC。
+
+之前误按 512 打包，设备日志直接指出：
+`[A3] /lib/firmware/WIFI_NVRAM: read 512 of 1024 bytes` → 被拒。
 
 内核侧 `kalNvramLoadFromFile(dt_path, buf, len)`（`platform.c`）按顺序尝试：
 设备树属性 → `/mnt/vendor/nvdata/APCFG/APRDEB/WIFI` → `/lib/firmware/WIFI_NVRAM`。
