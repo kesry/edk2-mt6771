@@ -50,6 +50,9 @@
  *   rx_timeout_assert=0|1  on an STP RX timeout, raise the in-band assert (1, vendor behaviour)
  *                    or not (0). The assert tears STP down, so with 1 the FIRST timeout during
  *                    bring-up closes the transport and every retry after it cannot even be sent.
+ *   table_retries=N  extra attempts for every init table (0 = one attempt, as now). The
+ *                    reference port gave its post-patch reset 3 attempts with a pause, which is
+ *                    what lets a slow MCU answer on the second or third try.
  */
 typedef struct {
 	int patch_strip;
@@ -65,6 +68,7 @@ typedef struct {
 	int reassert_full;
 	int wait_last_evt;
 	int rx_timeout_assert;
+	int table_retries;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

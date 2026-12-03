@@ -648,7 +648,15 @@ INT32 wmt_core_reg_rw_raw(UINT32 isWrite, UINT32 offset, PUINT32 pVal, UINT32 ma
 						  WMT_SET_REG_RD_EVT[4]);
 		}
 		mtk_wcn_stp_dbg_dump_package();
-		wmt_core_trigger_assert();
+		/*
+		 * [A3] Same rule as the RX-timeout assert: during bring-up a failed transaction must not
+		 * turn into a command that tells the MCU to assert and dump core. That is a destructive
+		 * answer to a question the chip simply did not hear.
+		 */
+		if (g_a3_tune.rx_timeout_assert)
+			wmt_core_trigger_assert();
+		else
+			WMT_WARN_FUNC("[A3] reg_rw_raw failure: assert command suppressed\n");
 		return -3;
 	}
 
@@ -728,6 +736,15 @@ INT32 wmt_core_init_script_retry(struct init_script *script, INT32 count, INT32 
 			}
 			WMT_DBG_FUNC("init_script operation %s ok\n", script[i].str);
 		}
+		/*
+		 * [A3] Drop anything a failed attempt left in the receive queue before retrying.
+		 *
+		 * A command that timed out can still be answered later. Without a flush that late answer is
+		 * read as the response to the NEXT command, the ids and lengths do not match, and the retry
+		 * fails for a reason that has nothing to do with the chip.
+		 */
+		if (err < 0 && retry > 0 && !wmt_core_rx_flush(0))
+			WMT_INFO_FUNC("[A3] rx flushed before the retry\n");
 		retry--;
 	} while (retry >= 0 && err < 0);
 
@@ -737,7 +754,13 @@ INT32 wmt_core_init_script_retry(struct init_script *script, INT32 count, INT32 
 
 INT32 wmt_core_init_script(struct init_script *script, INT32 count)
 {
-	return wmt_core_init_script_retry(script, count, 0, 1);
+	/*
+	 * [A3] Extra attempts are a runtime choice. Every post-patch table goes through here with
+	 * retry 0 today, so one unanswered command is final - and after the patches that is all of
+	 * them. The reference port gave its post-patch reset 3 attempts with a pause (their 52.2),
+	 * which is what lets a chip that is still settling answer on a later try.
+	 */
+	return wmt_core_init_script_retry(script, count, g_a3_tune.table_retries, 1);
 }
 
 static INT32 wmt_core_trigger_assert(VOID)

@@ -1459,12 +1459,12 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d stp_full_mode=%d reassert_full=%d wait_last_evt=%d rx_timeout_assert=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d settle_ms=%d stp_full_mode=%d reassert_full=%d wait_last_evt=%d rx_timeout_assert=%d table_retries=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
 		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
 		      g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.wait_last_evt,
-		      g_a3_tune.rx_timeout_assert, g_a3_tune.loaded);
+		      g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
