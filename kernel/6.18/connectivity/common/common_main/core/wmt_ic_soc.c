@@ -194,8 +194,11 @@
  */
 #define A3_PATCH_ALL_AT_ONCE 1
 
-/* Set by the patch loop in mtk_wcn_soc_sw_init(): is the patch being sent the final one? */
-static BOOLEAN g_a3_patch_is_last = TRUE;
+/* Set by the patch loop in mtk_wcn_soc_sw_init(): is the patch being sent the final one?
+ * UINT8/1 rather than BOOLEAN/TRUE: those types are not in scope this early in the file
+ * (build #592 failed on exactly that).
+ */
+static UINT8 g_a3_patch_is_last = 1;
 #define WMT_PATCH_FRAG_1ST (0x1)
 #define WMT_PATCH_FRAG_MID (0x2)
 #define WMT_PATCH_FRAG_LAST (0x3)
