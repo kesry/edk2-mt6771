@@ -226,6 +226,27 @@ unmanaged-devices=mac:02:00:a3:00:00:02;mac:02:00:a3:00:01:02
 NM
 
 # ---------------------------------------------------------------------------
+# 2g. persistent journal
+#
+# The device rebooted on its own after build 645 and neither pstore nor the
+# previous boot survived: journald kept everything in /run, so the evidence of
+# the last minutes before the reset was gone. With /var/log/journal present
+# systemd-journald writes to disk and "journalctl -b -1 -k" answers what
+# happened before the reset. The image is small; the journal is capped below.
+# ---------------------------------------------------------------------------
+mkdir -p "$ROOT/var/log/journal"
+mkdir -p "$ROOT/etc/systemd/journald.conf.d"
+cat > "$ROOT/etc/systemd/journald.conf.d/99-a3-persistent.conf" <<JCONF
+[Journal]
+Storage=persistent
+SystemMaxUse=64M
+RuntimeMaxUse=16M
+RateLimitIntervalSec=0
+RateLimitBurst=0
+JCONF
+echo "== persistent journal: /var/log/journal + Storage=persistent"
+
+# ---------------------------------------------------------------------------
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
