@@ -1459,10 +1459,10 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * cannot print them, and three rounds were lost to a switch that was silently still at its
 	 * old value while the code looked right.
 	 */
-	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d loaded=%d\n",
+	WMT_INFO_FUNC("[A3] runtime tune: strip=%d (0=compiled) skip_mcuclk4=%d reset_mode=%d stp_resync=%d launcher_pwr_on=%d patch_count=%d quiet_ms=%d per_patch_reset=%d loaded=%d\n",
 		      g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		      g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
-		      g_a3_tune.quiet_ms, g_a3_tune.loaded);
+		      g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
 
@@ -1577,7 +1577,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 				      patch_index, qms);
 		}
 #endif
-		{
+		if (!g_a3_tune.per_patch_reset) {
+			WMT_INFO_FUNC("[A3] per_patch_reset=0: no WMT reset after patch %d\n", patch_index);
+		} else {
 			INT32 iRetReset = -1;
 			int try_no;
 
@@ -1614,6 +1616,8 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			a3_consys_state(patch_index ? "after-reset-1" : "after-reset-0");
 			iRet = iRetReset;
 		}
+		if (!g_a3_tune.per_patch_reset)
+			iRet = 0;
 		if (iRet) {
 #if A3_RESET_BEST_EFFORT
 			WMT_INFO_FUNC("[A3] init_table_3 (WMT reset) got no ack (%d), continuing best-effort\n",

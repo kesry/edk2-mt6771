@@ -37,6 +37,7 @@
  *   launcher_pwr_on=0|1  raise WMT_OPID_PWR_ON at boot (stock -o 1)
  *   patch_count=N    deliver only the first N ROMv4 patches (0 = the whole set)
  *   quiet_ms=N       quiet wait after each patch before the WMT reset (0 = compiled 150)
+ *   per_patch_reset=0|1  send the WMT reset after each patch (0 = only after the set)
  */
 typedef struct {
 	int patch_strip;
@@ -46,6 +47,7 @@ typedef struct {
 	int launcher_pwr_on;
 	int patch_count;
 	int quiet_ms;
+	int per_patch_reset;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

@@ -46,6 +46,7 @@ A3_TUNE g_a3_tune = {
 	.launcher_pwr_on = 0,
 	.patch_count = 0,
 	.quiet_ms = 0,
+	.per_patch_reset = 1,
 	.loaded = 0,
 };
 
@@ -67,6 +68,8 @@ static int a3_tune_key(const char *key)
 		return offsetof(A3_TUNE, patch_count) / sizeof(int);
 	if (!strcmp(key, "quiet_ms"))
 		return offsetof(A3_TUNE, quiet_ms) / sizeof(int);
+	if (!strcmp(key, "per_patch_reset"))
+		return offsetof(A3_TUNE, per_patch_reset) / sizeof(int);
 	return -1;
 }
 
@@ -136,10 +139,10 @@ void a3_tune_load(void)
 
 	kfree(buf);
 	release_firmware(fw);
-	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d\n",
+	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d perreset=%d\n",
 		g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
-		g_a3_tune.quiet_ms);
+		g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset);
 }
 
 extern UINT32 hif_info;	/* wmt_dev.c, set once the STP mode is configured */
