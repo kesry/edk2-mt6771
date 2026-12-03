@@ -761,6 +761,42 @@ static MTK_WCN_BOOL consys_conn_pwr_sta(VOID)
  * (W1a): chip ID 0x0788 after power-on, registers back to the boot values
  * after power-off.
  */
+/*
+ * [A3] Vendor code after the AXI bus protect is released:
+ *
+ *   value = CONSYS_TOP2_PWR_ON_ACK_BIT & READ(spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+ *   while (value == 0) value = ...;
+ *   value = CONSYS_TOP2_PWR_ON_ACK_S_BIT & READ(spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+ *   while (value == 0) value = ...;
+ *
+ * Both macros are (0x1 << 30) and both reads use the same register, so the vendor
+ * polls one bit twice; a single bounded wait covers it. The port dropped this step
+ * entirely, which is the last remaining difference in the CONSYS power sequence and a
+ * plausible reason BT/STP works while the Wi-Fi side never answers: the TOP2 domain
+ * ack is what says the connectivity subsystem has actually come up.
+ *
+ * Unlike the vendor the wait is bounded and does not fail the power-on: if it never
+ * asserts, BT must keep working, so this logs and continues.
+ */
+#define CONSYS_TOP2_ACK_POLL	10000	/* x 10 us = 100 ms */
+
+static MTK_WCN_BOOL consys_wait_top2_ack(void)
+{
+	UINT32 v = 0;
+	INT32 i;
+
+	for (i = 0; i < CONSYS_TOP2_ACK_POLL; i++) {
+		v = CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+		if (v & CONSYS_TOP2_PWR_ON_ACK_BIT)
+			return MTK_WCN_BOOL_TRUE;
+		udelay(10);
+	}
+
+	WMT_PLAT_PR_ERR("CONN TOP2 power ack timeout after %d us, TOP1_PWR_CTRL_OFFSET(0x%x)=0x%08x\n",
+			CONSYS_TOP2_ACK_POLL * 10, CONSYS_TOP1_PWR_CTRL_OFFSET, v);
+	return MTK_WCN_BOOL_FALSE;
+}
+
 static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 {
 	INT32 i;
@@ -778,6 +814,10 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 		consys_conn_pwr_rmw(CONSYS_SPM_PWR_ISO_S_BIT, 0);
 		consys_conn_pwr_rmw(0, CONSYS_SPM_PWR_RST_BIT);
 		writel(CONSYS_PROT_MASK, consys_infra_prot + CONSYS_INFRA_PROT_CLR);
+
+		if (consys_wait_top2_ack())
+			WMT_PLAT_PR_INFO("CONN TOP2 power ack ok, TOP1_PWR_CTRL_OFFSET=0x%08x\n",
+					 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
 	} else {
 		writel(CONSYS_PROT_MASK, consys_infra_prot + CONSYS_INFRA_PROT_SET);
 		for (i = 0; i < CONSYS_MTCMOS_POLL; i++) {
