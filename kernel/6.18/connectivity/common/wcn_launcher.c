@@ -224,6 +224,17 @@ INT32 wcn_launcher_start(VOID)
 	UINT32 chipid;
 	INT32 ret;
 
+	/*
+	 * [A3] Print every switch that changes behaviour, at boot, so any log can be checked against
+	 * the configuration it claims to be. One round was wasted because a leftover
+	 * A3_FORCE_SINGLE_PATCH_TAG was still 1 and nothing in the log said so.
+	 */
+	pr_info("wcn-launcher: A3 switches: T1100_PATCH_MODE=%d ONE_PATCH=%d KEEP_ADDR_LOW=%d FORCE_TAG_11=%d"
+		" RESET_AFTER_PATCH=%d REPATCH=%d SUPPRESS_STP_RST=%d ASSERT_BYPASS=%d EARLY_MEM_DUMP=%d\n",
+		A3_T1100_PATCH_MODE, A3_T1100_ONE_PATCH, A3_KEEP_ADDR_LOW_BYTE,
+		A3_FORCE_SINGLE_PATCH_TAG, A3_RESET_AFTER_PATCH_SET, A3_REPATCH_AFTER_RESET,
+		A3_SUPPRESS_STP_RST, A3_ASSERT_FLAG_BYPASS, A3_EARLY_MEM_DUMP);
+
 	/* wmt_loader: COMBO_IOCTL_GET_SOC_CHIP_ID + COMBO_IOCTL_SET_CHIP_ID */
 	chipid = wmt_plat_get_soc_chipid();
 	mtk_wcn_wmt_set_chipid(chipid);

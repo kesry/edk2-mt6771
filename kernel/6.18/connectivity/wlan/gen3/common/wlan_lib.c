@@ -496,6 +496,9 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 
 		prAdapter->u4OsPacketFilter = PARAM_PACKET_FILTER_SUPPORTED;
 
+		DBGLOG(INIT, WARN, "[A3] switches at probe: NO_FW_OWN=%d NO_FW_OWN_GUARD_ACTIVE=%d\n",
+		       A3_NO_FW_OWN, A3_NO_FW_OWN);
+
 		DBGLOG(INIT, TRACE, "wlanAdapterStart(): Acquiring LP-OWN\n");
 		ACQUIRE_POWER_CONTROL_FROM_PM(prAdapter);
 		DBGLOG(INIT, TRACE, "wlanAdapterStart(): Acquiring LP-OWN-end\n");
