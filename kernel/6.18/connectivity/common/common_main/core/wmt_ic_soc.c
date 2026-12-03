@@ -1147,6 +1147,9 @@ static INT32 wmt_stp_wifi_lte_coex(VOID);
 static INT32 mtk_wcn_soc_patch_dwn(UINT32 index);
 static INT32 mtk_wcn_soc_patch_info_prepare(VOID);
 static UINT32 mtk_wcn_soc_get_patch_num(VOID);
+/* [A3] defined in platform/wmt_plat_alps.c, same module */
+extern UINT32 wmt_plat_read_cpupcr(VOID);
+
 static INT32 mtk_wcn_soc_normal_patch_dwn(PUINT8 pPatchBuf, UINT32 patchSize, PUINT8 addressByte);
 static INT32 mtk_wcn_soc_pda_patch_dwn(PUINT8 pPatchBuf, UINT32 patchSize, PUINT8 addressByte);
 #else
@@ -3028,6 +3031,8 @@ patch_download:
 			/* last fragment */
 			fragSize = patchSize - fragSeq * patchSizePerFrag;
 			WMT_PATCH_CMD[4] = A3_LAST_FRAG_FLAG_VALUE;
+			WMT_INFO_FUNC("[A3] last fragment %u/%u: flag 0x%02x, %u bytes\n",
+				      fragSeq, fragNum - 1, A3_LAST_FRAG_FLAG_VALUE, fragSize);
 		} else {
 			fragSize = patchSizePerFrag;
 			WMT_PATCH_CMD[4] = (fragSeq == 0) ? WMT_PATCH_FRAG_1ST : WMT_PATCH_FRAG_MID;
@@ -3104,6 +3109,25 @@ patch_download:
 
 	if (fragSeq != fragNum)
 		return -1;
+
+	/*
+	 * [A3] One line that says what the MCU is doing right after the download.
+	 *
+	 * cpupcr is the cheapest witness: it changes as the ROM/WiFi MCU executes. It read
+	 * 0x00001170 unchanged across two reads a second apart while the patch body was
+	 * still wrong, i.e. the MCU sat in ROM. With the body now correct
+	 * (EMI+0x78000 = 0x60500096) this line answers the next question directly: did the
+	 * ROM take the patch and start executing it once the last fragment carried the
+	 * vendor flag 0x3?
+	 */
+	if (!iRet) {
+		UINT32 u4Pcr1 = wmt_plat_read_cpupcr();
+
+		osal_sleep_ms(10);
+		WMT_INFO_FUNC("[A3] patch done: cpupcr 0x%08x -> 0x%08x (%s)\n",
+			      u4Pcr1, wmt_plat_read_cpupcr(),
+			      (u4Pcr1 == wmt_plat_read_cpupcr()) ? "MCU idle in ROM" : "MCU executing");
+	}
 
 	return 0;
 }
