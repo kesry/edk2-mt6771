@@ -622,6 +622,18 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 		 * Reading it through the ROM (CID 3) covers the one thing the AP-side EMI check
 		 * cannot: whether the body is where the patch header points, and at which offset.
 		 */
+		/*
+		 * [A3] Three addresses, to separate a broken EMI mapping from a broken read.
+		 *
+		 *   0x020a1000  firmware section 0, delivered over MCIF into MCU SRAM. If this reads
+		 *               like code, the ACCESS_REG path and its reply parsing are fine.
+		 *   0xf0000000  start of the CONSYS EMI window. AP-side it holds firmware section 2,
+		 *               first word 0xbcaa6f3a.
+		 *   0xf0078000  the patch address from the patch header. AP-side it holds
+		 *               0x60500096, but the MCU reported 0x00000000 and 0x55555500.
+		 */
+		a3ReadMcuMemory(prAdapter, 0x020a1000, 2);
+		a3ReadMcuMemory(prAdapter, 0xf0000000, 2);
 		a3ReadMcuMemory(prAdapter, 0xf0078000, 8);
 		{
 			UINT_32 u4W = 0, u4H = 0, u4Mb = 0;
