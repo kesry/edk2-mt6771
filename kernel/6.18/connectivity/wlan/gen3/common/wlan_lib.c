@@ -2953,6 +2953,17 @@ WLAN_STATUS wlanImageQueryStatus(IN P_ADAPTER_T prAdapter)
 			nicGetMailbox(prAdapter, 0, &u4MailBox0);
 			nicGetMailbox(prAdapter, 1, &u4MailBox1);
 			DBGLOG(INIT, WARN, "Device to Host Mailbox 0x%08x, 0x%08x\n", u4MailBox0, u4MailBox1);
+			/*
+			 * [A3] Did CONSYS ever interrupt us? IsrCnt is bumped by HifAhbISR
+			 * (os/linux/hif/ahb_sdioLike/ahb.c:1049-1050), so a zero here means the
+			 * MCU never raised the HIF line during the whole download and there is
+			 * nothing to parse - as opposed to data arriving but being dropped.
+			 * HifIRQ shows which line was actually registered.
+			 */
+			DBGLOG(INIT, WARN, "[A3] HIF ISR count=%u pass=%u irq=%d\n",
+			       prAdapter->prGlueInfo->IsrCnt,
+			       prAdapter->prGlueInfo->IsrPassCnt,
+			       prAdapter->prGlueInfo->rHifInfo.HifIRQ);
 			u4Status = WLAN_STATUS_FAILURE;
 		} else {
 			prInitHifRxHeader = (P_INIT_HIF_RX_HEADER_T) aucBuffer;
