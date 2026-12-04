@@ -1348,6 +1348,33 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		osal_sleep_ms(A3_PATCH_SETTLE_MS);
 	}
 
+	/*
+	 * [port 6.18] Re-synchronise STP after the patch set, before the reset.
+	 *
+	 * Both patches now download completely, the ROM closes the window on the final fragment, and
+	 * then not one command is answered - the reset in init_table_3 times out and cpupcr stays in
+	 * the ROM idle loop. The previous port of this phone recorded the mechanism for exactly this
+	 * shape of failure:
+	 *
+	 *   "the MCU ... is still counting from the last fragment it acknowledged (over 545 by then).
+	 *    From that point the host sent seq 0, 1, 2 ... while the MCU expected 546, 547 ... and
+	 *    dropped every frame. That is exactly the observed shape: the entire patch transfer
+	 *    succeeds, and not one command after it is ever answered."
+	 *
+	 * Here the mismatch is the other way round - the MCU restarts its STP when it applies the
+	 * patch, while the host is still counting past a thousand acknowledged fragments - but the
+	 * consequence is identical: every frame is dropped. mtk_wcn_stp_flush_context() resets the
+	 * host side so both start from zero again.
+	 */
+#ifndef A3_STP_RESYNC_AFTER_PATCH
+#define A3_STP_RESYNC_AFTER_PATCH 1
+#endif
+
+#if A3_STP_RESYNC_AFTER_PATCH
+	WMT_INFO_FUNC("flushing the STP context so host and MCU agree after the patch\n");
+	mtk_wcn_stp_flush_context();
+#endif
+
 	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 	if (iRet) {
 		WMT_WARN_FUNC("init_table_3 fail(%d), retrying once\n", iRet);
