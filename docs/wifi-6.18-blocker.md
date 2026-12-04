@@ -166,11 +166,27 @@ struct wmt_rom_patch_info { UINT32 type; UINT8 addRess[4]; UINT8 patchName[256];
 字符串 "srh_rom_patch"、"rom patch type = [%d]"
 ```
 
-**待做**：
+**这条路要自己接线**（MT6771 平台文件里没有现成钩子，其它芯片有）：
 
-1. 内核：`CFG_WMT_MULTI_PATCH=0`，让 `sw_init` 走 `mtk_wcn_soc_rom_patch_dwn()`
-2. 用户态：`a3wcn` 实现 `srh_rom_patch` 应答（`SET_ROM_PATCH_INFO`，带 `type` 字段）
-3. 编译 → 刷机 → 测试
+| 其它芯片（mt6768/6785/6779/6853/6873）| MT6771 |
+|---|---|
+| `static INT32 consys_dl_rom_patch(UINT32 ip_ver, UINT32 fw_ver)` | **无** |
+| `static VOID consys_set_dl_rom_patch_flag(INT32 flag)` | **无** |
+| `INT32 rom_patch_dl_flag = 1;` | **无** |
+| ops 里 `.consys_ic_set_dl_rom_patch_flag = ...` | **无** |
+| 上电流程中调用 `consys_dl_rom_patch(consys_ver_id, consys_fw_ver)`（如 mt6768.c:749）| **无** |
+
+所以这条路径不是"改个开关"，而是要**补一整套平台钩子**：
+
+1. `mt6771.c` 增加 `rom_patch_dl_flag`、`consys_dl_rom_patch()`、`consys_set_dl_rom_patch_flag()`
+2. 在 `mt6771.c` 的上电函数里（对应 mt6768.c:749 的位置）调用 `consys_dl_rom_patch()`
+3. ops 结构体里加 `.consys_ic_set_dl_rom_patch_flag`
+4. 同时让 WMT 的 multi-patch 路径不再执行（`OPT_DISABLE_ROM_PATCH_DWN` 或把 `patch_num` 置 0）
+5. 用户态：`a3wcn` 实现 `srh_rom_patch` 应答（`WMT_IOCTL_SET_ROM_PATCH_INFO`，带 `type` 字段）
+
+> **风险提示**：MT6771 的平台文件没有这套钩子，说明原厂这条芯片走的就是 multi-patch 路径。
+> 走 ROM 路径属于**偏离原厂设计**的尝试，依据只有"头格式更吻合"这一点，不是强证据。
+> 若下面几条强证据路径（见第 11 节）有进展，应优先走那些。
 
 ---
 
@@ -250,3 +266,35 @@ ip link show wlan0
 | CONSYS 上电控制（SPM）| `platform/mt6771.c` → `consys_hw_power_ctrl()` |
 | 用户态 patch 提交 | `Tools/a3wcn/main.go` → `servePatch()` |
 | 用户态 patch 解析 | `Tools/a3wcn/wmt/wmt.go` → `LoadPatchSet()` / `TargetAddress()` |
+
+---
+
+## 11. 下一步的优先级（按证据强度排序）
+
+### 11.1 强证据：拿到一份可用系统的对照 trace
+
+Winkmoon 的 android10 内核是**已知能起 WiFi** 的。有任何一条它的运行日志
+（哪怕只有 patch 下载完成到 `WIFI_START` 之间那几十行），就能立刻定位分歧点：
+
+- 它 patch 下载完成后，第一条 WMT 命令是什么、是否被应答
+- MCU 的 `cpupcr` 落在哪
+- 是否有额外的 STP 模式切换 / 延时 / 特殊命令
+
+用户反馈"压根没日志"，所以这条当前不可用。
+
+### 11.2 中等证据：补丁代码在等什么
+
+现状是"MCU 活着但不服务 WMT"。可能的机制（都还没验证）：
+
+- 补丁代码自身的 WMT/STP 任务未初始化，需要某个握手命令才能启动
+- `1_0`（P patch，落 0x98000）没有真正落到可执行区，导致跳进去后任务没起来
+- 需要 host 主动重新协商 STP（我们的 `flush_context` 只清了主机侧）
+
+### 11.3 弱证据：走 ROM patch 路径
+
+见第 6 节，需要补一整套平台钩子，且偏离原厂设计。
+
+### 不建议再做
+
+- 继续调补丁地址/头长/flag（第 4 节已全部覆盖）
+- 试图绕过补丁直接驱动 WLAN（WLAN 固件加载同样需要 MCU 应答，用户已确认不可行）
