@@ -1308,8 +1308,32 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		return -8;
 	}
 
+/*
+ * [port 6.18] 1 = do not send set_mcuclk_table_4 after the patch set.
+ *
+ * Measured on this device once the patch finally applied (OPT_PATCH_CHECKSUM): the STP trace shows
+ * this command going out - Tx l=20, 01 08 ... - and then nothing, no ack for it and none for any
+ * command after it, followed by the firmware printing
+ *
+ *   <ASSERT> patch/sys
+ *
+ * with cpupcr parked at 0xF00B1C3E, i.e. inside the patch image. The command is literally
+ * "disable mcu hclk / disable mcu ratio set / disable mcu clk set", so the MCU stops executing in
+ * the middle of it; whether that is the cause or a consequence is what this switch settles.
+ *
+ * The previous port of this phone reached the same address and independently picked this command as
+ * the one to bypass first. Set to 0 to send the table again.
+ */
+#ifndef A3_SKIP_MCUCLK_TABLE_4
+#define A3_SKIP_MCUCLK_TABLE_4 1
+#endif
+
 #if CFG_WMT_PATCH_DL_OPTM
 	if (patch_num != 0) {
+#if A3_SKIP_MCUCLK_TABLE_4
+		if (wmt_ic_ops_soc.options & (OPT_SET_MCUCLK_TABLE_1_2 | OPT_SET_MCUCLK_TABLE_3_4))
+			WMT_INFO_FUNC("skipping set_mcuclk_table_4 (A3_SKIP_MCUCLK_TABLE_4=1)\n");
+#else
 		if (wmt_ic_ops_soc.options & OPT_SET_MCUCLK_TABLE_1_2) {
 			iRet = wmt_core_init_script(set_mcuclk_table_2, osal_array_size(set_mcuclk_table_2));
 			if (iRet)
@@ -1319,6 +1343,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			if (iRet)
 				WMT_ERR_FUNC("set_mcuclk_table_4 fail(%d)\n", iRet);
 		}
+#endif /* A3_SKIP_MCUCLK_TABLE_4 */
 	}
 #endif
 
