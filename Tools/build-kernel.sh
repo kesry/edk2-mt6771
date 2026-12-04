@@ -436,7 +436,7 @@ RemainAfterExit=yes
 # This unit runs before sysinit.target: if any step blocks, boot never
 # completes. A blocking write to /dev/wmtWifi did exactly that once. Every
 # step is therefore bounded twice - timeout(1) around it, and systemd below.
-TimeoutStartSec=40s
+TimeoutStartSec=180s
 TimeoutStopSec=10s
 ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
 # MTK keeps the per-device WiFi/BT calibration data (MAC, country code, tx power,
@@ -444,7 +444,7 @@ ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin
 # /mnt/vendor/nvdata/APCFG/APRDEB/WIFI by path (os/linux/platform.c:55) and silently
 # falls back to defaults when it is missing ("Nvram not available"). Mount the real
 # partition read-only so each device keeps its own values instead of a baked-in file.
-ExecStart=/usr/bin/timeout 25 /bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
+ExecStart=/usr/bin/timeout 150 /bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
 
 [Install]
 WantedBy=sysinit.target

@@ -82,8 +82,23 @@ typedef enum _ENUM_WMTRSTRET_TYPE_T {
 #define WMT_PWRON_RTY_DFT 2
 #define MAX_RETRY_TIME_DUE_TO_RX_TIMEOUT (WMT_PWRON_RTY_DFT * WMT_LIB_RX_TIMEOUT)
 #define MAX_EACH_FUNC_ON_WHEN_CHIP_POWER_ON_ALREADY WMT_LIB_RX_TIMEOUT	/*each WMT command */
-#define MAX_FUNC_ON_TIME (MAX_WIFI_ON_TIME + MAX_RETRY_TIME_DUE_TO_RX_TIMEOUT +\
-	MAX_EACH_FUNC_ON_WHEN_CHIP_POWER_ON_ALREADY * 3 + MAX_ANT_RAM_CODE_DOWN_TIME)
+/*
+ * [A3] The stock budget is 5500 + 4000 + 2000*3 + 3000 = 17500 ms. That assumes a power-on that
+ * downloads a small patch and runs a handful of tables. This port's power-on path delivers two
+ * ROMv4 patches (315 + 230 fragments over BTIF), rebuilds STP, and then runs twelve init tables,
+ * and every table that is not answered costs a full WMT_LIB_RX_TIMEOUT (2000 ms). Measured on the
+ * device: the op ran from the first patch to just under thirty seconds, so it always exceeded the
+ * stock budget and every bring-up reported "mtk_wcn_wmt_pwr_on: OPID(1) type(4) fail" even though
+ * the chip did come up (the following FUNC_ON log shows wmt=0x2 = powered on).
+ *
+ * The budget is raised to fit the real path with room for the retries: twelve tables with two
+ * timeouts each is 48 s, plus the patches and resets.
+ */
+#define A3_MAX_FUNC_ON_TIME						\
+	(MAX_WIFI_ON_TIME + MAX_RETRY_TIME_DUE_TO_RX_TIMEOUT + \
+	 MAX_ANT_RAM_CODE_DOWN_TIME + WMT_LIB_RX_TIMEOUT * 16)
+
+#define MAX_FUNC_ON_TIME	A3_MAX_FUNC_ON_TIME
 
 /*1000->WMT_LIB_RX_TIMEOUT + 1000, logical judgement */
 #define MAX_EACH_FUNC_OFF (WMT_LIB_RX_TIMEOUT + 1000)
