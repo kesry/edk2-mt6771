@@ -37,7 +37,7 @@
 #include "que_mgt.h"
 
 #ifndef LINUX
-#include <limits.h>
+#include <linux/limits.h>	/* [port 6.18] kernel has no userspace limits.h */
 #else
 #include <linux/limits.h>
 #endif
