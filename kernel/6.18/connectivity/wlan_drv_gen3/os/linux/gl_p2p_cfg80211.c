@@ -37,6 +37,14 @@
 
 #include "config.h"
 
+/* [port 6.18] wireless_dev no longer carries current_bss; the link state lives in the named
+ * union u.client. Same helper as gl_cfg80211.c and gl_vendor.c. */
+static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
+{
+	return !is_zero_ether_addr(wdev->u.client.connected_addr);
+}
+
+
 #if CFG_ENABLE_WIFI_DIRECT && CFG_ENABLE_WIFI_DIRECT_CFG_80211
 #include <linux/kernel.h>
 #include <linux/netdevice.h>
@@ -1438,7 +1446,7 @@ int mtk_p2p_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev, struct
 		ASSERT_BREAK((prGlueInfo != NULL) && (prNetDevPrivate != NULL));
 		prP2pBssInfo = GET_BSS_INFO_BY_INDEX(prGlueInfo->prAdapter, prNetDevPrivate->ucBssIdx);
 
-		if (wdev->current_bss && (prP2pBssInfo->eConnectionState == PARAM_MEDIA_STATE_DISCONNECTED)) {
+		if (mtk_wdev_is_connected(wdev) && (prP2pBssInfo->eConnectionState == PARAM_MEDIA_STATE_DISCONNECTED)) {
 			DBGLOG(P2P, WARN, "Reject this connecting request\n");
 			return -EALREADY;
 		}
