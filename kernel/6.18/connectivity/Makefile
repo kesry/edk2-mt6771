@@ -44,6 +44,7 @@ export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
 subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
 subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
 
+obj-y += btif/
 obj-y += wmt_drv/
 obj-y += wmt_chrdev_wifi/
 obj-y += bt_drv/

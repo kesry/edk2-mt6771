@@ -62,7 +62,7 @@ ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/$(MTK_PLATFORM)
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/include
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/include/clkbuf_v1
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/include/clkbuf_v1/$(MTK_PLATFORM)
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/btif/common/inc
+ccflags-y += -I$(src)/../btif/inc -I$(src)/../btif/plat_inc	# [port 6.18] vendor path does not exist
 ifeq ($(strip $(MTK_PLATFORM)), mt6735)
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci1
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/eccci1/$(MTK_PLATFORM)
