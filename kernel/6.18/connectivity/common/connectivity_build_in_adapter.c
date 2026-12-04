@@ -129,8 +129,11 @@ static inline int spm_resource_req(unsigned int user, unsigned int req_mask)
  * [port 6.18] gConEmiPhyBase / gConEmiSize are defined by
  * wmt_drv/common_main/platform/mtk_wcn_consys_hw.c and declared in its header. The vendor build keeps
  * this adapter in a separate module, so both could define them; here everything is linked into one
- * image, which made the two definitions collide. Removed here, kept there.
+ * image, which made the two definitions collide. Their home is wmt_drv, so this file only
+ * declares them.
  */
+extern phys_addr_t gConEmiPhyBase;
+extern unsigned long long gConEmiSize;
 
 phys_addr_t gGpsRsvMemPhyBase;
 EXPORT_SYMBOL(gGpsRsvMemPhyBase);
