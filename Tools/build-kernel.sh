@@ -264,10 +264,8 @@ if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" dtbs; th
 fi
 OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
 [ -f "$OUR_DTB" ] || { echo "ERROR: $OUR_DTB missing" >&2; exit 1; }
-# Experimental second board file (mt8183.dtsi as the SoC description). Shipped so
-# it can be tried on hardware; GRUB keeps booting boot/a3.dtb unless it is
-# swapped in by hand.
-OUR_DTB_MAINLINE="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-mainline.dtb"
+# The experimental mt8183.dtsi board file is still listed in the patch dtb-y, but it is
+# deliberately not staged: only boot/a3.dtb ships (see Tools/patch-bundle-dtb.sh).
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" modules
 
 
@@ -359,11 +357,10 @@ else
 fi
 ls -l "$STAGE/boot/a3.dtb"
 
-if [ -n "$OUR_DTB_MAINLINE" ] && [ -f "$OUR_DTB_MAINLINE" ]; then
-  cp "$OUR_DTB_MAINLINE" "$STAGE/boot/a3-mainline.dtb"
-  echo "== staged experimental a3-mainline.dtb =="
-  ls -l "$STAGE/boot/a3-mainline.dtb"
-fi
+# Only one device tree ships (boot/a3.dtb, see Tools/patch-bundle-dtb.sh). The
+# a3-mainline / a3-otg / a3-host / a3-stock / a3-custom variants used to be staged
+# here as well; several near-identically named DTBs in /boot made it easy to test
+# against the wrong tree.
 
 if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
   mkdir -p "$STAGE/tools"
@@ -440,8 +437,6 @@ if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
 fi
 cp -v boot/Image          "$R/boot/Image"
 cp -v boot/a3.dtb         "$R/boot/a3.dtb"
-if [ -f boot/a3-otg.dtb ]; then cp -v boot/a3-otg.dtb "$R/boot/a3-otg.dtb"; fi
-if [ -f boot/a3-host.dtb ]; then cp -v boot/a3-host.dtb "$R/boot/a3-host.dtb"; fi
 cp -v boot/config-$VER    "$R/boot/"
 cp -v boot/System.map-$VER "$R/boot/"
 mkdir -p "$R/lib/modules"

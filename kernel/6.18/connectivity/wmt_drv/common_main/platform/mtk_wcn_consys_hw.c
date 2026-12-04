@@ -339,6 +339,11 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 		return -1;
 	}
 
+	/* [port 6.18] Entry log: without it an early return below is completely silent and
+	 * the only symptom is mtk_wcn_consys_hw_init timing out on g_probe_called. */
+	WMT_PLAT_PR_INFO("probe: enter, node %s\n",
+			 pdev->dev.of_node ? pdev->dev.of_node->full_name : "(no of_node)");
+
 	wmt_allocate_connsys_emi(pdev);
 	wmt_thermal_register(pdev);
 
@@ -356,16 +361,20 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 	else
 		iRet = -1;
 
-	if (iRet)
+	if (iRet) {
+		WMT_PLAT_PR_ERR("probe: read_reg_from_dts failed (%d)\n", iRet);
 		return iRet;
+	}
 
 	if (wmt_consys_ic_ops->consys_ic_clk_get_from_dts)
 		iRet = wmt_consys_ic_ops->consys_ic_clk_get_from_dts(pdev);
 	else
 		iRet = -1;
 
-	if (iRet)
+	if (iRet) {
+		WMT_PLAT_PR_ERR("probe: clk_get_from_dts failed (%d)\n", iRet);
 		return iRet;
+	}
 
 	if (gConEmiPhyBase) {
 		pConnsysEmiStart = ioremap_nocache(gConEmiPhyBase, gConEmiSize);
