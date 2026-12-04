@@ -34,6 +34,15 @@ $(MODULE_NAME)-objs += common/connectivity_build_in_adapter.o
 $(MODULE_NAME)-objs += common/wmt_build_in_adapter.o
 
 export CONFIG_WLAN_DRV_BUILD_IN=y
+# [port 6.18] Pin the chip explicitly.
+#
+# wlan_drv_gen3/Makefile picks the WiFi HIF directory with
+#   $(filter "CONSYS_6797" ... "CONSYS_6771", $(CONFIG_MTK_COMBO_CHIP))
+# and falls back to WLAN_CHIP_ID=MT6630 (SDIO HIF, wrong chip) when that string is empty. The value
+# normally comes from the Kconfig string symbol, which is not guaranteed to be visible to the
+# sub-make. Exporting it here makes the selection deterministic, and it must stay in sync with
+# CONFIG_MTK_COMBO_CHIP_CONSYS_6771 in the defconfig.
+export CONFIG_MTK_COMBO_CHIP="CONSYS_6771"
 export CONFIG_MTK_COMBO_WIFI_HIF=axi
 export MTK_ANDROID_WMT=y
 export MTK_ANDROID_EMI=y
