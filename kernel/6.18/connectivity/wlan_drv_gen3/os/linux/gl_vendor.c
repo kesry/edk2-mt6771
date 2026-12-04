@@ -31,6 +31,14 @@
 #include <net/netlink.h>
 #include <net/cfg80211.h>
 
+/* [port 6.18] struct wireless_dev no longer carries current_bss; the link state lives in
+ * the named union u.client. Same helper as gl_cfg80211.c. */
+static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
+{
+	return !is_zero_ether_addr(wdev->u.client.connected_addr);
+}
+
+
 #include "gl_os.h"
 #include "wlan_lib.h"
 #include "gl_wext.h"
@@ -1351,7 +1359,7 @@ int mtk_cfg80211_vendor_set_rssi_monitoring(struct wiphy *wiphy, struct wireless
 	ASSERT(prGlueInfo);
 
 	if (rRSSIMonitor.enable == TRUE) {
-		if (wdev->current_bss == NULL ||
+		if (!mtk_wdev_is_connected(wdev) ||
 		    kalGetMediaStateIndicated(prGlueInfo) == PARAM_MEDIA_STATE_DISCONNECTED) {
 			DBGLOG(REQ, TRACE, "Reject Requsts to enable RSSI monitor when disconnected\n");
 			return -EINVAL;
