@@ -397,11 +397,10 @@ ssize_t bt_dbg_write(struct file *filp, const char __user *buffer, size_t count,
 int bt_dev_dbg_init(void)
 {
 	int i_ret = 0;
-	static const struct file_operations bt_dbg_fops = {
-		.owner = THIS_MODULE,
-		.read = bt_dbg_read,
-		.write = bt_dbg_write,
-	};
+	static const struct proc_ops bt_dbg_fops = {
+		.proc_read = bt_dbg_read,
+		.proc_write = bt_dbg_write,
+};
 
 	// initialize debug function struct
 	g_bt_dbg_st.trx_enable = FALSE;
