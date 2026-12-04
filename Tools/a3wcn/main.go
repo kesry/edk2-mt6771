@@ -273,8 +273,15 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 		return false
 	}
 	for _, p := range patches {
+		// With a single patch the download sequence must be 1: the driver indexes
+		// pWmtPatchInfo[seq-1] and loops 0..count-1, so declaring 1_0 (which calls itself seq 2 of 2)
+		// as the only patch would have the driver read an entry that was never filled.
+		seq := p.Seq()
+		if len(patches) == 1 {
+			seq = 1
+		}
 		info := wmt.PatchInfo{
-			DownloadSeq: uint32(p.Seq()),
+			DownloadSeq: uint32(seq),
 			Address:     p.TargetAddress(),
 		}
 		copy(info.PatchName[:], filepath.Base(p.Name))
@@ -283,7 +290,7 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 			return false
 		}
 		log.Printf("  patch seq %d -> %s @ %x %x %x %x",
-			p.Seq(), filepath.Base(p.Name),
+			seq, filepath.Base(p.Name),
 			info.Address[0], info.Address[1], info.Address[2], info.Address[3])
 	}
 	return true
