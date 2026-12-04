@@ -858,7 +858,20 @@ static MTK_WCN_BOOL consys_conn_pwr_sta(VOID)
  * Unlike the vendor the wait is bounded and does not fail the power-on: if it never
  * asserts, BT must keep working, so this logs and continues.
  */
-#define CONSYS_TOP2_ACK_POLL	10000	/* x 10 us = 100 ms */
+/*
+ * [A3] The vendor does not time out here at all - it loops on bit 30 of 0x1000632c until it sets:
+ *
+ *   value = CONSYS_TOP2_PWR_ON_ACK_BIT & CONSYS_REG_READ(spm_base + TOP1_PWR_CTRL_OFFSET);
+ *   while (value == 0) value = ...;
+ *
+ * This port gave it 100 ms and moved on, and the device log shows the timeout firing on every boot
+ * while everything downstream of it (the WLAN HIF window at 0x180f0000) reads zero. TOP2 is a second
+ * power domain in CONSYS; if it never comes up, the WLAN half of the subsystem stays unclocked, which
+ * is exactly what a WCIR of 0.00000000 looks like.
+ *
+ * 2 s instead of 100 ms, and the last value is logged either way so the wait is measurable.
+ */
+#define CONSYS_TOP2_ACK_POLL		200000	/* x 10 us = 100 ms */
 
 /*
  * [A3] Partial reset of the CONNSYS MCU: isolation plus reset, no power gating.
