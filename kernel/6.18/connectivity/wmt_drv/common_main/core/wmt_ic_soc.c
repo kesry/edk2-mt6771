@@ -1326,7 +1326,34 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * unresponsive - which is exactly the 'wmt reset: evt len err(rx:0, exp:5)' this
 	 * port has been hitting.
 	 */
+	/*
+	 * [port 6.18] Let the MCU settle before the reset that starts the patched image.
+	 *
+	 * Both patches now download completely (315 fragments ending at 72 bytes, 230 ending at 284) and
+	 * the ROM closes the download window, but the very next command - the wmt reset in init_table_3 -
+	 * goes unanswered and cpupcr stays at 0x1170, the ROM idle loop. The previous port of this phone
+	 * measured the same thing and answered it with a quiet window: no STP traffic, no register reads
+	 * and no logging for 150 ms after the last patch, then continue. Its note credits that window,
+	 * rather than any protocol change, for getting past this point.
+	 *
+	 * The reset is retried once on top of that: it is the command that makes the MCU leave the ROM,
+	 * so losing it costs the whole power-on.
+	 */
+#ifndef A3_PATCH_SETTLE_MS
+#define A3_PATCH_SETTLE_MS 150
+#endif
+
+	if (A3_PATCH_SETTLE_MS > 0) {
+		WMT_INFO_FUNC("settling %d ms after the patch set before the reset\n", A3_PATCH_SETTLE_MS);
+		osal_sleep_ms(A3_PATCH_SETTLE_MS);
+	}
+
 	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+	if (iRet) {
+		WMT_WARN_FUNC("init_table_3 fail(%d), retrying once\n", iRet);
+		osal_sleep_ms(A3_PATCH_SETTLE_MS);
+		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+	}
 	if (iRet) {
 		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
 		return -8;
