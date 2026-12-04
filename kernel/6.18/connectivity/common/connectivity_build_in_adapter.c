@@ -54,7 +54,8 @@
 #if defined(CONFIG_MTK_PMIC_CHIP_MT6359P)
 #include <pmic_api_buck.h>
 #endif
-#include <upmu_common.h>
+/* [port 6.18] mainline has no vendor <upmu_common.h>; the two upmu exports below are
+ * only a bridge for the stock PMIC driver and nothing in this tree calls them. */
 
 /* MMC */
 #include <linux/mmc/card.h>
@@ -271,7 +272,9 @@ EXPORT_SYMBOL(connectivity_export_pmic_get_register_value);
 void connectivity_export_upmu_set_reg_value(unsigned int reg,
 		unsigned int reg_val)
 {
-	upmu_set_reg_value(reg, reg_val);
+	/* [port 6.18] no upmu API on mainline; kept as an exported no-op for ABI shape. */
+	(void)reg;
+	(void)reg_val;
 }
 EXPORT_SYMBOL(connectivity_export_upmu_set_reg_value);
 

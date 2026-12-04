@@ -135,7 +135,6 @@ static struct mutex vcore_mutex;
 static struct file *filp;
 static uid_t orgfsuid;
 static gid_t orgfsgid;
-static mm_segment_t orgfs;
 
 static PUINT_8 apucFwPath[] = {
 	//#ifdef OPLUS_FEATURE_WIFI_RUSUPGRADE
@@ -235,8 +234,6 @@ WLAN_STATUS kalFirmwareOpen(IN P_GLUE_INFO_T prGlueInfo)
 
 	ASSERT(prGlueInfo);
 
-	orgfs = get_fs();
-	set_fs(get_ds());
 
 	/* Get FW name table */
 	if (ucMaxEcoVer < ucCurEcoVer)
@@ -1182,7 +1179,7 @@ kalIndicateStatusAndComplete(IN P_GLUE_INFO_T prGlueInfo, IN WLAN_STATUS eStatus
 			/* CFG80211 Indication */
 			if (eStatus == WLAN_STATUS_ROAM_OUT_FIND_BEST) {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
-				rRoamInfo.bss = bss;
+				rRoamInfo.links[0].bss = bss;
 				rRoamInfo.req_ie = prGlueInfo->aucReqIe;
 				rRoamInfo.req_ie_len = prGlueInfo->u4ReqIeLength;
 				rRoamInfo.resp_ie = prGlueInfo->aucRspIe;
@@ -1467,7 +1464,7 @@ kalIndicateStatusAndComplete(IN P_GLUE_INFO_T prGlueInfo, IN WLAN_STATUS eStatus
 			cfg80211_chandef_create(&chan, prChannel, NL80211_CHAN_HT20);
 
 			/* CFG80211 indication */
-			cfg80211_ch_switch_notify(prGlueInfo->prDevHandler, &chan);
+			cfg80211_ch_switch_notify(prGlueInfo->prDevHandler, &chan, 0);
 		}
 	default:
 		break;
@@ -3625,9 +3622,9 @@ VOID kalOsTimerInitialize(IN P_GLUE_INFO_T prGlueInfo, IN PVOID prTimerHandler)
 
 	ASSERT(prGlueInfo);
 
-	timer_setup(&(prGlueInfo->tickfn), NULL, 0);
-	prGlueInfo->tickfn.function = prTimerHandler;
-	prGlueInfo->tickfn.data = (unsigned long)prGlueInfo;
+	/* [port 6.18] struct timer_list has no .data since 6.15; the callback finds its own
+	 * context with from_timer() instead. */
+	timer_setup(&(prGlueInfo->tickfn), (void (*)(struct timer_list *))prTimerHandler, 0);
 }
 
 /* Todo */
@@ -3726,10 +3723,10 @@ UINT_32 kalRandomNumber(VOID)
  * \retval (none)
  */
 /*----------------------------------------------------------------------------*/
-VOID kalTimeoutHandler(unsigned long arg)
+VOID kalTimeoutHandler(struct timer_list *t)
 {
 
-	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T) arg;
+	P_GLUE_INFO_T prGlueInfo = from_timer(prGlueInfo, t, tickfn);
 
 	ASSERT(prGlueInfo);
 
@@ -4207,11 +4204,8 @@ UINT_8 kalGetRsnIeMfpCap(IN P_GLUE_INFO_T prGlueInfo)
 struct file *kalFileOpen(const char *path, int flags, int rights)
 {
 	struct file *filp = NULL;
-	mm_segment_t oldfs;
 	int err = 0;
 
-	oldfs = get_fs();
-	set_fs(get_ds());
 	filp = filp_open(path, flags, rights);
 	if (IS_ERR(filp)) {
 		err = PTR_ERR(filp);
@@ -4227,11 +4221,8 @@ VOID kalFileClose(struct file *file)
 
 UINT_32 kalFileRead(struct file *file, unsigned long long offset, unsigned char *data, unsigned int size)
 {
-	mm_segment_t oldfs;
 	int ret;
 
-	oldfs = get_fs();
-	set_fs(get_ds());
 
 	ret = vfs_read(file, data, size, &offset);
 
@@ -4240,11 +4231,8 @@ UINT_32 kalFileRead(struct file *file, unsigned long long offset, unsigned char 
 
 UINT_32 kalFileWrite(struct file *file, unsigned long long offset, unsigned char *data, unsigned int size)
 {
-	mm_segment_t oldfs;
 	int ret;
 
-	oldfs = get_fs();
-	set_fs(get_ds());
 
 	ret = vfs_write(file, data, size, &offset);
 
@@ -5388,7 +5376,7 @@ INT_32 kalHaltLock(UINT_32 waitMs)
 #ifndef MTK_WCN_BUILT_IN_DRIVER
 			KERNEL_show_stack(rHaltCtrl.owner, NULL);
 #else
-			show_stack(rHaltCtrl.owner, NULL);
+			show_stack(rHaltCtrl.owner, NULL, KERN_INFO);
 #endif
 		}
 		return i4Ret;
