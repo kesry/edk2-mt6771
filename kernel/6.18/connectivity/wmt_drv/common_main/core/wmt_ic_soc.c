@@ -3031,6 +3031,30 @@ patch_download:
 		WMT_DBG_FUNC("wmt_core: write fragSeq(%d) size(%lu, %d) ok\n",
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
 
+		/*
+		 * [port 6.18] The last fragment is not acknowledged.
+		 *
+		 * Measured on this device: 314 fragments of 1005 bytes each, every one answered with a
+		 * 5-byte WMT_PATCH_EVT, then the 99-byte remainder (patch body 314094 = 314*1000 + 94)
+		 * and silence. The ROM consumes the final fragment to apply the patch and jumps into
+		 * the patched code, so there is nothing to wait for.
+		 *
+		 * This is the path MT6771 takes (OPT_NORMAL_PATCH_DWN_2 -> mtk_wcn_soc_normal_patch_dwn);
+		 * the equivalent skip exists in mtk_wcn_soc_patch_dwn() for the MULTI_PATCH variant.
+		 *
+		 * A late event cannot desynchronise the next command: wmt_ctrl_tx() drains the WMT RX
+		 * queue before every transmission.
+		 */
+		if (fragSeq == (fragNum - 1)) {
+			WMT_INFO_FUNC("last fragment (seq %u, %u bytes) sent; ROM applies the patch\n",
+				      (unsigned int)fragSeq, (unsigned int)fragSize);
+			/* let the ROM write the patch into place and start executing it */
+			osal_sleep_ms(100);
+			offset += patchSizePerFrag;
+			++fragSeq;
+			break;
+		}
+
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
