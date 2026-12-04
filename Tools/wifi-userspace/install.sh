@@ -25,12 +25,16 @@ set -eu
 PACKAGE_VERSION='@VERSION@'
 
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
-ROOT=${ROOT:-}
+# Always an absolute path with a trailing slash. Leaving it empty used to make every
+# destination relative ($ROOT + "usr/sbin/a3wcn"), so running the installer from inside the
+# unpacked package tried to copy the binary onto itself.
+ROOT=${ROOT:-/}
 case "$ROOT" in
   */) ;;
-  "") ;;
   *) ROOT="$ROOT/" ;;
 esac
+STAGING=0
+[ "$ROOT" = "/" ] || STAGING=1
 
 SERVICE=a3-wifi.service
 BIN_DST="${ROOT}usr/sbin/a3wcn"
@@ -59,15 +63,14 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 have_systemd() {
-  [ -z "$ROOT" ] || return 1
+  [ "$STAGING" = 0 ] || return 1
   command -v systemctl >/dev/null 2>&1 || return 1
   [ -d /run/systemd/system ] || return 1
 }
 
 as_root() {
-  if [ -z "$ROOT" ]; then
-    [ "$(id -u)" = 0 ] || die "must run as root (or set ROOT= to stage into a directory)"
-  fi
+  [ "$STAGING" = 1 ] && return 0
+  [ "$(id -u)" = 0 ] || die "must run as root (or set ROOT=<dir> to stage into a directory)"
 }
 
 # ---------------------------------------------------------------------------
