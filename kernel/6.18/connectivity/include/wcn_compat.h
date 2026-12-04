@@ -93,4 +93,14 @@ static inline int wcn_sched_setscheduler(struct task_struct *p, int policy,
 }
 #define sched_setscheduler(p, policy, param) wcn_sched_setscheduler(p, policy, param)
 
+/*
+ * FB_EVENT_BLANK: the framebuffer blank notifier event was dropped from mainline fb.h, while
+ * struct fb_event and fb_register_client are still there. The three vendor callbacks that watch it
+ * only log a line when the screen goes blank, so restoring the old constant is enough; on mainline
+ * the event simply never fires.
+ */
+#ifndef FB_EVENT_BLANK
+#define FB_EVENT_BLANK 0x09
+#endif
+
 #endif /* _WCN_COMPAT_H */
