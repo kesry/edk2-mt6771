@@ -1,0 +1,252 @@
+# WiFi 移植卡点记录（2026-12-05）
+
+主线 6.18.58 + EDK2/UEFI，OPPO A3（PADT00，MT6771 + MT6631 A-die `0x0788`）。
+目标：`wlan0` 起来，能扫描、能关联。
+
+本文只记录**当前状态**和**卡点**，以及**已经排除了什么**，避免重复试错。
+历史实验流水在 `test/a3-wifi-lab/experiments.md`（旧移植时期）。
+
+---
+
+## 1. 当前状态
+
+| 阶段 | 状态 |
+|---|---|
+| CONSYS 平台驱动 probe | ✅ 完成 |
+| 芯片 id 识别（`0x0788` / 平台 `0x6771`） | ✅ 完成 |
+| `/dev/wmtdetect`、`/dev/stpwmt`、`/dev/wmtWifi` | ✅ 创建 |
+| 模块初始化（common / BT / WLAN chrdev） | ✅ 完成 |
+| wiphy 注册、`wlan0` 设备节点注册路径 | ✅ 完成（`Create wireless device success`）|
+| CONSYS 上电（SPM 寄存器路径） | ✅ 完成 |
+| ROM patch 下载 | ✅ 两个补丁都能下完（315 片 + 230 片）|
+| **补丁应用后的 MCU** | ❌ **不再应答任何 WMT 命令** |
+| WLAN 固件下载（`wlanAdapterStart` / `WIFI_RAM_CODE_6759`）| ❌ 从未到达 |
+| `wlan0` 出现 | ❌ |
+
+**一句话卡点**：补丁全部下发成功、MCU 还活着，但之后不再响应 WMT，
+所以上电流程走不完，WLAN 固件加载从未开始。
+
+---
+
+## 2. 卡点的准确形态
+
+最后几轮实测（`dea80cc` 之后）稳定复现：
+
+```
+ROMv4 header 50 bytes for chip 0x788
+patch 0 of 2: final fragment flagged MIDDLE, window stays open
+patch dwn:0 frag(315, 72) ok          <- 1_1 → 0xf0078000
+patch dwn:0 frag(230, 284) ok         <- 1_0 → 0x00098000
+init_table_3 fail(-1)                 <- WMT reset 无应答
+cpupcr = 0x00001170                   <- ROM 空闲循环（MCU 活着）
+WCIR (0x180f0000) = 0                 <- WLAN HIF 未就绪
+```
+
+关键点：
+
+- `cpupcr = 0x1170` → MCU 在 **ROM** 里，不是在补丁代码里（说明补丁没被跳进去执行）
+- `cpupcr = 0` / `0xF00B1C3E` 等其它值在别的配置下出现过（见第 4 节表格）
+- 所有后续 WMT 命令（`set_mcuclk_table_4`、`set_chipid_script`、coex、校准）全部 2 秒超时
+
+---
+
+## 3. 已确认"不是问题"的部分（不要重复排查）
+
+| 项目 | 结论 | 依据 |
+|---|---|---|
+| STP / BTIF 传输 | 正常 | 545+ 分片逐个 ACK，序列号严格对应 |
+| CONSYS 供电与时钟 | **正常** | `cpupcr` 会变化；裸 ROM 能完整应答 reset + chipid |
+| ROM 版本匹配 | 匹配 | `ic info: SOC_CONSYS.E1 (0x8a00/0x8a00, HWVER:0x8a00, patch_ext:_e1)` |
+| 补丁文件内容 | 与原厂逐字节相同 | `vfw/` 对比 |
+| `options` | 正确（含 `OPT_PATCH_CHECKSUM`）| `options = 0x28436b5` |
+| 补丁序号 / 地址来源 | 与内核一致 | 驱动 `wmt_ctrl_get_patch_info()` 原样拷贝用户态 `addRess[4]` |
+| 地址字节序 | 小端，正确 | 1_1 落点 EMI+0x78000 与文件逐字节吻合 |
+| EMI 偏移宏 | **不是 shim** | `EXP_APMEM_*` 定义在 `mtk_wcn_consys_hw.h:171-175`，值真实 |
+| EMI remap 代码 | 已编译且执行 | `consys_emi_set_remapping_reg`，日志有 dump |
+| `pda_dl_patch_flag` | MT6771 不设置（=0，normal 模式正确）| 只有 6873/6853/6785/6779/6768 设 1 |
+| `CFG_WMT_MULTI_PATCH` | =1，multi-patch 路径正确 | `wmt_ic_soc.c:74` |
+| 平台文件与参考树差异 | **仅 `OPT_PATCH_CHECKSUM` 一位**（已修）| 全树对比 |
+
+> 全树对比：connectivity 392 个文件，android10 与 android11 只差 4 个
+> （`wmt_conf.c/.h`、`wmt_ic_soc.c`、`platform/mt6771.c`），全部已对齐。
+
+---
+
+## 4. 已经试过并失败的组合（不要再试）
+
+| 实验 | 结果 | 结论 |
+|---|---|---|
+| 头长 28（厂商默认）| `EMI+0x78000 = 0x000081CC`（头部被当代码）| 错误 |
+| 头长 30（28+2 校验和）| 同上，偏移 2 字节 | 错误 |
+| **头长 50（48+2）** | 两片都能下完 | ✅ **正确，已保留** |
+| 末片 flag 全用 0x3（厂商）| 补丁 1 落地即应用，补丁 2 地址命令被忽略 | 见下 |
+| 末片 flag 非末片用 0x2（保持窗口）| 两片都下完，但 reset 无应答 | 见下 |
+| 补丁后静默 150 ms | `cpupcr` 从 0x1170 变 0x16690，仍不应答 | 失败 |
+| 补丁后 `mtk_wcn_stp_flush_context()` | 仍不应答 | 失败 |
+| 每补丁后 reset（per-patch reset）| `init_table_3 fail` / `wmt reset: evt len err(rx:0, exp:5)` | **早期已试过，失败** |
+| 交换两个补丁地址 | 两片都下完，`cpupcr=0` MCU 停住 | 失败 |
+| 地址低字节不清零 | 补丁 2 下载失败（固件拒收地址命令）| 失败 |
+| 反向下载顺序 | 无效果（驱动按每片声明的 `seq` 索引，与列表顺序无关）| 无效开关 |
+| 只下 1_1 | 无固件断言，`cpupcr=0x19DE`（ROM），但上电完不成 | — |
+| 只下 1_0 | 无固件断言，`cpupcr=0xF5C813F0`（未知区域）| — |
+| 跳过补丁下载 | 裸 ROM 全通（证明环境健康），但 WLAN 固件加载仍需 MCU 应答 | 不可行（用户已确认）|
+| `sw_init` 失败后继续 | 能继续，但后续命令仍超时，`wlanAdapterStart` 仍不出现 | 失败 |
+
+---
+
+## 5. 关键实测数据（供后续分析）
+
+### 5.1 补丁文件结构（本地逐字节解出）
+
+```
+偏移 0..15   日期 ASCII "20200623094326a"
+偏移 16..19  平台 "1803"
+偏移 20..21  HwVer 0x008a
+偏移 22..23  SwVer 0x008a
+偏移 24..27  u4PatchAddr（低字节 = count<<4|seq：1_1=0x21，1_0=0x22）
+偏移 28..31  u4PatchType
+偏移 32..47  u4CRC[4]
+偏移 48..49  校验和（1_1 为 7f ff）
+偏移 50..    正文（1_1 首字 0x60500096）
+```
+
+| 文件 | 大小 | 正文（-50）| 分片 |
+|---|---|---|---|
+| `ROMv4_be_patch_1_1_hdr.bin` | 314122 | 314072 | 315（末片 72）|
+| `ROMv4_be_patch_1_0_hdr.bin` | 229334 | 229284 | 230（末片 284）|
+
+### 5.2 固件崩溃报告（早期、头长错误时）
+
+STP 头校验失败时解析器会丢弃后续字节，已在 `stp_core.c` 加了"重同步后 dump 4 块"，
+解出的固件报告：
+
+```
+<ASSERT> patch/sys
+id=0x0 WMT , isr=0x0, irq=0xC, lr=0x9D954, sp=0x2097590
+{assert_type=5} Dump=50 {ast_t=...} {LP=0xF00B497C} {ITYPE=0x3} {EVA=0xAE1AA} {PC=0x5090}
+```
+
+- `ITYPE=3` = Prefetch Abort
+- `EVA=0xAE1AA` 落在补丁 1_0 区间（0x98000..0xD1F48）
+- `LP=0xF00B497C` 落在补丁 1_1 区（0xf0078000+0x3C97C）
+
+> 这些是**头长错误时期**的数据。头长修成 50 之后不再出现该断言，
+> 但换成了"MCU 不应答"。
+
+### 5.3 相关寄存器
+
+| 寄存器 | 含义 | 观察值 |
+|---|---|---|
+| `0x18070160` | MCU cpupcr | 随配置变化：`0x1170`（ROM 空闲）、`0xF00B1C3E`（补丁体内）、`0`（停住）、`0x14F0E`（裸 ROM）|
+| `0x180f0000` | WCIR（WLAN HIF 窗口）| 一直是 `0`，WLAN 从未就绪 |
+| `0x1000632c` | CONN_PWR_CON | `0x10D`：PWR_ON/ON_2ND 置位、CLK_DIS 清零、复位释放 |
+
+---
+
+## 6. 唯一还没走过的路径
+
+内核里有**两条补丁下载路径**，我们一直用第一条：
+
+| 路径 | 头格式 | 地址来源 | 用过 |
+|---|---|---|---|
+| `mtk_wcn_soc_patch_dwn(index)`（multi-patch，`CFG_WMT_MULTI_PATCH=1`）| `WMT_PATCH` 28 字节 | **用户态提供** | ✅ 一直用 |
+| **`mtk_wcn_soc_rom_patch_dwn()`**（`CFG_WMT_MULTI_PATCH=0`）| **`struct wmt_rom_patch` 48 + 2 = 50** | **文件自身** | ❌ 从未 |
+
+第二条路径的特征与我们实测的**完全吻合**：
+
+- 头长天然是 50 字节
+- 地址来自文件自身，不依赖用户态
+- 按驱动类型（BT/GPS/FM）逐个下载，而不是把两片塞进同一个下载窗口
+
+对应原厂 `wmt_launcher` 里的另一套接口（已从二进制中逆向出）：
+
+```
+WMT_IOCTL_SET_ROM_PATCH_INFO
+struct wmt_rom_patch_info { UINT32 type; UINT8 addRess[4]; UINT8 patchName[256]; }
+字符串 "srh_rom_patch"、"rom patch type = [%d]"
+```
+
+**待做**：
+
+1. 内核：`CFG_WMT_MULTI_PATCH=0`，让 `sw_init` 走 `mtk_wcn_soc_rom_patch_dwn()`
+2. 用户态：`a3wcn` 实现 `srh_rom_patch` 应答（`SET_ROM_PATCH_INFO`，带 `type` 字段）
+3. 编译 → 刷机 → 测试
+
+---
+
+## 7. 原厂二进制逆向结论（`/workspace/test/android/extracted/bin/wmt_launcher`）
+
+| 发现 | 说明 |
+|---|---|
+| `srh_patch` **和** `srh_rom_patch` | 两套询问，内核侧对应 `wmt_ctrl_get_patch_info` / `wmt_ctrl_get_rom_patch_info` |
+| `WMT_IOCTL_SET_PATCH_INFO` → `{seq, addRess[4], patchName[256]}` | 与 `a3wcn` **完全一致** ✅ |
+| `WMT_IOCTL_SET_ROM_PATCH_INFO` → `{type, addRess[4], patchName[256]}` | **未实现** ❌ |
+| `patch info:0x%02x ×8` / `read patch info ×4` | 日志输出格式，非结构差异 |
+| `/system/vendor/firmware/WMT.cfg` | 我们的 `/lib/firmware/WMT_SOC.cfg` 内容与原厂逐字节相同 ✅ |
+
+---
+
+## 8. 代码中所有可回退的实验开关
+
+文件：`kernel/6.18/connectivity/wmt_drv/common_main/core/wmt_ic_soc.c`
+
+| 开关 | 当前值 | 作用 |
+|---|---|---|
+| `A3_ROMV4_HDR_LEN` | **1** | 芯片 `0x0788` 用 50 字节头长（**必须保持 1**）|
+| `A3_HOLD_DOWNLOAD_WINDOW` | 0 | 1=非末片末片用 flag 0x2 保持下载窗口 |
+| `A3_PATCH_BEST_EFFORT` | 1 | 第 2 片失败不中断上电 |
+| `A3_RESET_BEST_EFFORT` | 1 | `init_table_3` 失败不中断上电 |
+| `A3_PER_PATCH_RESET` | **0** | 1=每补丁后 reset（**已实测失败，勿开**）|
+| `A3_PATCH_SETTLE_MS` | 150 | 补丁后静默时长 |
+| `A3_STP_RESYNC_AFTER_PATCH` | 1 | 补丁后 flush STP 上下文（与 per-patch reset 互斥）|
+| `A3_SKIP_PATCH_DOWNLOAD` | **0** | 1=跳过补丁（**诊断用，勿留 1**）|
+| `A3_SKIP_MCUCLK_TABLE_4` | 1 | 跳过 `set_mcuclk_table_4` |
+
+`wmt_drv/common_main/core/wmt_core.c`：`A3_SW_INIT_BEST_EFFORT` = 1
+
+用户态（`Tools/a3wcn`）环境变量开关：
+
+| 变量 | 作用 |
+|---|---|
+| `A3WCN_PATCH_ONLY=<名字片段>` | 只声明一个补丁 |
+| `A3WCN_PATCH_SWAP_ADDR=1` | 交换两个补丁地址（默认关）|
+| `A3WCN_PATCH_RAW_ADDR=1` | 地址低字节不清零（默认关）|
+| `A3WCN_PATCH_ORDER=reverse` | **无效**（驱动按声明 seq 索引，与列表顺序无关）|
+
+---
+
+## 9. 测试环境备忘
+
+- 设备：OPPO A3，内核/用户态通过内核包 + `a3-wifi-userspace` 包安装
+- **每次实验必须重启**：驱动把补丁表保存在内核态，同一次开机内多次 bringup 会复用上一次的
+  `patch_num`/地址，导致实验无效（已因此白跑两轮）
+- 实验前先 `systemctl disable --now a3-wifi.service`，避免服务抢先执行 bringup
+- **连续推送会互相取消** CI（`cancel-in-progress`）；推送后应等最新一次运行结束
+- git 推送经常超时：`git config http.version HTTP/1.1` 后可通，必要时 5~10 次重试
+- dmesg 环形缓冲会被超时日志刷掉，早期日志用 `journalctl -k -b 0` 取
+
+常用测试命令：
+
+```sh
+dmesg -C
+timeout 200 a3wcn bringup -t 150s > /tmp/b.log 2>&1; echo "exit=$?"
+journalctl -k -b 0 --no-pager | grep -iE "ROMv4 header|patch dwn|init_table_3|set_chipid|chunk after STP resync" | tail -14
+busybox devmem 0x18070160 32     # cpupcr
+busybox devmem 0x180f0000 32     # WCIR
+ip link show wlan0
+```
+
+---
+
+## 10. 关键代码位置
+
+| 内容 | 位置 |
+|---|---|
+| ROM patch 下载（multi）| `connectivity/wmt_drv/common_main/core/wmt_ic_soc.c` → `mtk_wcn_soc_normal_patch_dwn()` |
+| ROM patch 下载（ROM 路径）| 同文件 → `mtk_wcn_soc_rom_patch_dwn()` |
+| 上电主流程 | 同文件 → `mtk_wcn_soc_sw_init()` |
+| 补丁信息提交给驱动 | `wmt_drv/common_main/core/wmt_ctrl.c:601` → `wmt_ctrl_get_patch_info()` |
+| ROM 补丁信息 | 同文件 → `wmt_ctrl_get_rom_patch_info()` |
+| CONSYS 上电控制（SPM）| `platform/mt6771.c` → `consys_hw_power_ctrl()` |
+| 用户态 patch 提交 | `Tools/a3wcn/main.go` → `servePatch()` |
+| 用户态 patch 解析 | `Tools/a3wcn/wmt/wmt.go` → `LoadPatchSet()` / `TargetAddress()` |
