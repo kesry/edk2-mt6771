@@ -871,7 +871,13 @@ static MTK_WCN_BOOL consys_conn_pwr_sta(VOID)
  *
  * 2 s instead of 100 ms, and the last value is logged either way so the wait is measurable.
  */
-#define CONSYS_TOP2_ACK_POLL		200000	/* x 10 us = 100 ms */
+/*
+ * [A3] Stock does not have this wait at all: "top2" does not appear anywhere in the stock
+ * wmt_drv.ko string table (0 hits), so the TOP2 power-ack polling belongs to another chip
+ * variant and was copied in here from mt6765/mt6761. Keeping it short costs nothing and
+ * removes 2 s of noise from every power-on.
+ */
+#define CONSYS_TOP2_ACK_POLL		10000	/* x 10 us = 100 ms; stock has no such wait */	/* x 10 us = 100 ms */
 
 /*
  * [A3] Partial reset of the CONNSYS MCU: isolation plus reset, no power gating.
