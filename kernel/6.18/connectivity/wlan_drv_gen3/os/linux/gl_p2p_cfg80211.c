@@ -37,12 +37,6 @@
 
 #include "config.h"
 
-/* [port 6.18] wireless_dev no longer carries current_bss; the link state lives in the named
- * union u.client. Same helper as gl_cfg80211.c and gl_vendor.c. */
-static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
-{
-	return !is_zero_ether_addr(wdev->u.client.connected_addr);
-}
 
 
 #if CFG_ENABLE_WIFI_DIRECT && CFG_ENABLE_WIFI_DIRECT_CFG_80211
@@ -55,6 +49,13 @@ static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
 #include "precomp.h"
 #include "gl_cfg80211.h"
 #include "gl_p2p_ioctl.h"
+
+/* [port 6.18] wireless_dev no longer carries current_bss; the link state lives in the named
+ * union u.client. Same helper as gl_cfg80211.c and gl_vendor.c. */
+static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
+{
+	return !is_zero_ether_addr(wdev->u.client.connected_addr);
+}
 
 #ifdef __GNUC__
 #pragma GCC diagnostic ignored "-Wformat"
