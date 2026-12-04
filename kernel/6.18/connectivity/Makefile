@@ -45,6 +45,19 @@ export CONFIG_WLAN_DRV_BUILD_IN=y
 # sub-make. Exporting it here makes the selection deterministic, and it must stay in sync with
 # CONFIG_MTK_COMBO_CHIP_CONSYS_6771 in the defconfig.
 export CONFIG_MTK_COMBO_CHIP="CONSYS_6771"
+
+# [port 6.18] The SoC name. Android builds pass these, and wmt_drv/Makefile turns them into
+# CONNSYS_PLATFORM, which selects the platform object:
+#
+#     CONNSYS_PLATFORM := $(TARGET_BOARD_PLATFORM_WMT)   -> common_main/platform/mt6771.o
+#     MTK_PLATFORM     := $(MTK_PLATFORM_WMT)            -> an include path, and the mt6735 checks
+#
+# With neither set, CONNSYS_PLATFORM is empty, mt6771.o is never built, and everything it provides
+# resolves to the __weak stubs in mtk_wcn_consys_hw.c - the platform driver never probes, the IC ops
+# table is NULL, and COMBO_IOCTL_GET_SOC_CHIP_ID returns 0 with
+# "mtk_wcn_get_consys_ic_ops: Does not support on combo" in dmesg.
+export MTK_PLATFORM_WMT=mt6771
+export TARGET_BOARD_PLATFORM_WMT=mt6771
 export CONFIG_MTK_COMBO_WIFI_HIF=axi
 export MTK_ANDROID_WMT=y
 export MTK_ANDROID_EMI=y
