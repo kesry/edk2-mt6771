@@ -234,9 +234,19 @@ ifeq ($(findstring evb, $(MTK_PROJECT)), evb)
 ccflags-y += -D CFG_WMT_EVB
 endif
 
-ifneq ($(filter "CONSYS_%",$(CONFIG_MTK_COMBO_CHIP)),)
-$(MODULE_NAME)-objs += common_main/platform/$(CONNSYS_PLATFORM).o
+# [port 6.18] The platform object used to be added only when CONNSYS_PLATFORM was
+# non-empty, and that variable comes from the Android build system (TARGET_BOARD_PLATFORM_WMT /
+# MTK_PLATFORM_WMT). A mainline build sets neither, so the object was silently left out and every
+# function mt6771.c provides fell back to the __weak stubs in mtk_wcn_consys_hw.c: no platform
+# driver, no probe, IC ops NULL, COMBO_IOCTL_GET_SOC_CHIP_ID returning 0.
+#
+# Default it explicitly and always add the object, so a missing variable can no longer drop the
+# whole platform layer without a word.
+ifeq ($(CONNSYS_PLATFORM),)
+CONNSYS_PLATFORM := mt6771
 endif
+$(warning [A3] CONNSYS_PLATFORM=$(CONNSYS_PLATFORM) MTK_PLATFORM=$(MTK_PLATFORM) COMBO_CHIP=$(CONFIG_MTK_COMBO_CHIP))
+$(MODULE_NAME)-objs += common_main/platform/$(CONNSYS_PLATFORM).o
 
 #$(MODULE_NAME)-objs += common_main/platform/wmt_plat_stub.o
 $(MODULE_NAME)-objs += common_main/platform/wmt_plat_alps.o
