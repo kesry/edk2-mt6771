@@ -1,4 +1,46 @@
 # SPDX-License-Identifier: GPL-2.0
-obj-$(CONFIG_MTK_WCN_CONSYS) += btif/ common/ adaptor/
-obj-$(CONFIG_MTK_WCN_GEN3) += wlan/gen3/
-obj-$(CONFIG_MTK_WCN_BT_HCI) += bt/
+#
+# MediaTek MT6771 / MT6631 connectivity stack, ported from the working
+# Android 11 vendor tree (Winkmoon/android_kernel_xinran_oppo_mt6771) to
+# mainline 6.18.
+#
+# The vendor Makefile pulled headers from drivers/misc/mediatek/{base,include,eccci},
+# which mainline does not have. The shims that replace them live in this
+# directory's include/ folder; everything else is the vendor build.
+#
+ifneq ($(KERNELRELEASE),)
+
+# --- mainline replacements for the vendor include paths -------------------
+subdir-ccflags-y += -I$(srctree)/
+subdir-ccflags-y += -I$(src)
+subdir-ccflags-y += -I$(src)/include
+subdir-ccflags-y += -I$(srctree)/drivers/clk/mediatek/
+subdir-ccflags-y += -I$(srctree)/drivers/pinctrl/mediatek/
+subdir-ccflags-y += -I$(srctree)/drivers/mmc/core
+subdir-ccflags-y += -include $(src)/include/wcn_compat.h
+
+# --- the vendor build variables ------------------------------------------
+MODULE_NAME := connadp
+obj-y += $(MODULE_NAME).o
+$(MODULE_NAME)-objs += common/connectivity_build_in_adapter.o
+$(MODULE_NAME)-objs += common/wmt_build_in_adapter.o
+
+export CONFIG_WLAN_DRV_BUILD_IN=y
+export CONFIG_MTK_COMBO_WIFI_HIF=axi
+export MTK_ANDROID_WMT=y
+export MTK_ANDROID_EMI=y
+export ADAPTOR_OPTS=CONNAC
+export WIFI_IP_SET=1
+export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
+
+subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
+subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
+
+obj-y += wmt_drv/
+obj-y += wmt_chrdev_wifi/
+obj-y += bt_drv/
+obj-y += gps_drv/
+obj-y += fmradio_drv/
+obj-y += wlan_drv_gen3/
+
+endif
