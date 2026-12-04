@@ -112,6 +112,23 @@ static int a3_tune_key(const char *key)
  *
  * Clearing it at load means each boot starts from the chip's real state.
  */
+/*
+ * [A3] Re-read the tune file. Called on every CONSYS power-on so a configuration experiment
+ * needs no reboot:
+ *
+ *     echo 0 > /dev/wmtWifi      # func_off -> CONSYS powers down
+ *     vi /lib/firmware/A3_WMT.conf
+ *     echo 1 > /dev/wmtWifi      # func_on  -> sw_init re-reads and re-delivers
+ *
+ * Only the run-time tune is re-read this way. WMT_SOC.cfg is parsed once by wmt_conf init at
+ * module load, so co_clock_flag still needs a real reboot.
+ */
+void a3_tune_reload(void)
+{
+	g_a3_tune.loaded = 0;
+	a3_tune_load();
+}
+
 static void a3_clear_emi_assert_flag(void)
 {
 	UINT32 flag = 0xffffffff;

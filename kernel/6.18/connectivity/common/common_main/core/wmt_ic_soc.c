@@ -43,6 +43,9 @@
 #include "wmt_lib.h"
 #include "stp_core.h"
 #include "mtk_wcn_consys_hw.h"
+
+/* [A3] defined in wcn_launcher.c (same module): re-read the tune file. */
+extern void a3_tune_reload(void);
 #include "wmt_step.h"
 
 /*******************************************************************************
@@ -1467,6 +1470,9 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		      g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries, g_a3_tune.loaded);
 
 	a3_consys_state("sw-init-start");
+
+	/* [A3] Pick up any change to /lib/firmware/A3_WMT.conf: this runs on every power-on. */
+	a3_tune_reload();
 
 	/* 6. download patch */
 #if CFG_WMT_MULTI_PATCH
