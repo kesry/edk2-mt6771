@@ -36,3 +36,6 @@ __pycache__/
 
 # Scratch API dumps from CI helper scripts
 /*.json
+
+# build outputs of Tools/mk-wifi-userspace.sh
+out/
