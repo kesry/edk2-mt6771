@@ -40,4 +40,13 @@ static inline void clk_buf_get_xo_en_sta(enum clk_buf_id id, int *xo_en)
 
 static inline void clk_buf_show_status_info(void) { }
 
+/*
+ * connectivity_build_in_adapter.h only maps KERNEL_clk_buf_ctrl when CONNADP_HAS_CLOCK_BUF_CTRL is
+ * defined, which this port does not define. mt6771.c calls it unconditionally, so map it to the no-op
+ * above.
+ */
+#ifndef KERNEL_clk_buf_ctrl
+#define KERNEL_clk_buf_ctrl clk_buf_ctrl
+#endif
+
 #endif /* _MTK_CLKBUF_CTL_PORT_H */
