@@ -21,6 +21,13 @@
 #define MT6358_LDO_VCN18_OP_EN		0x1a9a
 #define MT6358_LDO_VCN33_OP_EN		0x1a9b
 
+/* VCN28/VCN33 hardware-control register ids used with KERNEL_upmu_set_reg_value(). */
+#define PMIC_RG_LDO_VCN28_HW0_OP_EN	0x1a80
+#define PMIC_RG_LDO_VCN28_HW0_OP_CFG	0x1a81
+#define PMIC_RG_LDO_VCN33_HW0_OP_EN	0x1a82
+#define PMIC_RG_LDO_VCN33_HW0_OP_CFG	0x1a83
+#define PMIC_WRAP			0x1a00
+
 /* Regulator ids for the legacy hwPowerOn()/hwPowerDown() API. */
 #define MT6351_POWER_LDO_VCN33_BT	23
 #define MT6351_POWER_LDO_VCN33_WIFI	24
