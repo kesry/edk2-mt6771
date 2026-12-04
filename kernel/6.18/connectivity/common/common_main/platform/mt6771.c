@@ -80,6 +80,14 @@
 */
 static INT32 consys_clock_buffer_ctrl(MTK_WCN_BOOL enable);
 static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable);
+
+/* [A3] read TOPRGU SWSYSRST (0x10007018), so a warm-reset pulse can be verified. */
+#define A3_TOPRGU_BASE		0x10007000
+#define A3_TOPRGU_SIZE		0x100
+#define A3_TOPRGU_SWSYSRST	0x18
+static void __iomem *consys_a3_toprgu;
+
+static UINT32 consys_toprgu_read(void);
 /*
  * [A3] State probe for the CONSYS domain and the WLAN HIF window.
  *
@@ -150,14 +158,39 @@ void a3_consys_state(const char *tag)
  */
 INT32 consys_hw_warm_reset(VOID)
 {
-	WMT_PLAT_PR_INFO("warm reset: AP_RGU conn MCU reset bit\n");
+	/*
+	 * [A3] Log the reset register itself, not just that we touched it.
+	 *
+	 * The previous version asserted and deasserted and then reported cpupcr=0, which is what a MCU
+	 * still held in reset looks like. If the deassert silently did nothing (exclusive reset
+	 * controller, wrong bit, or the watchdog driver masking it), every warm-reset experiment so far
+	 * was measuring "MCU held in reset", not "MCU revived or not".
+	 *
+	 * The register is therefore read back before, during and after the pulse.
+	 */
+	WMT_PLAT_PR_INFO("[A3] warm reset: AP_RGU bit12 assert (TOPRGU before=0x%08x)\n",
+			 consys_toprgu_read());
 	consys_hw_reset_bit_set(MTK_WCN_BOOL_TRUE);
 	msleep(10);
+	WMT_PLAT_PR_INFO("[A3] warm reset: asserted, TOPRGU=0x%08x\n",
+			 consys_toprgu_read());
 	consys_hw_reset_bit_set(MTK_WCN_BOOL_FALSE);
 	msleep(50);
+	WMT_PLAT_PR_INFO("[A3] warm reset: released, TOPRGU=0x%08x (bit12 must be 0)\n",
+			 consys_toprgu_read());
 	WMT_PLAT_PR_INFO("warm reset: released, TOP1_PWR_CTRL_OFFSET=0x%08x\n",
 			 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
 	return 0;
+}
+
+/* [A3] read TOPRGU SWSYSRST so assert/deassert can be verified instead of assumed. */
+static UINT32 consys_toprgu_read(void)
+{
+	if (!consys_a3_toprgu)
+		consys_a3_toprgu = ioremap(A3_TOPRGU_BASE, A3_TOPRGU_SIZE);
+	if (!consys_a3_toprgu)
+		return 0xffffffff;
+	return readl(consys_a3_toprgu + A3_TOPRGU_SWSYSRST);
 }
 
 static VOID consys_hw_spm_clk_gating_enable(VOID);
@@ -772,13 +805,9 @@ static VOID consys_set_if_pinmux(MTK_WCN_BOOL enable)
  * WDT_SWSYSRST (offset 0x18), set/clear BIT(id), OR in the 0x88000000 key,
  * write back. MT8183_TOPRGU_CONN_MCU_SW_RST is 12.
  */
-#define A3_TOPRGU_BASE		0x10007000
-#define A3_TOPRGU_SIZE		0x100
-#define A3_TOPRGU_SWSYSRST	0x18
 #define A3_TOPRGU_KEY		0x88000000
 #define A3_TOPRGU_CONN_MCU	12
 
-static void __iomem *consys_a3_toprgu;
 
 static VOID consys_hw_reset_bit_set_direct(MTK_WCN_BOOL enable)
 {
