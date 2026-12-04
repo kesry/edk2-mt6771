@@ -1120,18 +1120,16 @@ static UINT64 consys_get_options(VOID)
 			OPT_SET_COREDUMP_LEVEL |
 			OPT_WIFI_LTE_COEX_TABLE_2 |
 			OPT_NORMAL_PATCH_DWN_2 |
-			/*
-			 * [port 6.18] Present in the android10 branch of the reference tree, absent from
-			 * android11. It makes the download skip the two checksum bytes that follow the
-			 * 28-byte patch header, so the body starts at file[30] instead of file[28].
-			 *
-			 * Without it this port sent the checksum as the first two bytes of every patch.
-			 * The firmware accepted and stored the data - measured: AP 0xbfc78000 read
-			 * 0x000081CC, which is the file's byte at offset 28 - but never acknowledged the
-			 * final fragment and never answered the reset that starts the patched code,
-			 * because what it had been given does not pass its own check.
-			 */
 			OPT_PATCH_CHECKSUM;
+	/*
+	 * A3 WiFi stock-alignment (2026-12-05):
+	 * Match the Winkmoon android10 branch, which is the tree documented as
+	 * booting Android with working WiFi on this exact phone. It sets
+	 * OPT_PATCH_CHECKSUM, so the host strips sizeof(WMT_PATCH)=28 plus the
+	 * 2-byte checksum = 30 bytes before sending the payload. The 6.18 port
+	 * had additionally forced a 50-byte ROMv4 header strip; that port-only
+	 * deviation is now disabled in wmt_ic_soc.c (A3_ROMV4_HDR_LEN=0).
+	 */
 	return options;
 }
 static INT32 consys_is_ant_swap_enable_by_hwid(INT32 pin_num)

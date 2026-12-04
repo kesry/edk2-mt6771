@@ -915,7 +915,7 @@ static INT32 wmt_core_stp_init(VOID)
  * With this on the failure is logged and STP init completes; the steps that genuinely need the MCU
  * will fail later and name themselves, and the WLAN probe gets its chance.
  */
-#define A3_SW_INIT_BEST_EFFORT 1
+#define A3_SW_INIT_BEST_EFFORT 0
 #endif
 
 	if (iRet) {

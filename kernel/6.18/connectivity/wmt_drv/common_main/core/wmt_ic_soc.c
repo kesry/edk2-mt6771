@@ -1299,7 +1299,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  *   - they are not        -> the environment itself is wrong, and the patch was never the problem
  */
 #ifndef A3_PATCH_SETTLE_MS
-#define A3_PATCH_SETTLE_MS 150
+#define A3_PATCH_SETTLE_MS 0
 #endif
 
 #ifndef A3_PER_PATCH_RESET
@@ -1307,7 +1307,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #endif
 
 #ifndef A3_PATCH_BEST_EFFORT
-#define A3_PATCH_BEST_EFFORT 1
+#define A3_PATCH_BEST_EFFORT 0
 #endif
 
 #ifndef A3_SKIP_PATCH_DOWNLOAD
@@ -1408,7 +1408,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * host side so both start from zero again.
 	 */
 #ifndef A3_STP_RESYNC_AFTER_PATCH
-#define A3_STP_RESYNC_AFTER_PATCH 1
+#define A3_STP_RESYNC_AFTER_PATCH 0
 #endif
 
 /*
@@ -1434,7 +1434,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 	}
 #ifndef A3_RESET_BEST_EFFORT
-#define A3_RESET_BEST_EFFORT 1
+#define A3_RESET_BEST_EFFORT 0
 #endif
 
 	if (iRet) {
@@ -1466,7 +1466,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * the one to bypass first. Set to 0 to send the table again.
  */
 #ifndef A3_SKIP_MCUCLK_TABLE_4
-#define A3_SKIP_MCUCLK_TABLE_4 1
+#define A3_SKIP_MCUCLK_TABLE_4 0
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
@@ -3270,28 +3270,6 @@ patch_download:
 					break;
 			}
 
-			/*
-			 * [port 6.18] On this device the ack never arrives at all - the retries above
-			 * each burn the full 2 s RX window and come back empty.
-			 *
-			 * The transfer itself is fine, measured directly: after this failure the patch
-			 * body is in EMI at the address the descriptor asked for, byte for byte
-			 * (0xf0078000 -> AP 0xbfc78000 reads 0x000081CC, which is the file's offset 28,
-			 * and the following words match the file all the way down), so all 315 fragments
-			 * including this one did land. Only the acknowledgement is missing.
-			 *
-			 * The android10 branches of this tree simply fails the download here, which makes
-			 * sense only if its firmware sends the ack. Since ours demonstrably received the
-			 * data, treat a missing ack as success and let init_table_3's reset - the step that
-			 * actually starts the patched firmware - decide whether the patch took.
-			 */
-			if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
-				WMT_WARN_FUNC("last fragment ack missing; body verified in EMI, continuing\n");
-				iRet = 0;
-				offset += patchSizePerFrag;
-				++fragSeq;
-				continue;
-			}
 		}
 		if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
 			WMT_ERR_FUNC("wmt_core: read WMT_PATCH_EVT length(%lu, %d) fail(%d)\n", sizeof(WMT_PATCH_EVT),
@@ -3540,7 +3518,7 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * observations on this hardware.
 	 */
 #ifndef A3_ROMV4_HDR_LEN
-#define A3_ROMV4_HDR_LEN 1
+#define A3_ROMV4_HDR_LEN 0
 #endif
 
 #if A3_ROMV4_HDR_LEN
