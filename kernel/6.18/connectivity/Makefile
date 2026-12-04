@@ -25,6 +25,8 @@ subdir-ccflags-y += -I$(src)/wmt_drv/common_main/core/include
 subdir-ccflags-y += -I$(src)/wmt_drv/common_main/linux/include
 subdir-ccflags-y += -I$(src)/wmt_drv/common_main/platform/include
 subdir-ccflags-y += -I$(src)/wlan_drv_gen3/include
+# the build-in adapters under common/ (wmt_build_in_adapter.h, connectivity_build_in_adapter.h)
+subdir-ccflags-y += -I$(src)/common
 subdir-ccflags-y += -I$(src)/wlan_drv_gen3/os/linux/include
 
 # --- the vendor build variables ------------------------------------------
