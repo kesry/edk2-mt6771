@@ -53,6 +53,9 @@
  *   table_retries=N  extra attempts for every init table (0 = one attempt, as now). The
  *                    reference port gave its post-patch reset 3 attempts with a pause, which is
  *                    what lets a slow MCU answer on the second or third try.
+ *   clear_assert_flag=0|1  clear the firmware assert flag left in EMI by the previous boot
+ *                    (EMI survives a power cycle, so one failed bring-up leaves the stack in
+ *                    coredump mode forever). 1 = clear at load, which is the default.
  */
 typedef struct {
 	int patch_strip;
@@ -69,6 +72,7 @@ typedef struct {
 	int wait_last_evt;
 	int rx_timeout_assert;
 	int table_retries;
+	int clear_assert_flag;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

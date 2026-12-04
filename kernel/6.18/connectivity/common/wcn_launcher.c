@@ -35,6 +35,7 @@
 #include "wmt_lib.h"
 #include "wcn_launcher.h"
 #include "wmt_detect.h"
+#include "wmt_plat.h"
 #include "mtk_wcn_cmb_stub.h"
 
 /* [A3] Runtime tune block, defaults first so a missing file changes nothing. */
@@ -53,6 +54,7 @@ A3_TUNE g_a3_tune = {
 	.wait_last_evt = 0,
 	.rx_timeout_assert = 0,
 	.table_retries = 0,
+	.clear_assert_flag = 1,
 	.loaded = 0,
 };
 
@@ -88,7 +90,49 @@ static int a3_tune_key(const char *key)
 		return offsetof(A3_TUNE, rx_timeout_assert) / sizeof(int);
 	if (!strcmp(key, "table_retries"))
 		return offsetof(A3_TUNE, table_retries) / sizeof(int);
+	if (!strcmp(key, "clear_assert_flag"))
+		return offsetof(A3_TUNE, clear_assert_flag) / sizeof(int);
 	return -1;
+}
+
+/*
+ * [A3] Clear the firmware assert flag that the previous boot left in EMI.
+ *
+ * stp_core.c: mtk_wcn_stp_assert_timeout_handle() reads that flag and, when it is set, treats
+ * the situation as a pending core dump ("EMI assert flag was set. To do coredump"), saves the
+ * STP context and queues the dump worker. The flag lives in the CONSYS EMI window at
+ * EXP_APMEM_CTRL_ASSERT_FLAG (0x100), and EMI is explicitly documented to survive a CONSYS
+ * power cycle - so ONE failed bring-up leaves the flag set for every boot after it.
+ *
+ * The device log shows the consequence: the first line of this boot is
+ *   mtk_wcn_stp_assert_timeout_handle: EMI assert flag was set. To do coredump.
+ * followed by "assert flag stuck, letting opId(3) through" and coredump:2 in the driver state.
+ * Every command is then filtered through a coredump state the driver only has because of a
+ * crash that happened in an earlier session.
+ *
+ * Clearing it at load means each boot starts from the chip's real state.
+ */
+static void a3_clear_emi_assert_flag(void)
+{
+	UINT32 flag = 0xffffffff;
+	INT32 ret;
+
+	/* EXP_APMEM_CTRL_ASSERT_FLAG in platform/include/mtk_wcn_consys_hw.h */
+	ret = wmt_plat_get_dump_info(0x100);
+	if (ret >= 0)
+		flag = (UINT32)ret;
+
+	pr_info("wcn-launcher: EMI assert flag at +0x100 = 0x%08x\n", flag);
+
+	if (!g_a3_tune.clear_assert_flag) {
+		pr_info("wcn-launcher: clear_assert_flag=0, leaving it\n");
+		return;
+	}
+
+	if (wmt_plat_write_emi_l(0x100, 0))
+		pr_warn("wcn-launcher: could not clear the EMI assert flag\n");
+	else
+		pr_info("wcn-launcher: EMI assert flag cleared\n");
 }
 
 void a3_tune_load(void)
@@ -157,12 +201,12 @@ void a3_tune_load(void)
 
 	kfree(buf);
 	release_firmware(fw);
-	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d perreset=%d settle=%d stpfull=%d reassert=%d lastevt=%d rxassert=%d retries=%d\n",
+	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d perreset=%d settle=%d stpfull=%d reassert=%d lastevt=%d rxassert=%d retries=%d clearassert=%d\n",
 		g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
 		g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
 		g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.wait_last_evt,
-		g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries);
+		g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries, g_a3_tune.clear_assert_flag);
 }
 
 extern UINT32 hif_info;	/* wmt_dev.c, set once the STP mode is configured */
@@ -390,6 +434,7 @@ INT32 wcn_launcher_start(VOID)
 
 	/* wmt_loader: COMBO_IOCTL_DO_MODULE_INIT (kernel-object mode) */
 	ret = mtk_wcn_common_drv_init();
+	a3_clear_emi_assert_flag();
 	if (ret) {
 		pr_err("wcn-launcher: common driver init failed %d\n", ret);
 		return ret;
