@@ -3355,6 +3355,47 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 		iRet = -1;
 		goto done;
 	}
+	/*
+	 * [A3] How many bytes of the file sit in front of the patch body.
+	 *
+	 * The vendor strips sizeof(WMT_PATCH) = 28 and, with OPT_PATCH_CHECKSUM, another 2. That is
+	 * right for the vendor's own patch files but not for the ones this device ships. A ROMv4
+	 * file here carries the larger struct wmt_rom_patch - the same leading fields followed by
+	 * u4PatchAddr, u4PatchType and u4CRC[4], 48 bytes in total - and then a 2-byte checksum
+	 * before the body:
+	 *
+	 *   0..15  datetime "20200623094326a"
+	 *   16..19 platform "1803"
+	 *   20..23 HwVer/SwVer 0x008a
+	 *   24..27 u4PatchAddr (low byte is count<<4|seq: 0x21 for 1_1, 0x22 for 1_0)
+	 *   28..31 u4PatchType  32..47 u4CRC[4]      -> struct wmt_rom_patch ends at 48
+	 *   48..49 checksum (7f ff)                  -> body starts at 50
+	 *
+	 * Decided by measurement, not theory: with the body taken from offset 28 the block comes up
+	 * with 0x000081cc at EMI+0x78000 - that is u4PatchAddr, i.e. the header itself was shipped
+	 * as code - and WLAN is dead afterwards (WHLPCR 0, driver-own failing, WCIR 0x10000804).
+	 * With 50 the same address holds 0x60500096, the first real body word, and the block stays
+	 * reachable (driver-own count 15). The previous port of this phone recorded both
+	 * observations on this hardware.
+	 */
+#ifndef A3_ROMV4_HDR_LEN
+#define A3_ROMV4_HDR_LEN 1
+#endif
+
+#if A3_ROMV4_HDR_LEN
+	if (wmt_ic_ops_soc.icId == 0x0788) {
+		UINT32 hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
+
+		if (patchSize <= hdrLen) {
+			WMT_ERR_FUNC("patch size(%d) too small for header(%d)\n", patchSize, hdrLen);
+			iRet = -1;
+			goto done;
+		}
+		WMT_INFO_FUNC("ROMv4 header %d bytes for chip 0x%x\n", hdrLen, wmt_ic_ops_soc.icId);
+		patchSize -= hdrLen;
+		pPatchBuf += hdrLen;
+		if (0) {
+#endif
 	patchSize -= sizeof(WMT_PATCH);
 	pPatchBuf += sizeof(WMT_PATCH);
 
@@ -3365,6 +3406,10 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 		pPatchBuf += BCNT_PATCH_BUF_CHECKSUM;
 		patchSize -= BCNT_PATCH_BUF_CHECKSUM;
 	}
+#if A3_ROMV4_HDR_LEN
+		}
+	}
+#endif
 
 	emiInfo = mtk_wcn_consys_soc_get_emi_phy_add();
 	if (!emiInfo) {
