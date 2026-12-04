@@ -44,25 +44,33 @@ int do_connectivity_driver_init(int chip_id)
 		return i_ret;
 	}
 
+	/*
+	 * [port 6.18] The return value of this function becomes the ioctl result, and a negative
+	 * value is reported to userspace as an errno - so a failing optional driver turned a
+	 * perfectly good module init into "COMBO_IOCTL_DO_MODULE_INIT: no such file or directory"
+	 * even though /dev/stpwmt and /dev/wmtWifi had just been created.
+	 *
+	 * Only the common layer and WLAN are required for WiFi. Bluetooth, GPS and FM are built
+	 * here but are not used by this port (no BT/GPS/FM hardware path is wired on the mainline
+	 * side), so they are reported but no longer counted.
+	 */
 	tmp_ret = do_bluetooth_drv_init(chip_id);
-	i_ret += tmp_ret;
 	if (tmp_ret)
-		WMT_DETECT_PR_ERR("do common driver init failed, ret:%d\n", tmp_ret);
+		WMT_DETECT_PR_WARN("bluetooth driver init failed, ret:%d (ignored)\n", tmp_ret);
 
 	tmp_ret = do_gps_drv_init(chip_id);
-	i_ret += tmp_ret;
 	if (tmp_ret)
-		WMT_DETECT_PR_ERR("do common driver init failed, ret:%d\n", tmp_ret);
+		WMT_DETECT_PR_WARN("gps driver init failed, ret:%d (ignored)\n", tmp_ret);
 
 	tmp_ret = do_fm_drv_init(chip_id);
-	i_ret += tmp_ret;
 	if (tmp_ret)
-		WMT_DETECT_PR_ERR("do fm module init failed, ret:%d\n", tmp_ret);
+		WMT_DETECT_PR_WARN("fm driver init failed, ret:%d (ignored)\n", tmp_ret);
 
 	tmp_ret = do_wlan_drv_init(chip_id);
-	i_ret += tmp_ret;
-	if (tmp_ret)
-		WMT_DETECT_PR_ERR("do wlan module init failed, ret:%d\n", tmp_ret);
+	if (tmp_ret) {
+		WMT_DETECT_PR_ERR("wlan driver init failed, ret:%d\n", tmp_ret);
+		i_ret += tmp_ret;
+	}
 
 	return i_ret;
 }
