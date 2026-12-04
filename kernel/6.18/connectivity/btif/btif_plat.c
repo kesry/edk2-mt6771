@@ -276,14 +276,64 @@ P_MTK_BTIF_INFO_STR hal_btif_info_get(void)
 *  0 means success, negative means fail
 *****************************************************************************/
 #if !defined(CONFIG_MTK_CLKMGR)
+/*
+ * [port 6.18] mainline has no MT6771 clock driver, so devm_clk_get("btifc" / "apdmac")
+ * cannot resolve and this function used to fail the whole BTIF probe - which left STP
+ * with no transport and every WMT command timing out (the patch download stopped at its
+ * first awaited response).
+ *
+ * The two gates are the only thing those clocks are: infracfg_ao (0x10001000) gate
+ * registers, taken from the vendor clock driver's own tables (clk-mt6771.c):
+ *
+ *   infra_btif   INFRACFG_AO_BTIF_CG    infra0_cg_regs (set 0x80, sta 0x90)  shift 31
+ *   infra_apdma  INFRACFG_AO_AP_DMA_CG  infra1_cg_regs (set 0x88, sta 0x94)  shift 18
+ *
+ * With CLK_IGNORE_UNUSED the vendor driver would leave them on; here we set them once at
+ * probe. The clock API tolerates a NULL clk (clk_enable/clk_prepare from the WMT side are
+ * then no-ops), so the rest of the driver needs no change.
+ */
+#define BTIF_INFRACFG_AO_BASE	0x10001000
+#define BTIF_INFRA0_CG_SET	0x80
+#define BTIF_INFRA0_CG_STA	0x90
+#define BTIF_INFRA1_CG_SET	0x88
+#define BTIF_INFRA1_CG_STA	0x94
+#define BTIF_INFRA_BTIF_SHIFT	31
+#define BTIF_INFRA_APDMA_SHIFT	18
+
+static void btif_plat_enable_infra_gates(void)
+{
+	void __iomem *base = ioremap(BTIF_INFRACFG_AO_BASE, 0x1000);
+	u32 sta0, sta1;
+
+	if (!base) {
+		BTIF_ERR_FUNC("ioremap infracfg_ao failed\n");
+		return;
+	}
+
+	writel(BIT(BTIF_INFRA_BTIF_SHIFT), base + BTIF_INFRA0_CG_SET);
+	writel(BIT(BTIF_INFRA_APDMA_SHIFT), base + BTIF_INFRA1_CG_SET);
+
+	sta0 = readl(base + BTIF_INFRA0_CG_STA);
+	sta1 = readl(base + BTIF_INFRA1_CG_STA);
+	BTIF_ERR_FUNC("infracfg gates: infra_btif=%s infra_apdma=%s (sta 0x%08x/0x%08x)\n",
+		      (sta0 & BIT(BTIF_INFRA_BTIF_SHIFT)) ? "on" : "OFF",
+		      (sta1 & BIT(BTIF_INFRA_APDMA_SHIFT)) ? "on" : "OFF",
+		      sta0, sta1);
+
+	iounmap(base);
+}
+
 int hal_btif_clk_get_and_prepare(struct platform_device *pdev)
 {
 		int i_ret = -1;
 
 		clk_btif = devm_clk_get(&pdev->dev, "btifc");
 		if (IS_ERR(clk_btif)) {
-			BTIF_ERR_FUNC("[CCF]cannot get clk_btif clock.\n");
-			return PTR_ERR(clk_btif);
+			BTIF_ERR_FUNC("[CCF]no clk_btif (%ld); enabling the infracfg gate directly\n",
+				      PTR_ERR(clk_btif));
+			clk_btif = NULL;
+			btif_plat_enable_infra_gates();
+			return 0;
 		}
 		BTIF_ERR_FUNC("[CCF]clk_btif=%p\n", clk_btif);
 		clk_btif_apdma = devm_clk_get(&pdev->dev, "apdmac");
