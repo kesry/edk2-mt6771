@@ -1298,6 +1298,10 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  *   - they are answered   -> STP, BTIF, power and clock are all fine, and the fault is in patch code
  *   - they are not        -> the environment itself is wrong, and the patch was never the problem
  */
+#ifndef A3_PATCH_BEST_EFFORT
+#define A3_PATCH_BEST_EFFORT 1
+#endif
+
 #ifndef A3_SKIP_PATCH_DOWNLOAD
 #define A3_SKIP_PATCH_DOWNLOAD 0
 #endif
@@ -1313,7 +1317,19 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		iRet = mtk_wcn_soc_patch_dwn(patch_index);
 		if (iRet) {
 			WMT_ERR_FUNC("patch dwn fail (%d),patch_index(%d)\n", iRet, patch_index);
-			return -7;
+			/*
+			 * [port 6.18] A patch beyond the first cannot be delivered once the ROM has
+			 * applied the previous one - opening a download window is a ROM operation. Keep
+			 * going: everything after this point (coex, calibration, the WLAN probe) can still
+			 * be measured, and the steps that need the patch will fail on their own and say so.
+			 * This is the configuration the previous port measured the WLAN block reachable in.
+			 */
+			if (patch_index == 0) {
+				if (A3_PATCH_BEST_EFFORT)
+					break;
+				return -7;
+			}
+			break;
 		}
 		if (patch_index == (patch_num - 1))
 			WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
@@ -1381,9 +1397,20 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		osal_sleep_ms(A3_PATCH_SETTLE_MS);
 		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 	}
+#ifndef A3_RESET_BEST_EFFORT
+#define A3_RESET_BEST_EFFORT 1
+#endif
+
 	if (iRet) {
 		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-		return -8;
+		if (!A3_RESET_BEST_EFFORT)
+			return -8;
+		/*
+		 * [port 6.18] The MCU is not answering WMT at this point, but that is not what the WLAN
+		 * driver needs: it downloads its own image (WIFI_RAM_CODE_6759) and probes through the
+		 * same STP transport. Continue and let the later steps report what they can.
+		 */
+		WMT_WARN_FUNC("init_table_3 failed but continuing (A3_RESET_BEST_EFFORT)\n");
 	}
 
 /*
@@ -2991,6 +3018,22 @@ static UINT32 mtk_wcn_soc_update_patch_version(VOID)
  */
 static int a3_patch_set_state[2] = { -1, 0 }; /* [0]=index being downloaded, [1]=total */
 
+/*
+ * [port 6.18] 1 = non-final patches end with FLAG_MIDDLE so the ROM keeps its download window open.
+ *
+ * Measured both ways on this device: with 0 the first patch is applied the moment it lands (the MCU
+ * runs it, cpupcr leaves the ROM) and the second patch's address command is then ignored; with 1 both
+ * patches download completely and the ROM closes the window - but the reset that follows is never
+ * answered either way and cpupcr stays at 0x1170.
+ *
+ * 0 is the configuration the previous port of this phone measured with the WLAN block reachable
+ * (driver-own count 15, section-config accepted), so that is what runs while the WMT side is not
+ * answering: getting the WLAN driver to probe is the goal, the MCU patch set is not.
+ */
+#ifndef A3_HOLD_DOWNLOAD_WINDOW
+#define A3_HOLD_DOWNLOAD_WINDOW 0
+#endif
+
 static INT32 mtk_wcn_soc_normal_patch_dwn(PUINT8 pPatchBuf, UINT32 patchSize, PUINT8 addressByte)
 {
 	int retry;
@@ -3136,8 +3179,8 @@ patch_download:
 			 * non-final one ends with FLAG_MIDDLE so the ROM stays in its patch-loader and
 			 * accepts the next patch's address command.
 			 */
-			if (a3_patch_set_state[1] > 0 &&
-			    a3_patch_set_state[0] == a3_patch_set_state[1] - 1) {
+			if (!A3_HOLD_DOWNLOAD_WINDOW || (a3_patch_set_state[1] > 0 &&
+			    a3_patch_set_state[0] == a3_patch_set_state[1] - 1)) {
 				WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_LAST;
 			} else {
 				WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_MID;
