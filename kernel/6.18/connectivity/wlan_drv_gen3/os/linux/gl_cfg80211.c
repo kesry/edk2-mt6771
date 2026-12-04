@@ -2888,26 +2888,12 @@ mtk_cfg80211_change_station(struct wiphy *wiphy, struct net_device *ndev, const 
 		rCmdUpdate.u2ExtCapLen = u4Temp;
 	}
 
-	if (NULL != NULL) {
-
-		rCmdUpdate.rHtCap.u2CapInfo = NULL->cap_info;
-		rCmdUpdate.rHtCap.ucAmpduParamsInfo = NULL->ampdu_params_info;
-		rCmdUpdate.rHtCap.u2ExtHtCapInfo = NULL->extended_ht_cap_info;
-		rCmdUpdate.rHtCap.u4TxBfCapInfo = NULL->tx_BF_cap_info;
-		rCmdUpdate.rHtCap.ucAntennaSelInfo = NULL->antenna_selection_info;
-		kalMemCopy(rCmdUpdate.rHtCap.rMCS.arRxMask,
-			   NULL->mcs.rx_mask, sizeof(rCmdUpdate.rHtCap.rMCS.arRxMask));
-
-		rCmdUpdate.rHtCap.rMCS.u2RxHighest = NULL->mcs.rx_highest;
-		rCmdUpdate.rHtCap.rMCS.ucTxParams = NULL->mcs.tx_params;
-		rCmdUpdate.fgIsSupHt = TRUE;
-	}
-	/* vht */
-
-	if (params->vht_capa != NULL) {
-		/* rCmdUpdate.rVHtCap */
-		/* rCmdUpdate.rVHtCap */
-	}
+	/*
+	 * [port 6.18] struct station_parameters no longer carries ht_capa / vht_capa (and the HT
+	 * capability struct itself moved out of cfg80211). The peer record is created without the HT
+	 * capability block; TDLS peers were the only consumer.
+	 */
+	/* [port 6.18] vht_capa is gone from station_parameters as well. */
 
 	/* update a TDLS peer record */
 	/* sanity check */

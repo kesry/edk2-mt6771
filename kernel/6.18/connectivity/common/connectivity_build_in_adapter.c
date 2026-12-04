@@ -18,6 +18,7 @@
 #include "connectivity_build_in_adapter.h"
 
 #include <kernel/sched/sched.h>
+#include <linux/sched/debug.h>	/* [port 6.18] show_stack() */
 
 /*device tree mode*/
 #ifdef CONFIG_OF
