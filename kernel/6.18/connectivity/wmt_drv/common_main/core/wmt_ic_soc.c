@@ -1293,12 +1293,19 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		}
 		if (patch_index == (patch_num - 1))
 			WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
+	}
 
-		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
-		if (iRet) {
-			WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
-			return -8;
-		}
+	/*
+	 * [port 6.18] From the android10 branch of the reference tree: the stock sequence
+	 * downloads every ROM patch first and only then resets the core. Running
+	 * init_table_3 after each patch left the second patch unloaded and the core
+	 * unresponsive - which is exactly the 'wmt reset: evt len err(rx:0, exp:5)' this
+	 * port has been hitting.
+	 */
+	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+	if (iRet) {
+		WMT_ERR_FUNC("init_table_3 fail(%d)\n", iRet);
+		return -8;
 	}
 
 #if CFG_WMT_PATCH_DL_OPTM
@@ -2867,6 +2874,7 @@ static UINT32 mtk_wcn_soc_update_patch_version(VOID)
 
 static INT32 mtk_wcn_soc_normal_patch_dwn(PUINT8 pPatchBuf, UINT32 patchSize, PUINT8 addressByte)
 {
+	int retry;
 	INT32 iRet = -1;
 	UINT32 patchSizePerFrag = 0;
 	UINT32 fragSeq;
@@ -3031,33 +3039,27 @@ patch_download:
 		WMT_DBG_FUNC("wmt_core: write fragSeq(%d) size(%lu, %d) ok\n",
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
 
-		/*
-		 * [port 6.18] The last fragment is not acknowledged.
-		 *
-		 * Measured on this device: 314 fragments of 1005 bytes each, every one answered with a
-		 * 5-byte WMT_PATCH_EVT, then the 99-byte remainder (patch body 314094 = 314*1000 + 94)
-		 * and silence. The ROM consumes the final fragment to apply the patch and jumps into
-		 * the patched code, so there is nothing to wait for.
-		 *
-		 * This is the path MT6771 takes (OPT_NORMAL_PATCH_DWN_2 -> mtk_wcn_soc_normal_patch_dwn);
-		 * the equivalent skip exists in mtk_wcn_soc_patch_dwn() for the MULTI_PATCH variant.
-		 *
-		 * A late event cannot desynchronise the next command: wmt_ctrl_tx() drains the WMT RX
-		 * queue before every transmission.
-		 */
-		if (fragSeq == (fragNum - 1)) {
-			WMT_INFO_FUNC("last fragment (seq %u, %u bytes) sent; ROM applies the patch\n",
-				      (unsigned int)fragSeq, (unsigned int)fragSize);
-			/* let the ROM write the patch into place and start executing it */
-			osal_sleep_ms(100);
-			offset += patchSizePerFrag;
-			++fragSeq;
-			break;
-		}
-
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
+		if ((iRet || (u4Res != sizeof(WMT_PATCH_EVT))) &&
+		    (fragSeq == (fragNum - 1))) {
+			/*
+			 * [port 6.18] Taken from the android10 branch of the reference tree, which
+			 * boots with working WiFi on this phone: the last fragment makes the
+			 * firmware write its patch area, so its response can arrive after the
+			 * normal RX window. Retry the receive before giving up - skipping the wait
+			 * (what this port did before) leaves the firmware mid-write.
+			 */
+			for (retry = 0; retry < 3; retry++) {
+				WMT_WARN_FUNC("retry last patch evt (%d)\n", retry);
+				osal_sleep_ms(20);
+				osal_memset(evtBuf, 0, sizeof(evtBuf));
+				iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
+				if (!iRet && (u4Res == sizeof(WMT_PATCH_EVT)))
+					break;
+			}
+		}
 		if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
 			WMT_ERR_FUNC("wmt_core: read WMT_PATCH_EVT length(%lu, %d) fail(%d)\n", sizeof(WMT_PATCH_EVT),
 				     u4Res, iRet);
@@ -3468,32 +3470,6 @@ static INT32 mtk_wcn_soc_patch_dwn(VOID)
 		}
 		WMT_DBG_FUNC("wmt_core: write fragSeq(%d) size(%d, %d) ok\n",
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
-
-		/*
-		 * [port 6.18] The last fragment is not acknowledged.
-		 *
-		 * Measured on this device with the BTIF transport finally working: the driver sends
-		 * 314 fragments of 1005 bytes for patch 1 and gets a 5-byte WMT_PATCH_EVT for every
-		 * one of them, then sends the 99-byte remainder and nothing comes back. The ROM
-		 * consumes the final fragment to apply the patch and jumps into it, so there is no
-		 * ack to wait for - the wait was what turned a successful download into a
-		 * wmt_core_rx timeout that tore STP down.
-		 *
-		 * (The previous port of this phone reached the same conclusion and recorded it;
-		 * this is that finding, now confirmed with a working transport.)
-		 *
-		 * The next command is safe from a late event: wmt_ctrl_tx() drains the WMT RX queue
-		 * before every transmission.
-		 */
-		if (fragSeq == (fragNum - 1)) {
-			WMT_INFO_FUNC("last fragment (seq %d, %d bytes) sent; ROM applies the patch\n",
-				      fragSeq, fragSize);
-			/* give the ROM time to write the patch and start executing it */
-			osal_sleep_ms(100);
-			offset += patchSizePerFrag;
-			++fragSeq;
-			continue;
-		}
 
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
