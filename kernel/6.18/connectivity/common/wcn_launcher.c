@@ -55,6 +55,7 @@ A3_TUNE g_a3_tune = {
 	.rx_timeout_assert = 0,
 	.table_retries = 0,
 	.clear_assert_flag = 1,
+	.skip_patch = 0,
 	.loaded = 0,
 };
 
@@ -92,6 +93,8 @@ static int a3_tune_key(const char *key)
 		return offsetof(A3_TUNE, table_retries) / sizeof(int);
 	if (!strcmp(key, "clear_assert_flag"))
 		return offsetof(A3_TUNE, clear_assert_flag) / sizeof(int);
+	if (!strcmp(key, "skip_patch"))
+		return offsetof(A3_TUNE, skip_patch) / sizeof(int);
 	return -1;
 }
 
@@ -218,12 +221,13 @@ void a3_tune_load(void)
 
 	kfree(buf);
 	release_firmware(fw);
-	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d perreset=%d settle=%d stpfull=%d reassert=%d lastevt=%d rxassert=%d retries=%d clearassert=%d\n",
+	pr_info("wcn-launcher: tune: strip=%d skip_mcuclk4=%d reset_mode=%d stp_resync=%d pwr_on=%d count=%d quiet=%d perreset=%d settle=%d stpfull=%d reassert=%d lastevt=%d rxassert=%d retries=%d clearassert=%d skippatch=%d\n",
 		g_a3_tune.patch_strip, g_a3_tune.skip_mcuclk4, g_a3_tune.reset_mode,
 		g_a3_tune.stp_resync, g_a3_tune.launcher_pwr_on, g_a3_tune.patch_count,
 		g_a3_tune.quiet_ms, g_a3_tune.per_patch_reset, g_a3_tune.settle_ms,
 		g_a3_tune.stp_full_mode, g_a3_tune.reassert_full, g_a3_tune.wait_last_evt,
-		g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries, g_a3_tune.clear_assert_flag);
+		g_a3_tune.rx_timeout_assert, g_a3_tune.table_retries, g_a3_tune.clear_assert_flag,
+		g_a3_tune.skip_patch);
 }
 
 extern UINT32 hif_info;	/* wmt_dev.c, set once the STP mode is configured */

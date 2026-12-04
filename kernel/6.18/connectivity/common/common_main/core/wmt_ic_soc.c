@@ -1522,6 +1522,10 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #else
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
+	if (g_a3_tune.skip_patch) {
+		WMT_INFO_FUNC("[A3] skip_patch=1: ROM patches NOT delivered, going straight to the WMT reset\n");
+		patch_num = 0;
+	}
 #if A3_T1100_PATCH_MODE && A3_T1100_ONE_PATCH
 	/* [A3] reference recipe delivers one patch file, the seq-1 one */
 	if (patch_num > 1) {
