@@ -54,6 +54,34 @@
 #if defined(CONFIG_MTK_PMIC_CHIP_MT6359P)
 #include <pmic_api_buck.h>
 #endif
+/*
+ * [port 6.18] The vendor PMIC helpers below live in the stock PMIC driver, which mainline does not
+ * have (no <upmu_common.h>, no pmic_read_interface()). Nothing in this tree calls the
+ * connectivity_export_pmic_* / _upmu_* bridges, so they are local no-ops instead of undefined
+ * references. Replace with real PMIC plumbing if a consumer appears.
+ */
+static inline void pmic_config_interface(unsigned int RegNum, unsigned int val,
+					 unsigned int MASK, unsigned int SHIFT)
+{
+	(void)RegNum; (void)val; (void)MASK; (void)SHIFT;
+}
+static inline void pmic_read_interface(unsigned int RegNum, unsigned int *val,
+				       unsigned int MASK, unsigned int SHIFT)
+{
+	(void)RegNum; (void)MASK; (void)SHIFT;
+	if (val)
+		*val = 0;
+}
+static inline void pmic_set_register_value(int flagname, unsigned int val)
+{
+	(void)flagname; (void)val;
+}
+static inline unsigned short pmic_get_register_value(int flagname)
+{
+	(void)flagname;
+	return 0;
+}
+
 /* [port 6.18] mainline has no vendor <upmu_common.h>; the two upmu exports below are
  * only a bridge for the stock PMIC driver and nothing in this tree calls them. */
 
