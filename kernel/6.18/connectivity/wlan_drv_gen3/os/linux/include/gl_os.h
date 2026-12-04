@@ -151,7 +151,9 @@
 #include <linux/module.h>
 #include <linux/can/netlink.h>
 #include <net/netlink.h>
-#include <linux/fb.h>
+/* [port 6.18] no <linux/fb.h>: it pulls i2c.h -> acpi.h, whose ACPI_STATE_D0 macro
+ * collides with the ENUM_ACPI_STATE_T member of the same name in wlan_def.h. The few
+ * framebuffer symbols this driver uses are declared in include/wcn_compat.h instead. */
 
 #ifdef CONFIG_IPV6
 #include <linux/ipv6.h>

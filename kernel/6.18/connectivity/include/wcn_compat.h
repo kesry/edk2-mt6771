@@ -103,4 +103,25 @@ static inline int wcn_sched_setscheduler(struct task_struct *p, int policy,
 #define FB_EVENT_BLANK 0x09
 #endif
 
+/*
+ * Framebuffer symbols: linux/fb.h is deliberately not included (see gl_os.h - it drags in
+ * i2c.h -> acpi.h, whose ACPI_STATE_D0 macro collides with the enum member of that name in
+ * wlan_def.h). These declarations match mainline fb.h, and fb_register_client /
+ * fb_unregister_client still exist there, so the calls link unchanged.
+ */
+struct notifier_block;
+struct fb_info;
+struct fb_event {
+	struct fb_info *info;
+	void *data;
+};
+#ifndef FB_BLANK_UNBLANK
+#define FB_BLANK_UNBLANK	0
+#endif
+#ifndef FB_BLANK_POWERDOWN
+#define FB_BLANK_POWERDOWN	4
+#endif
+extern int fb_register_client(struct notifier_block *nb);
+extern void fb_unregister_client(struct notifier_block *nb);
+
 #endif /* _WCN_COMPAT_H */

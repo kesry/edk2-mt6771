@@ -17,7 +17,9 @@
 #include <linux/version.h>
 #include <linux/pm_qos.h>
 #include <linux/notifier.h>
-#include <linux/fb.h>
+/* [port 6.18] no <linux/fb.h>: it pulls i2c.h -> acpi.h, whose ACPI_STATE_D0 macro
+ * collides with the ENUM_ACPI_STATE_T member of the same name in wlan_def.h. The few
+ * framebuffer symbols this driver uses are declared in include/wcn_compat.h instead. */
 
 MODULE_LICENSE("Dual BSD/GPL");
 
