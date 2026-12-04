@@ -162,7 +162,7 @@ RESERVEDMEM_OF_DECLARE(reserve_memory_gps, "mediatek,gps-reserve-memory",
 
 void connectivity_export_show_stack(struct task_struct *tsk, unsigned long *sp)
 {
-	show_stack(tsk, sp);
+	show_stack(tsk, sp, KERN_INFO);
 }
 EXPORT_SYMBOL(connectivity_export_show_stack);
 
@@ -402,7 +402,7 @@ void connectivity_export_dump_thread_state(const char *name)
 
 		if (strncmp(p->comm, name, strlen(name)) != 0)
 			continue;
-		state = p->state;
+		state = READ_ONCE(p->__state);
 		cpu = task_cpu(p);
 		rq = cpu_rq(cpu);
 		curr = rq->curr;
@@ -412,12 +412,12 @@ void connectivity_export_dump_thread_state(const char *name)
 		pr_info("%d:%-15.15s %c", p->pid, p->comm,
 			state < sizeof(stat_nam) - 1 ? stat_nam[state] : '?');
 		pr_info("cpu=%d on_cpu=%d ", cpu, p->on_cpu);
-		show_stack(p, NULL);
+		show_stack(p, NULL, KERN_INFO);
 		pr_info("CPU%d curr=%d:%-15.15s preempt_count=0x%x", cpu,
 			curr->pid, curr->comm, ti->preempt_count);
 
 		if (state == TASK_RUNNING && curr != p)
-			show_stack(curr, NULL);
+			show_stack(curr, NULL, KERN_INFO);
 
 		break;
 	}
@@ -427,11 +427,8 @@ EXPORT_SYMBOL(connectivity_export_dump_thread_state);
 
 int connectivity_export_gpio_get_tristate_input(unsigned int pin)
 {
-#ifdef CONFIG_PINCTRL_MTK_PARIS
-	return gpio_get_tristate_input(pin);
-#else
+/* [port 6.18] mainline has no gpio_get_tristate_input(); report the pin level instead. */
 	return gpio_get_value(pin);
-#endif
 }
 EXPORT_SYMBOL(connectivity_export_gpio_get_tristate_input);
 

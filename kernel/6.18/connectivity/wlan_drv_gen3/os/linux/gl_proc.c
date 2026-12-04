@@ -170,7 +170,7 @@ static ssize_t procDbgLevelWrite(struct file *file, const char __user *buffer, s
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -286,7 +286,7 @@ static ssize_t procPktDelayDbgCfgWrite(struct file *file, const char __user *buf
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -344,7 +344,7 @@ static ssize_t procSetCamCfgWrite(struct file *file, const char __user *buffer, 
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -460,7 +460,7 @@ static ssize_t procMCRWrite(struct file *file, const char __user *buffer,
 	ASSERT(data);
 
 	i4CopySize = (count < (sizeof(acBuf) - 1)) ? count : (sizeof(acBuf) - 1);
-	if (copy_from_user(acBuf, buffer, i4CopySize))
+	if (copy_from_user(acBuf, buffer, min_t(UINT_32, i4CopySize, (UINT_32)sizeof(acBuf))))
 		return 0;
 	acBuf[i4CopySize] = '\0';
 
@@ -547,7 +547,7 @@ static ssize_t procRoamWrite(struct file *file, const char __user *buffer,
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -616,7 +616,7 @@ static ssize_t procCountryWrite(struct file *file, const char __user *buffer,
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -701,7 +701,7 @@ static ssize_t procWifiCfgWrite(struct file *file, const char __user *buffer, si
 
 	u4CopySize = (u4CopySize >= count + 1) ? count : u4CopySize - 1;
 
-	if (!u4CopySize || copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (!u4CopySize || copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		pr_err("error of copy from user\n");
 		return -EFAULT;
 	}
@@ -758,7 +758,7 @@ static ssize_t procAutoPerfCfgWrite(struct file *file, const char *buffer, size_
 
 	kalMemSet(aucProcBuf, 0, u4CopySize);
 
-	if (copy_from_user(aucProcBuf, buffer, u4CopySize)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucProcBuf)))) {
 		DBGLOG(INIT, WARN, "copy_from_user error\n");
 		return -EFAULT;
 	}
@@ -1065,7 +1065,7 @@ static ssize_t procDrvStatusCfg(struct file *file, const char *buffer, size_t co
 
 	kalMemSet(aucProcBuf, 0, sizeof(aucProcBuf));
 
-	if (copy_from_user(aucProcBuf, buffer, count)) {
+	if (copy_from_user(aucProcBuf, buffer, min_t(UINT_32, count, (UINT_32)sizeof(aucProcBuf)))) {
 		DBGLOG(INIT, WARN, "copy_from_user error\n");
 		return -EFAULT;
 	}
@@ -1341,7 +1341,7 @@ static int procRxStatisticsWrite(struct file *file, const char *buffer, unsigned
 	ASSERT(data);
 
 	u4CopySize = (count < (sizeof(acBuf) - 1)) ? count : (sizeof(acBuf) - 1);
-	copy_from_user(acBuf, buffer, u4CopySize);
+	copy_from_user(acBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(acBuf)));
 	acBuf[u4CopySize] = '\0';
 
 	if (kstrtouint(acBuf, 0, &u4ClearCounter) == 1) {
@@ -1427,7 +1427,7 @@ static int procTxStatisticsWrite(struct file *file, const char *buffer, unsigned
 	ASSERT(data);
 
 	u4CopySize = (count < (sizeof(acBuf) - 1)) ? count : (sizeof(acBuf) - 1);
-	copy_from_user(acBuf, buffer, u4CopySize);
+	copy_from_user(acBuf, buffer, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(acBuf)));
 	acBuf[u4CopySize] = '\0';
 
 	if (kstrtouint(acBuf, 0, &u4ClearCounter) == 1) {
@@ -1521,7 +1521,7 @@ static ssize_t cfgWrite(struct file *filp, const char __user *buf, size_t count,
 	else
 		u4CopySize = u4CopySize - 1;
 
-	if (copy_from_user(aucCfgBuf, buf, u4CopySize)) {
+	if (copy_from_user(aucCfgBuf, buf, min_t(UINT_32, u4CopySize, (UINT_32)sizeof(aucCfgBuf)))) {
 		DBGLOG(INIT, ERROR, "copy from user failed\n");
 		return -EFAULT;
 	}
