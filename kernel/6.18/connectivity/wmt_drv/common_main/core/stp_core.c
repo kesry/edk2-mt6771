@@ -2048,11 +2048,26 @@ static INT32 stp_parser_data_in_mand_mode(UINT32 length, UINT8 *p_data)
 	return 0;
 }
 
+/*
+ * [port 6.18] How many following rx chunks to dump raw after a full-mode header checksum error.
+ *
+ * The firmware reports a fault as a plain text line - the device produced "<ASSERT> patch/sys" - but the
+ * STP header of that frame fails the checksum, the parser resyncs, and every byte of the continuation
+ * (the line number and parameters) is dropped because RESYNC1 only looks for 0x7f. That first dump ends
+ * exactly at "patch/sys", so the useful half is in the chunks that follow.
+ */
+static int stp_dbg_dump_after_resync;
+
 static INT32 stp_parser_data_in_full_mode(UINT32 length, UINT8 *p_data)
 {
 	INT32 remain_length;	/* GeorgeKuo: sync from MAUI, change to unsigned */
 	INT32 i = length;
 	static DEFINE_RATELIMIT_STATE(_rs, 2 * HZ, 1);
+
+	if (stp_dbg_dump_after_resync > 0) {
+		stp_dbg_dump_after_resync--;
+		osal_buffer_dump(p_data, "chunk after STP resync", length, 0);
+	}
 
 	while (i > 0) {
 		switch (stp_core_ctx.parser.state) {
@@ -2172,6 +2187,8 @@ static INT32 stp_parser_data_in_full_mode(UINT32 length, UINT8 *p_data)
 				 */
 				/*stp_send_ack(1); NAK mechanism is removed */
 				osal_buffer_dump(p_data, "full mode unexpected checksum", i, 0);
+				/* keep dumping what follows so a firmware fault message survives the resync */
+				stp_dbg_dump_after_resync = 4;
 				i = 0;
 				continue;
 			}
