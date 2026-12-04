@@ -29,7 +29,18 @@
 #define CONSYS_PMIC_CTRL_ENABLE		1
 #define CONSYS_AHB_CLK_MAGEMENT		1
 #define CONSYS_USE_PLATFORM_WRITE	1
-#define CONSYS_PWR_ON_OFF_API_AVAILABLE	1
+/*
+ * [port 6.18] 0 = power CONSYS on/off by writing the SPM registers directly
+ * (0x1000632C PWR_ON/ON_2ND/CLK_DIS/ISO/RST plus the ack polling), 1 = drive the
+ * "conn" gate through the clock framework.
+ *
+ * Mainline has no MT6771 clock driver at all - neither drivers/clk/mediatek/clk-mt6771.c
+ * nor a dt-binding header exists - so devm_clk_get(dev, "conn") can never succeed and
+ * probe returns -EPROBE_DEFER forever. The vendor tree contains the complete register
+ * sequence in the #else branches below (it is the same sequence the 6.12 port was
+ * verified against in clk-mt6771-pg.c), so use that path.
+ */
+#define CONSYS_PWR_ON_OFF_API_AVAILABLE	0
 #define CONSYS_AFE_REG_SETTING		1
 
 /*******************************************************************************

@@ -367,8 +367,18 @@ static INT32 consys_clk_get_from_dts(struct platform_device *pdev)
 {
 	clk_scp_conn_main = devm_clk_get(&pdev->dev, "conn");
 	if (IS_ERR(clk_scp_conn_main)) {
-		WMT_PLAT_PR_ERR("[CCF]cannot get clk_scp_conn_main clock.\n");
-		return PTR_ERR(clk_scp_conn_main);
+		/*
+		 * [port 6.18] Not fatal. Mainline has no MT6771 clock driver, so this can
+		 * only ever return -ENOENT/-EPROBE_DEFER here, and returning it made probe
+		 * defer forever: g_probe_called stayed 0, the IC ops were never published,
+		 * and COMBO_IOCTL_GET_SOC_CHIP_ID returned 0. With
+		 * CONSYS_PWR_ON_OFF_API_AVAILABLE=0 the pointer is unused anyway - the power
+		 * sequence writes the SPM registers directly.
+		 */
+		WMT_PLAT_PR_WARN("[CCF]no clk_scp_conn_main (%ld); using the SPM power path\n",
+				 PTR_ERR(clk_scp_conn_main));
+		clk_scp_conn_main = NULL;
+		return 0;
 	}
 	WMT_PLAT_PR_DBG("[CCF]clk_scp_conn_main=%p\n", clk_scp_conn_main);
 
