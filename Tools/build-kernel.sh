@@ -388,6 +388,36 @@ make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
 # on the device.
 rm -f "$STAGE"/lib/modules/"$RELEASE"/build "$STAGE"/lib/modules/"$RELEASE"/source
 
+# ---------------------------------------------------------------------------
+# Stage the userspace pieces the bundle's install.sh will place on the device.
+# ---------------------------------------------------------------------------
+# (These used to be written inside the install.sh heredoc, where $SELF_ROOT and
+# $STAGE do not exist - so the kernel bundle silently shipped without a3wcn.)
+A3WCN_SRC="$SELF_ROOT/Tools/a3wcn"
+A3WCN_PRE="$SELF_ROOT/Tools/a3wcn/prebuilt/a3wcn"
+A3WCN_OUT="$STAGE/a3wcn"
+if command -v go >/dev/null 2>&1 && [ -d "$A3WCN_SRC" ] \
+   && ( cd "$A3WCN_SRC" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+        go build -trimpath -ldflags '-s -w' -o "$A3WCN_OUT" . ); then
+  echo "   a3wcn built from source"
+elif [ -f "$A3WCN_PRE" ]; then
+  install -m 0755 "$A3WCN_PRE" "$A3WCN_OUT"
+  echo "   a3wcn from the prebuilt binary"
+else
+  echo "   a3wcn missing: the bundle will not bring WiFi up" >&2
+fi
+
+# Per-device WiFi calibration (MAC, country code, TX power table). Dumped from
+# this phone's own nvdata, so it is not in the repository: drop 1026 bytes at
+# Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI to have it shipped.
+if [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" ]; then
+  install -D -m 0644 "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" \
+    "$STAGE/firmware/APRDEB_WIFI"
+  echo "   APRDEB_WIFI staged"
+else
+  echo "   no APRDEB_WIFI image: the WLAN driver will use a default MAC"
+fi
+
 cat > "$STAGE/install.sh" <<'INSTALL'
 #!/bin/sh
 # Install the A3 kernel into a mounted root filesystem.
@@ -465,80 +495,23 @@ fi
 # Install the CONSYS/WiFi loader service. This is otherwise only created by
 # build-rootfs-uefi.sh, so installing just the kernel bundle would leave the
 # modules present but never loaded (and no wlan0).
-cat > "$R/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
-[Unit]
-Description=A3: bring up MT6631 CONSYS WiFi (wmt_loader + wmt_launcher contract)
-DefaultDependencies=no
-After=systemd-modules-load.service
-Before=sysinit.target shutdown.target
-ConditionPathExists=/lib/firmware/WMT_SOC.cfg
-ConditionPathExists=/usr/sbin/a3wcn
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-# This unit runs before sysinit.target, so every step has a deadline. The WiFi
-# power-on is a blocking write that spans CONSYS power-up, the ROM patch download
-# and the WLAN probe - budget tens of seconds, not one.
-TimeoutStartSec=200s
-TimeoutStopSec=10s
-# a3wcn bringup is the userspace half of the stock Android stack (wmt_loader plus
-# wmt_launcher). The connectivity drivers are built in, so /dev/wmtdetect exists at
-# boot; the nodes the rest of the system needs - /dev/stpwmt and /dev/wmtWifi - are
-# created only when the driver's COMBO_IOCTL_DO_MODULE_INIT runs, which is what
-# a3wcn load does. Waiting for /dev/wmtWifi to appear by itself never works.
-#
-# Order inside a3wcn bringup:
-#   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
-#   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch
-#   WR-BUF:NVRAM (1026 bytes of per-device calibration) if the image is present
-#   write("1") to /dev/wmtWifi - power on, patch, probe
-# The srh_patch answerer has to be running first: the driver requests it
-# synchronously from inside that blocking write and stalls 6 s per request without
-# a listener.
-ExecStart=/usr/bin/timeout 180 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150
-ExecStop=-/usr/sbin/a3wcn off
+# The unit lives in exactly one place: Tools/wifi-userspace/a3-wifi.service,
+# shared with the standalone userspace package. It used to be written inline
+# here as well, which meant two copies that could drift apart.
+install -D -m 0644 "$SELF_ROOT/Tools/wifi-userspace/a3-wifi.service" \
+  "$R/etc/systemd/system/a3-wifi.service"
 mkdir -p "$R/etc/systemd/system/sysinit.target.wants"
 ln -sf ../a3-wifi.service "$R/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
 echo "a3-wifi.service installed (CONSYS modules + WiFi function-on)"
 
-# The userspace half of the stock stack: wmt_loader + wmt_launcher replacement.
-# Built here when a Go toolchain is present (the source is Tools/a3wcn), otherwise
-# the prebuilt aarch64 binary is used.
-A3WCN_SRC="$SELF_ROOT/Tools/a3wcn"
-A3WCN_BIN="$STAGE/a3wcn"
-build_a3wcn() {
-  command -v go >/dev/null 2>&1 || return 1
-  ( cd "$A3WCN_SRC" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-      go build -trimpath -ldflags '-s -w' -o "$A3WCN_BIN" . )
-}
-if [ -d "$A3WCN_SRC" ]; then
-  if build_a3wcn; then
-    echo "a3wcn built from source"
-  elif [ -x "$A3WCN_SRC/a3wcn" ]; then
-    cp "$A3WCN_SRC/a3wcn" "$A3WCN_BIN"
-    echo "a3wcn: used the prebuilt binary"
-  else
-    echo "a3wcn: no Go toolchain and no prebuilt binary - WiFi bring-up will not run" >&2
-  fi
-fi
-if [ -f "$A3WCN_BIN" ]; then
-  install -D -m 0755 "$A3WCN_BIN" "$R/usr/sbin/a3wcn"
-  rm -f "$A3WCN_BIN"
+# The userspace half of the stack (wmt_loader + wmt_launcher replacement) sits
+# next to this script in the bundle.
+PKGDIR=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$PKGDIR/a3wcn" ]; then
+  install -D -m 0755 "$PKGDIR/a3wcn" "$R/usr/sbin/a3wcn"
   echo "a3wcn installed to /usr/sbin/a3wcn"
-fi
-
-# Per-device WiFi calibration (MAC, country code, TX power table). This is a dump
-# of the phone's own nvdata partition - it is NOT shipped in the repository, both
-# because it is device specific and because it carries the device MAC. Drop it in
-# Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI (1026 bytes) to have it installed;
-# without it the driver still connects, with a default MAC and power table.
-if [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" ]; then
-  install -D -m 0644 "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" \
-    "$R/lib/firmware/APRDEB_WIFI"
-  echo "a3wcn: NVRAM image installed"
 else
-  echo "a3wcn: no APRDEB_WIFI image - the WLAN driver will use a default MAC"
+  echo "a3wcn not in bundle - WiFi bring-up will not run" >&2
 fi
 sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
