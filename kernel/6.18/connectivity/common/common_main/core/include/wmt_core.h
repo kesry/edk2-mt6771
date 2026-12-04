@@ -53,6 +53,9 @@
  *   table_retries=N  extra attempts for every init table (0 = one attempt, as now). The
  *                    reference port gave its post-patch reset 3 attempts with a pause, which is
  *                    what lets a slow MCU answer on the second or third try.
+ *   psm_enable=0|1  enable WMT power save at the end of power-on. Off by default: the reference
+ *                    port found that a sleeping firmware stops answering the HIF aperture, and the
+ *                    device log shows PSM disable failing with STP status 0.
  *   clear_assert_state=0|1  before every init table, clear the STP coredump/assert state.
  *                    The STP parser sets it when the MCU reports an assert, and while it is set
  *                    wmt_ctrl_rx returns immediately with zero bytes - so every table after the
@@ -83,6 +86,7 @@ typedef struct {
 	int clear_assert_flag;
 	int skip_patch;
 	int clear_assert_state;
+	int psm_enable;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

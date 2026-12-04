@@ -2378,10 +2378,26 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #if CFG_WMT_PS_SUPPORT
 	osal_assert(gp_soc_info != NULL);
 	if (gp_soc_info != NULL) {
-		if (gp_soc_info->bPsmSupport != MTK_WCN_BOOL_FALSE)
+		/*
+		 * [A3] Keep power save off during bring-up.
+		 *
+		 * The device log ends with
+		 *   [AF FUNC ON]status(... coredump:2 wmt:2 ... stp:0)
+		 *   _stp_psm_disable: ERROR! ***PSM Disable Fail***
+		 * i.e. the STP driver status is off and the PSM state machine cannot be torn down, and from
+		 * there wmt_core_tx writes 0 bytes - the command never leaves the host.
+		 *
+		 * The reference port reached the same conclusion from the other side (its 0045): a sleeping
+		 * firmware stops answering the HIF aperture on this chip, so bring-up runs with power save
+		 * off. This port enabled it at the end of every power-on instead.
+		 */
+		if (g_a3_tune.psm_enable && gp_soc_info->bPsmSupport != MTK_WCN_BOOL_FALSE) {
+			WMT_INFO_FUNC("[A3] PSM enabled (psm_enable=1)\n");
 			wmt_lib_ps_enable();
-		else
+		} else {
+			WMT_INFO_FUNC("[A3] PSM kept off for bring-up (psm_enable=0)\n");
 			wmt_lib_ps_disable();
+		}
 	}
 #endif
 
