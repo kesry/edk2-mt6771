@@ -53,6 +53,11 @@
  *   table_retries=N  extra attempts for every init table (0 = one attempt, as now). The
  *                    reference port gave its post-patch reset 3 attempts with a pause, which is
  *                    what lets a slow MCU answer on the second or third try.
+ *   clear_assert_state=0|1  before every init table, clear the STP coredump/assert state.
+ *                    The STP parser sets it when the MCU reports an assert, and while it is set
+ *                    wmt_ctrl_rx returns immediately with zero bytes - so every table after the
+ *                    first real failure "fails" without ever waiting, and the log cannot show
+ *                    which command actually went wrong.
  *   skip_patch=0|1   do not download the ROM patches at all (0 = deliver them, as now).
  *                    Answers the one question left: is the patch what makes the MCU stop answering
  *                    WMT, or would it be silent anyway?
@@ -77,6 +82,7 @@ typedef struct {
 	int table_retries;
 	int clear_assert_flag;
 	int skip_patch;
+	int clear_assert_state;
 	int loaded;
 } A3_TUNE, *P_A3_TUNE;
 

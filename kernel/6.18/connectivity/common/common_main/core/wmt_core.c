@@ -760,6 +760,26 @@ INT32 wmt_core_init_script(struct init_script *script, INT32 count)
 	 * them. The reference port gave its post-patch reset 3 attempts with a pause (their 52.2),
 	 * which is what lets a chip that is still settling answer on a later try.
 	 */
+	/*
+	 * [A3] Clear the STP assert/coredump short-circuit before the table runs.
+	 *
+	 * stp_core.c sets it when the MCU reports an assert, and from then on wmt_ctrl_rx breaks out of
+	 * its wait loop immediately:
+	 *
+	 *     while (readLen == 0 && leftCnt > 0) {
+	 *         if (mtk_wcn_stp_get_wmt_trg_assert() == 1 && ...) break;
+	 *
+	 * so every later table "fails" with rx:0 and iRet:0 without ever waiting - which is why the log
+	 * showed one instant failure per table instead of a two-second timeout. Only the full chip reset
+	 * path clears it (wmt_lib.c, mtk_wcn_stp_coredump_start_ctrl(0)).
+	 *
+	 * Clearing it here makes each failure a real one, so the log names the command that actually
+	 * broke instead of the eight that were short-circuited after it.
+	 */
+	if (g_a3_tune.clear_assert_state) {
+		mtk_wcn_stp_coredump_start_ctrl(0);
+		mtk_wcn_stp_set_wmt_trg_assert(0);
+	}
 	return wmt_core_init_script_retry(script, count, g_a3_tune.table_retries, 1);
 }
 
