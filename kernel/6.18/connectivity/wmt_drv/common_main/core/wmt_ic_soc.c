@@ -1298,6 +1298,14 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  *   - they are answered   -> STP, BTIF, power and clock are all fine, and the fault is in patch code
  *   - they are not        -> the environment itself is wrong, and the patch was never the problem
  */
+#ifndef A3_PATCH_SETTLE_MS
+#define A3_PATCH_SETTLE_MS 150
+#endif
+
+#ifndef A3_PER_PATCH_RESET
+#define A3_PER_PATCH_RESET 1
+#endif
+
 #ifndef A3_PATCH_BEST_EFFORT
 #define A3_PATCH_BEST_EFFORT 1
 #endif
@@ -1333,6 +1341,27 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		}
 		if (patch_index == (patch_num - 1))
 			WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_CONNSYS_RESET);
+
+#if A3_PER_PATCH_RESET
+		/*
+		 * [port 6.18] Reset the MCU after every patch, not once after the set.
+		 *
+		 * The reference branch moved this reset out of the loop and that is what this port has been
+		 * running: both patches are handed over, and then the MCU never answers another WMT command
+		 * (cpupcr parked in the ROM idle loop, every later step timing out).
+		 *
+		 * The configuration in which this hardware was measured with the WLAN block alive - the
+		 * previous port's 'driver-own count 15, section-config accepted' - had the reset after each
+		 * patch instead. driver-own is a WLAN handshake, so the MCU was answering WMT there.
+		 */
+		if (A3_PATCH_SETTLE_MS > 0)
+			osal_sleep_ms(A3_PATCH_SETTLE_MS);
+		iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
+		if (iRet)
+			WMT_WARN_FUNC("per-patch reset after patch %d failed(%d)\n", patch_index, iRet);
+		else
+			WMT_INFO_FUNC("per-patch reset after patch %d acknowledged\n", patch_index);
+#endif
 	}
 
 	/*
@@ -1355,10 +1384,6 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	 * The reset is retried once on top of that: it is the command that makes the MCU leave the ROM,
 	 * so losing it costs the whole power-on.
 	 */
-#ifndef A3_PATCH_SETTLE_MS
-#define A3_PATCH_SETTLE_MS 150
-#endif
-
 	if (A3_PATCH_SETTLE_MS > 0) {
 		WMT_INFO_FUNC("settling %d ms after the patch set before the reset\n", A3_PATCH_SETTLE_MS);
 		osal_sleep_ms(A3_PATCH_SETTLE_MS);
@@ -1386,11 +1411,22 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #define A3_STP_RESYNC_AFTER_PATCH 1
 #endif
 
-#if A3_STP_RESYNC_AFTER_PATCH
+/*
+ * The flush and the per-patch reset are alternative strategies. A reset makes the MCU restart its STP,
+ * so the host has to follow - but with no reset the MCU is still counting from the last fragment it
+ * acknowledged and flushing the host side would desynchronise it in the other direction. Only flush
+ * when the reset is not being used.
+ */
+#if A3_STP_RESYNC_AFTER_PATCH && !A3_PER_PATCH_RESET
 	WMT_INFO_FUNC("flushing the STP context so host and MCU agree after the patch\n");
 	mtk_wcn_stp_flush_context();
 #endif
 
+#if A3_PER_PATCH_RESET
+	if (1) {
+		/* the reset already ran after every patch above */
+	} else
+#endif
 	iRet = wmt_core_init_script(init_table_3, osal_array_size(init_table_3));
 	if (iRet) {
 		WMT_WARN_FUNC("init_table_3 fail(%d), retrying once\n", iRet);
