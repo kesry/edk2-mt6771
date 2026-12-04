@@ -167,6 +167,45 @@ fi
 # ---------------------------------------------------------------------------
 cd "$SRC"
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
+
+# ---------------------------------------------------------------------------
+# 3b. Connectivity stack configuration
+# ---------------------------------------------------------------------------
+# kernel/6.18/connectivity is the vendor (Winkmoon android11) connectivity tree, and it is attached
+# with obj-y, i.e. built into the image. The defconfig that the board patch creates still carries the
+# previous port's symbols, which the vendor build does not look at at all:
+#
+#   CONFIG_MTK_WCN_CONSYS / _GEN3 / _BT_HCI   symbols of the old hand-ported tree, now unused
+#   CONFIG_MTK_COMBO (missing)                wmt_drv/Makefile wraps its entire object list in
+#                                             ifneq ($(CONFIG_MTK_COMBO),) - without it the module
+#                                             compiles zero objects and every mtk_wcn_* call from
+#                                             bt_drv/wmt_chrdev_wifi/wlan becomes an undefined
+#                                             reference at vmlinux link time
+#   CONFIG_MTK_BTIF (missing)                 gates stp_btif.o; without it the STP transmit path
+#                                             falls back to the __weak stubs and silently sends nothing
+#   CONFIG_CFG80211=m                         built-in code cannot reference symbols that live in a
+#                                             module, so cfg80211 has to be in-tree as well
+#
+# scripts/config is used rather than another patch so the settings cannot drift out of sync with the
+# board patch's context.
+"$SRC/scripts/config" --file "$SRC/.config" \
+    --enable  MTK_COMBO \
+    --enable  MTK_COMBO_CHIP_CONSYS_6771 \
+    --enable  MTK_COMBO_COMM \
+    --enable  MTK_COMBO_WIFI \
+    --enable  MTK_COMBO_BT \
+    --enable  MTK_BTIF \
+    --enable  CFG80211 \
+    --disable MTK_WCN_CONSYS \
+    --disable MTK_WCN_GEN3 \
+    --disable MTK_WCN_BT_HCI
+make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
+for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF CFG80211; do
+  grep -E "^CONFIG_${sym}=(y|m)$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_${sym} enabled" \
+    || { echo "ERROR: CONFIG_${sym} did not stick" >&2; exit 1; }
+done
+grep -E "^CONFIG_MTK_COMBO_CHIP=" "$SRC/.config" || true
 # objcopy computes the image base from the lowest section address, and an empty
 # but allocatable .plt ends up at address 0, which makes every real section look
 # like a huge negative offset - that is what truncates Image. Dropping the section
