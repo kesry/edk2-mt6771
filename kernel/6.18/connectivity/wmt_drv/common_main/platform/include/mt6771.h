@@ -72,6 +72,10 @@
 /*SPM_BASE*/
 #define CONSYS_PWRON_CONFG_EN_OFFSET	0x00000000
 #define CONSYS_TOP1_PWR_CTRL_OFFSET	0x0000032C
+/* [port 6.18] How many 20 us iterations to wait for the CONSYS power-on ack (200 ms).
+ * The vendor code loops forever; see consys_hw_power_ctrl(). */
+#define CONSYS_PWR_ON_ACK_POLL		10000
+
 #define CONSYS_PWR_CONN_ACK_OFFSET	0x00000180
 #define CONSYS_PWR_CONN_ACK_S_OFFSET	0x00000184
 /*CONN_MCU_CONFIG_BASE*/

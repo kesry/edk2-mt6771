@@ -476,6 +476,7 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 	INT32 iRet = -1;
 #else
 	INT32 value = 0;
+	int retry = 0;
 #endif
 
 	if (enable) {
@@ -494,17 +495,40 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 				 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET) |
 				 CONSYS_SPM_PWR_ON_S_BIT);
 		/*3.read conn_top1_pwr_on_ack =1, power on ack ready 0x10006180 [1] */
-		value = CONSYS_PWR_ON_ACK_BIT &
-			CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_OFFSET);
-		while (value == 0)
+		/*
+		 * [port 6.18] The vendor loops here without a bound. If the domain never
+		 * acks (wrong base, missing supply, clock buffer off...) the mtk_wmtd kthread
+		 * spins in the kernel forever - it shows up as state R in the timeout
+		 * backtrace and every later request times out behind it. Poll for 200 ms and
+		 * report the final register values instead.
+		 */
+		for (retry = 0; retry < CONSYS_PWR_ON_ACK_POLL; retry++) {
 			value = CONSYS_PWR_ON_ACK_BIT &
 				CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_OFFSET);
+			if (value)
+				break;
+			udelay(20);
+		}
+		if (!value) {
+			WMT_PLAT_PR_ERR("power on ack not set (PWR_STATUS=0x%08x PWR_STATUS_2ND=0x%08x PWR_CON=0x%08x)\n",
+					CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_OFFSET),
+					CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_S_OFFSET),
+					CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
+			return -1;
+		}
 		/*3.read conn_top1_pwr_on_ack_s =1, power on ack ready 0x10006184 [1] */
 		value = CONSYS_PWR_ON_ACK_S_BIT &
 			CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_S_OFFSET);
-		while (value == 0)
+		for (retry = 0; retry < CONSYS_PWR_ON_ACK_POLL && !value; retry++) {
+			udelay(20);
 			value = CONSYS_PWR_ON_ACK_S_BIT &
 				CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_S_OFFSET);
+		}
+		if (!value) {
+			WMT_PLAT_PR_ERR("power on ack_s not set (PWR_STATUS_2ND=0x%08x)\n",
+					CONSYS_REG_READ(conn_reg.spm_base + CONSYS_PWR_CONN_ACK_S_OFFSET));
+			return -1;
+		}
 		/*6.write conn_clk_dis=0, enable connsys clock 0x1000632C [4]  1'b0 */
 		CONSYS_REG_WRITE(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET,
 				 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET) &
