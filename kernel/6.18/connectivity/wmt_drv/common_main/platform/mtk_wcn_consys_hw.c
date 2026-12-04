@@ -159,9 +159,23 @@ static struct platform_driver mtk_wmt_dev_drv = {
 		   },
 };
 
+/* [port 6.18] struct syscore_ops callbacks take a void *data argument in mainline; the
+ * vendor handlers take none, so thin wrappers bridge them. */
+static int mtk_wmt_suspend_cb(void *data)
+{
+	(void)data;
+	return mtk_wmt_suspend();
+}
+
+static void mtk_wmt_resume_cb(void *data)
+{
+	(void)data;
+	mtk_wmt_resume();
+}
+
 static struct syscore_ops wmt_dbg_syscore_ops = {
-	.suspend = mtk_wmt_suspend,
-	.resume = mtk_wmt_resume,
+	.suspend = mtk_wmt_suspend_cb,
+	.resume = mtk_wmt_resume_cb,
 };
 /* [port 6.18] mainline registers a struct syscore that points at the ops. */
 static struct syscore wmt_dbg_syscore = {
