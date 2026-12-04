@@ -174,7 +174,17 @@ EXPORT_SYMBOL(connectivity_export_show_stack);
 
 void connectivity_export_tracing_record_cmdline(struct task_struct *tsk)
 {
+	/*
+	 * [port 6.18] tracing_record_cmdline() lives in kernel/trace/trace_sched_switch.c, which
+	 * only builds with CONFIG_CONTEXT_SWITCH_TRACER (and that in turn needs FTRACE). This board
+	 * does not build ftrace, and the only caller is a WMT debug print macro, so the export stays
+	 * but does nothing unless the tracer is present.
+	 */
+#ifdef CONFIG_CONTEXT_SWITCH_TRACER
 	tracing_record_cmdline(tsk);
+#else
+	(void)tsk;
+#endif
 }
 EXPORT_SYMBOL(connectivity_export_tracing_record_cmdline);
 
