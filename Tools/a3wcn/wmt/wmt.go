@@ -156,6 +156,10 @@ type Patch struct {
 	// A3WCN_PATCH_SWAP_ADDR uses it to hand the two images each other address. A pointer so the zero
 	// value means "use the header".
 	AddrOverride *[4]byte
+
+	// RawAddress keeps header byte 24 in the low byte of the target address instead of zeroing it.
+	// Diagnostic: A3WCN_PATCH_RAW_ADDR=1.
+	RawAddress bool
 }
 
 
@@ -199,6 +203,12 @@ func (p Patch) TargetAddress() [4]byte {
 		return a
 	}
 	a[0] = 0
+	if p.RawAddress {
+		// Keep the low byte the header carries. It has always been masked to zero here, and the
+		// masking is now suspect: patch 1_1 executes and calls 0xAE1AA, which is 0x22 bytes away
+		// from where an unmasked 1_0 body would put the same code.
+		a[0] = p.Data[24]
+	}
 	a[1] = p.Data[25]
 	a[2] = p.Data[26]
 	a[3] = p.Data[27]
