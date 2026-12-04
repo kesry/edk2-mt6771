@@ -388,18 +388,46 @@ static INT32 consys_clk_get_from_dts(struct platform_device *pdev)
 static INT32 consys_pmic_get_from_dts(struct platform_device *pdev)
 {
 #if CONSYS_PMIC_CTRL_ENABLE
+	/*
+	 * [port 6.18] The board DT names these supplies vcn18-supply / vcn28-supply /
+	 * vcn33-supply (verified on the device: phandles 0x79, 0x7c, 0x89 on the consys
+	 * node). The vendor driver asks for "vcn33_bt" and "vcn33_wifi", which the DT does
+	 * not have, so regulator_get() handed back the dummy regulator: enabling it
+	 * succeeds and powers nothing, and CONSYS never came up.
+	 *
+	 * Ask for the vendor names first (some boards do define them) and fall back to the
+	 * single "vcn33" the DT actually provides. IS_ERR() is the right test here -
+	 * regulator_get() returns an ERR_PTR, never NULL, so the old !ptr check could not
+	 * detect a failure at all.
+	 */
 	reg_VCN18 = regulator_get(&pdev->dev, "vcn18");
-	if (!reg_VCN18)
-		WMT_PLAT_PR_ERR("Regulator_get VCN_1V8 fail\n");
+	if (IS_ERR(reg_VCN18)) {
+		WMT_PLAT_PR_ERR("Regulator_get VCN_1V8 fail (%ld)\n", PTR_ERR(reg_VCN18));
+		reg_VCN18 = NULL;
+	}
 	reg_VCN28 = regulator_get(&pdev->dev, "vcn28");
-	if (!reg_VCN28)
-		WMT_PLAT_PR_ERR("Regulator_get VCN_2V8 fail\n");
+	if (IS_ERR(reg_VCN28)) {
+		WMT_PLAT_PR_ERR("Regulator_get VCN_2V8 fail (%ld)\n", PTR_ERR(reg_VCN28));
+		reg_VCN28 = NULL;
+	}
 	reg_VCN33_BT = regulator_get(&pdev->dev, "vcn33_bt");
-	if (!reg_VCN33_BT)
-		WMT_PLAT_PR_ERR("Regulator_get VCN33_BT fail\n");
+	if (IS_ERR(reg_VCN33_BT)) {
+		reg_VCN33_BT = regulator_get(&pdev->dev, "vcn33");
+		if (IS_ERR(reg_VCN33_BT)) {
+			WMT_PLAT_PR_ERR("Regulator_get VCN33 fail (%ld)\n", PTR_ERR(reg_VCN33_BT));
+			reg_VCN33_BT = NULL;
+		}
+	}
 	reg_VCN33_WIFI = regulator_get(&pdev->dev, "vcn33_wifi");
-	if (!reg_VCN33_WIFI)
-		WMT_PLAT_PR_ERR("Regulator_get VCN33_WIFI fail\n");
+	if (IS_ERR(reg_VCN33_WIFI)) {
+		reg_VCN33_WIFI = regulator_get(&pdev->dev, "vcn33");
+		if (IS_ERR(reg_VCN33_WIFI)) {
+			WMT_PLAT_PR_ERR("Regulator_get VCN33_WIFI fail (%ld)\n", PTR_ERR(reg_VCN33_WIFI));
+			reg_VCN33_WIFI = NULL;
+		}
+	}
+	if (reg_VCN33_BT)
+		WMT_PLAT_PR_INFO("VCN33 regulator resolved\n");
 #endif
 	return 0;
 }
@@ -547,18 +575,34 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 		CONSYS_REG_WRITE(conn_reg.topckgen_base + CONSYS_TOPAXI_PROT_EN_OFFSET,
 				 CONSYS_REG_READ(conn_reg.topckgen_base + CONSYS_TOPAXI_PROT_EN_OFFSET) &
 				 ~CONSYS_PROT_MASK);
-		/*read conn_top2_pwr_on_ack =1, power on ack ready 0x10006180 [30] */
-		value = CONSYS_TOP2_PWR_ON_ACK_BIT &
-			CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
-		while (value == 0)
+		/*
+		 * [port 6.18] TOP2 handshake. Bounded, and a timeout is not fatal.
+		 *
+		 * The TOP1 ack above already proved the domain is powered; TOP2 is the second
+		 * switch, and on this SoC the bits in 0x32C [30]/[31] are not driven the way the
+		 * vendor sequence expects, so waiting for them forever wedged mtk_wmtd (state R in
+		 * the timeout backtrace) and every later request queued behind it.
+		 */
+		for (retry = 0; retry < CONSYS_TOP2_ACK_POLL; retry++) {
 			value = CONSYS_TOP2_PWR_ON_ACK_BIT &
 				CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
-		/*read conn_top2_pwr_on_ack_s =1, power on ack ready 0x10006180 [30] */
-		value = CONSYS_TOP2_PWR_ON_ACK_S_BIT &
-			CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
-		while (value == 0)
+			if (value)
+				break;
+			udelay(20);
+		}
+		if (!value)
+			WMT_PLAT_PR_WARN("TOP2 ack did not assert (PWR_CON=0x%08x); continuing\n",
+					 CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET));
+
+		for (retry = 0; retry < CONSYS_TOP2_ACK_POLL; retry++) {
 			value = CONSYS_TOP2_PWR_ON_ACK_S_BIT &
 				CONSYS_REG_READ(conn_reg.spm_base + CONSYS_TOP1_PWR_CTRL_OFFSET);
+			if (value)
+				break;
+			udelay(20);
+		}
+		if (!value)
+			WMT_PLAT_PR_WARN("TOP2 ack_s did not assert; continuing\n");
 #endif /* CONSYS_PWR_ON_OFF_API_AVAILABLE */
 	} else {
 #if CONSYS_PWR_ON_OFF_API_AVAILABLE

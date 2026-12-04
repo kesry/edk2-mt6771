@@ -75,6 +75,8 @@
 /* [port 6.18] How many 20 us iterations to wait for the CONSYS power-on ack (200 ms).
  * The vendor code loops forever; see consys_hw_power_ctrl(). */
 #define CONSYS_PWR_ON_ACK_POLL		10000
+/* [port 6.18] TOP2 handshake budget: 100 ms. A miss is a warning, not a failure. */
+#define CONSYS_TOP2_ACK_POLL		5000
 
 #define CONSYS_PWR_CONN_ACK_OFFSET	0x00000180
 #define CONSYS_PWR_CONN_ACK_S_OFFSET	0x00000184
