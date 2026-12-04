@@ -272,6 +272,23 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 		log.Printf("  WMT_IOCTL_SET_PATCH_NUM(%d): %v", len(patches), err)
 		return false
 	}
+	// A3WCN_PATCH_SWAP_ADDR=1 hands the two patches each other address.
+	//
+	// Diagnostic for the placement question. Measured on the device: a prefetch abort (ITYPE=3) at
+	// EVA=0xAE1AA, called from LP=0xF00B497C. 0xAE1AA is inside patch 1_0 declared range
+	// (0x98000..0xD1F48) and 0xF00B497C is inside patch 1_1 (0xf0078000+). With only 1_1 the core
+	// does not fault at all and stays in ROM (cpupcr 0x19DE); with only 1_0 it ends at 0xF5C813F0,
+	// which is neither ROM nor either image. So the fault needs both images, and it happens when 1_1
+	// calls into the range that 1_0 was declared to occupy but that the core evidently cannot fetch
+	// from - the two declared addresses may be paired with the wrong image.
+	swapAddr := os.Getenv("A3WCN_PATCH_SWAP_ADDR") == "1"
+	for i := range patches {
+		if swapAddr && len(patches) == 2 {
+			a := patches[(i+1)%2].TargetAddress()
+			patches[i].AddrOverride = &a
+		}
+	}
+
 	for _, p := range patches {
 		// With a single patch the download sequence must be 1: the driver indexes
 		// pWmtPatchInfo[seq-1] and loops 0..count-1, so declaring 1_0 (which calls itself seq 2 of 2)
@@ -280,9 +297,13 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 		if len(patches) == 1 {
 			seq = 1
 		}
+		addr := p.TargetAddress()
+		if p.AddrOverride != nil {
+			addr = *p.AddrOverride
+		}
 		info := wmt.PatchInfo{
 			DownloadSeq: uint32(seq),
-			Address:     p.TargetAddress(),
+			Address:     addr,
 		}
 		copy(info.PatchName[:], filepath.Base(p.Name))
 		if err := d.SetPatchInfo(&info); err != nil {

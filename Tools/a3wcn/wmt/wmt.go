@@ -151,7 +151,13 @@ const PatchHeaderLen = 28
 type Patch struct {
 	Name string
 	Data []byte
+
+	// AddrOverride, when set, replaces the address declared in the patch header. Diagnostic only:
+	// A3WCN_PATCH_SWAP_ADDR uses it to hand the two images each other address. A pointer so the zero
+	// value means "use the header".
+	AddrOverride *[4]byte
 }
+
 
 // HeaderByte24 returns the byte that encodes patch count and sequence:
 // high nibble = total patch count, low nibble = this file's 1-based sequence.
@@ -674,3 +680,4 @@ const (
 // It is NOT 0x0788: that is the runtime value polling_consys_chipid() reads from
 // CONSYS register 0x18070008, and it never appears on this interface.
 const ChipIDMT6771 = 0x6771
+
