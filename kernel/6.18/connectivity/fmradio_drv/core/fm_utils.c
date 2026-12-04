@@ -411,7 +411,7 @@ static signed int fm_timer_init(struct fm_timer *thiz, void (*timeout) (unsigned
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
 	timer_setup(timerlist, thiz->timeout_func, 0);
 #else
-	init_timer(timerlist);
+	timer_setup(timerlist, NULL, 0);
 	timerlist->function = thiz->timeout_func;
 	timerlist->data = (unsigned long)thiz->data;
 #endif

@@ -811,7 +811,7 @@ INT32 osal_timer_create(P_OSAL_TIMER pTimer)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
 	timer_setup(timer, pTimer->timeoutHandler, 0);
 #else
-	init_timer(timer);
+	timer_setup(timer, NULL, 0);
 	timer->function = pTimer->timeoutHandler;
 	timer->data = (ULONG)pTimer->timeroutHandlerData;
 #endif

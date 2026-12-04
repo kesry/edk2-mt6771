@@ -296,7 +296,6 @@ WLAN_STATUS kalFirmwareOpen(IN P_GLUE_INFO_T prGlueInfo)
 
 error_open:
 	/* restore */
-	set_fs(orgfs);
 	cred->fsuid.val = orgfsuid;
 	cred->fsgid.val = orgfsgid;
 	put_cred(cred);
@@ -324,7 +323,6 @@ WLAN_STATUS kalFirmwareClose(IN P_GLUE_INFO_T prGlueInfo)
 		filp_close(filp, NULL);
 
 		/* restore */
-		set_fs(orgfs);
 		{
 			struct cred *cred = (struct cred *)get_current_cred();
 
@@ -370,7 +368,7 @@ WLAN_STATUS kalFirmwareLoad(IN P_GLUE_INFO_T prGlueInfo, OUT PVOID prBuf, IN UIN
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
 		*pu4Size = kernel_read(filp, (__force void __user *)prBuf, *pu4Size, &filp->f_pos);
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		*pu4Size = __vfs_read(filp, (__force void __user *)prBuf, *pu4Size, &filp->f_pos);
+		*pu4Size = kernel_read(filp, (__force void __user *)prBuf, *pu4Size, &filp->f_pos);
 #else
 		*pu4Size = filp->f_op->read(filp, prBuf, *pu4Size, &filp->f_pos);
 #endif
@@ -3627,7 +3625,7 @@ VOID kalOsTimerInitialize(IN P_GLUE_INFO_T prGlueInfo, IN PVOID prTimerHandler)
 
 	ASSERT(prGlueInfo);
 
-	init_timer(&(prGlueInfo->tickfn));
+	timer_setup(&(prGlueInfo->tickfn), NULL, 0);
 	prGlueInfo->tickfn.function = prTimerHandler;
 	prGlueInfo->tickfn.data = (unsigned long)prGlueInfo;
 }
@@ -4215,7 +4213,6 @@ struct file *kalFileOpen(const char *path, int flags, int rights)
 	oldfs = get_fs();
 	set_fs(get_ds());
 	filp = filp_open(path, flags, rights);
-	set_fs(oldfs);
 	if (IS_ERR(filp)) {
 		err = PTR_ERR(filp);
 		return NULL;
@@ -4238,7 +4235,6 @@ UINT_32 kalFileRead(struct file *file, unsigned long long offset, unsigned char 
 
 	ret = vfs_read(file, data, size, &offset);
 
-	set_fs(oldfs);
 	return ret;
 }
 
@@ -4252,7 +4248,6 @@ UINT_32 kalFileWrite(struct file *file, unsigned long long offset, unsigned char
 
 	ret = vfs_write(file, data, size, &offset);
 
-	set_fs(oldfs);
 	return ret;
 }
 

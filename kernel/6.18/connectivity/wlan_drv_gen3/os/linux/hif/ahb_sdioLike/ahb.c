@@ -334,7 +334,7 @@ VOID glSetHifInfo(GLUE_INFO_T *GlueInfo, ULONG ulCookie)
 	/* Start loopback test after 10 seconds */
 #if (CONF_HIF_LOOPBACK_AUTO == 1)	/* only for development test */
 	{
-		init_timer(&(HifInfo->HifTmrLoopbkFn));
+		timer_setup(&(HifInfo->HifTmrLoopbkFn), NULL, 0);
 		HifInfo->HifTmrLoopbkFn.function = HifAhbLoopbkAuto;
 		HifInfo->HifTmrLoopbkFn.data = (unsigned long)GlueInfo;
 

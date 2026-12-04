@@ -1044,7 +1044,7 @@ int connsys_dedicated_log_path_apsoc_init(
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0))
 	timer_setup(&gDev.workTimer, work_timer_handler, 0);
 #else
-	init_timer(&gDev.workTimer);
+	timer_setup(&gDev.workTimer, NULL, 0);
 #endif
 	gDev.workTimer.function = work_timer_handler;
 	spin_lock_init(&gDev.irq_lock);

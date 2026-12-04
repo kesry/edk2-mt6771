@@ -268,15 +268,12 @@ static int nvram_read(char *filename, char *buf, ssize_t len, int offset)
 	loff_t pos;
 	char __user *p;
 
-	mm_segment_t old_fs = get_fs();
 
-	set_fs(KERNEL_DS);
 
 	fd = filp_open(filename, O_RDONLY, 0644);
 
 	if (IS_ERR(fd)) {
 		DBGLOG(INIT, INFO, "[nvram_read] : failed to open!!\n");
-		set_fs(old_fs);
 		return -1;
 	}
 
@@ -291,8 +288,8 @@ static int nvram_read(char *filename, char *buf, ssize_t len, int offset)
 		}
 
 		if (fd->f_pos != offset) {
-			if (fd->f_op->llseek) {
-				if (fd->f_op->llseek(fd, offset, 0) != offset) {
+			if (1) {
+				if (vfs_llseek(fd, offset, 0) != offset) {
 					DBGLOG(INIT, INFO, "[nvram_read] : failed to seek!!\n");
 					break;
 				}
@@ -305,7 +302,7 @@ static int nvram_read(char *filename, char *buf, ssize_t len, int offset)
 		pos = (loff_t)offset;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-		retLen = __vfs_read(fd, p, len, &pos);
+		retLen = kernel_read(fd, p, len, &pos);
 #else
 		retLen = fd->f_op->read(fd, buf, len, &fd->f_pos);
 #endif
@@ -316,7 +313,6 @@ static int nvram_read(char *filename, char *buf, ssize_t len, int offset)
 
 	filp_close(fd, NULL);
 
-	set_fs(old_fs);
 
 	return retLen;
 
@@ -348,9 +344,7 @@ static int nvram_write(char *filename, char *buf, ssize_t len, int offset)
 	loff_t pos;
 	char __user *p;
 
-	mm_segment_t old_fs = get_fs();
 
-	set_fs(KERNEL_DS);
 
 	fd = filp_open(filename, O_WRONLY | O_CREAT, 0644);
 
@@ -370,8 +364,8 @@ static int nvram_write(char *filename, char *buf, ssize_t len, int offset)
 		}
 		/* End of if */
 		if (fd->f_pos != offset) {
-			if (fd->f_op->llseek) {
-				if (fd->f_op->llseek(fd, offset, 0) != offset) {
+			if (1) {
+				if (vfs_llseek(fd, offset, 0) != offset) {
 					DBGLOG(INIT, INFO, "[nvram_write] : failed to seek!!\n");
 					break;
 				}
@@ -384,7 +378,7 @@ static int nvram_write(char *filename, char *buf, ssize_t len, int offset)
 		p = (__force char __user *)buf;
 		pos = (loff_t)offset;
 
-		retLen = __vfs_write(fd, p, len, &pos);
+		retLen = kernel_write(fd, p, len, &pos);
 #else
 		retLen = fd->f_op->write(fd, buf, len, &fd->f_pos);
 #endif
@@ -395,7 +389,6 @@ static int nvram_write(char *filename, char *buf, ssize_t len, int offset)
 
 	filp_close(fd, NULL);
 
-	set_fs(old_fs);
 
 	return retLen;
 
