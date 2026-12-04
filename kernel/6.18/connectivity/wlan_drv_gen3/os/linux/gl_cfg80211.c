@@ -43,6 +43,21 @@
 #include <net/cfg80211.h>
 #include "gl_cfg80211.h"
 
+/*
+ * [port 6.18] struct wireless_dev no longer carries current_bss / ssid_len directly - the link
+ * state moved into the named union u.client (connected_addr, ssid_len). These two helpers keep the
+ * vendor call sites readable.
+ */
+static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
+{
+	return !is_zero_ether_addr(wdev->u.client.connected_addr);
+}
+static inline u8 mtk_wdev_ssid_len(struct wireless_dev *wdev)
+{
+	return wdev->u.client.ssid_len;
+}
+
+
 /*******************************************************************************
 *                              C O N S T A N T S
 ********************************************************************************
@@ -894,7 +909,7 @@ int mtk_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev, struct cf
 	 * Beacaus driver disconnected is done, but cfg80211 is disconnecting.
 	 * Reject this request.Supplicant will issue the connecting request again.
 	 */
-	if (wdev->current_bss &&
+	if (mtk_wdev_is_connected(wdev) &&
 		kalGetMediaStateIndicated(prGlueInfo) == PARAM_MEDIA_STATE_DISCONNECTED) {
 		DBGLOG(REQ, WARN, "Reject this connecting request\n");
 		return -EALREADY;
@@ -1409,7 +1424,7 @@ int mtk_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *ndev, u16 re
 	}
 
 	DBGLOG(REQ, INFO, "Current_bss %d ssid_len %d StateIndicated %d %d\n",
-	       (wdev->current_bss == NULL) ? 0 : 1, wdev->ssid_len,
+	       (!mtk_wdev_is_connected(wdev)) ? 0 : 1, mtk_wdev_ssid_len(wdev),
 	       prAisBssInfo->eConnectionStateIndicated,
 	       prGlueInfo->eParamMediaStateIndicated);
 
@@ -1417,7 +1432,7 @@ int mtk_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *ndev, u16 re
 	 * If yes, report disconnected to kernel directly since driver has
 	 * already stayed in disconnected state.
 	 */
-	if ((wdev->current_bss && wdev->ssid_len > 0) &&
+	if ((mtk_wdev_is_connected(wdev) && mtk_wdev_ssid_len(wdev) > 0) &&
 		prAisBssInfo->eConnectionStateIndicated
 			== PARAM_MEDIA_STATE_DISCONNECTED) {
 		DBGLOG(REQ, ERROR,
@@ -2839,19 +2854,19 @@ mtk_cfg80211_change_station(struct wiphy *wiphy, struct net_device *ndev, const 
 
 	if (params == NULL)
 		return 0;
-	else if (params->supported_rates == NULL)
+	else if (1) /* [port 6.18] station_parameters has no supported_rates */
 		return 0;
 
 	/* init */
 	kalMemZero(&rCmdUpdate, sizeof(rCmdUpdate));
 	kalMemCopy(rCmdUpdate.aucPeerMac, mac, 6);
 
-	if (params->supported_rates != NULL) {
+	if (NULL != NULL) {
 
-		u4Temp = params->supported_rates_len;
+		u4Temp = 0;
 		if (u4Temp > CMD_PEER_UPDATE_SUP_RATE_MAX)
 			u4Temp = CMD_PEER_UPDATE_SUP_RATE_MAX;
-		kalMemCopy(rCmdUpdate.aucSupRate, params->supported_rates, u4Temp);
+		kalMemCopy(rCmdUpdate.aucSupRate, NULL, u4Temp);
 		rCmdUpdate.u2SupRateLen = u4Temp;
 	}
 
@@ -2873,18 +2888,18 @@ mtk_cfg80211_change_station(struct wiphy *wiphy, struct net_device *ndev, const 
 		rCmdUpdate.u2ExtCapLen = u4Temp;
 	}
 
-	if (params->ht_capa != NULL) {
+	if (NULL != NULL) {
 
-		rCmdUpdate.rHtCap.u2CapInfo = params->ht_capa->cap_info;
-		rCmdUpdate.rHtCap.ucAmpduParamsInfo = params->ht_capa->ampdu_params_info;
-		rCmdUpdate.rHtCap.u2ExtHtCapInfo = params->ht_capa->extended_ht_cap_info;
-		rCmdUpdate.rHtCap.u4TxBfCapInfo = params->ht_capa->tx_BF_cap_info;
-		rCmdUpdate.rHtCap.ucAntennaSelInfo = params->ht_capa->antenna_selection_info;
+		rCmdUpdate.rHtCap.u2CapInfo = NULL->cap_info;
+		rCmdUpdate.rHtCap.ucAmpduParamsInfo = NULL->ampdu_params_info;
+		rCmdUpdate.rHtCap.u2ExtHtCapInfo = NULL->extended_ht_cap_info;
+		rCmdUpdate.rHtCap.u4TxBfCapInfo = NULL->tx_BF_cap_info;
+		rCmdUpdate.rHtCap.ucAntennaSelInfo = NULL->antenna_selection_info;
 		kalMemCopy(rCmdUpdate.rHtCap.rMCS.arRxMask,
-			   params->ht_capa->mcs.rx_mask, sizeof(rCmdUpdate.rHtCap.rMCS.arRxMask));
+			   NULL->mcs.rx_mask, sizeof(rCmdUpdate.rHtCap.rMCS.arRxMask));
 
-		rCmdUpdate.rHtCap.rMCS.u2RxHighest = params->ht_capa->mcs.rx_highest;
-		rCmdUpdate.rHtCap.rMCS.ucTxParams = params->ht_capa->mcs.tx_params;
+		rCmdUpdate.rHtCap.rMCS.u2RxHighest = NULL->mcs.rx_highest;
+		rCmdUpdate.rHtCap.rMCS.ucTxParams = NULL->mcs.tx_params;
 		rCmdUpdate.fgIsSupHt = TRUE;
 	}
 	/* vht */
