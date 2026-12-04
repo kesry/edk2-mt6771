@@ -24,6 +24,11 @@ DRIVER_BUILD_DATE=$(shell date +%Y%m%d%H%M%S)
 ccflags-y += -DDRIVER_BUILD_DATE='"$(DRIVER_BUILD_DATE)"'
 
 ccflags-y += -DLINUX -D$(WLAN_CHIP_ID)
+# [port 6.18] OPPO shipping flag. rlm_domain.c guards the country-group tables with
+# #ifndef OPLUS_BUG_STABILITY, and only the #else branch defines g_u2CountryGroup21 - which the
+# unconditional country table below it references. The flag therefore has to be set; it is also
+# what selects OPPO customised TX power limits in rlm_txpwr_init.h.
+ccflags-y += -DOPLUS_BUG_STABILITY
 
 ccflags-y += -DCFG_SUPPORT_DEBUG_FS=0
 ccflags-y += -DWLAN_INCLUDE_PROC
