@@ -19,6 +19,14 @@ subdir-ccflags-y += -I$(srctree)/drivers/pinctrl/mediatek/
 subdir-ccflags-y += -I$(srctree)/drivers/mmc/core
 subdir-ccflags-y += -include $(src)/include/wcn_compat.h
 
+# include roots of the vendor modules, so a module can see another modules headers
+subdir-ccflags-y += -I$(src)/wmt_drv/common_main/include
+subdir-ccflags-y += -I$(src)/wmt_drv/common_main/core/include
+subdir-ccflags-y += -I$(src)/wmt_drv/common_main/linux/include
+subdir-ccflags-y += -I$(src)/wmt_drv/common_main/platform/include
+subdir-ccflags-y += -I$(src)/wlan_drv_gen3/include
+subdir-ccflags-y += -I$(src)/wlan_drv_gen3/os/linux/include
+
 # --- the vendor build variables ------------------------------------------
 MODULE_NAME := connadp
 obj-y += $(MODULE_NAME).o
