@@ -854,7 +854,8 @@ static struct init_script set_mcuclk_table_1[] = {
 	INIT_CMD(WMT_SET_MCU_CLK_138_CMD, WMT_SET_MCU_CLK_138_EVT, "set mcu clk to 138.67MH"),
 };
 
-static struct init_script set_mcuclk_table_2[] = {
+/* [port 6.18] __maybe_unused: not referenced when A3_SKIP_MCUCLK_TABLE_4 is 1. */
+static struct init_script set_mcuclk_table_2[] __maybe_unused = {
 	INIT_CMD(WMT_SET_MCU_CLK_26_CMD, WMT_SET_MCU_CLK_26_EVT, "set mcu clk to 26MH"),
 	INIT_CMD(WMT_SET_MCU_CLK_DIS_CMD, WMT_SET_MCU_CLK_DIS_EVT, "disable set mcu clk"),
 };
@@ -865,7 +866,7 @@ static struct init_script set_mcuclk_table_3[] = {
 	INIT_CMD(WMT_SET_MCU_DIV_SET_6797, WMT_SET_MCU_CLK_EVT_6797, "mcu div set"),
 	INIT_CMD(WMT_SET_MCU_HCLK_SET_6797, WMT_SET_MCU_CLK_EVT_6797, "set mcu clk to hclk"),
 };
-static struct init_script set_mcuclk_table_4[] = {
+static struct init_script set_mcuclk_table_4[] __maybe_unused = {
 	INIT_CMD(WMT_SET_MCU_HCLK_DIS_6797, WMT_SET_MCU_CLK_EVT_6797, "disable mcu hclk"),
 	INIT_CMD(WMT_SET_MCU_RATIO_DIS_6797, WMT_SET_MCU_CLK_EVT_6797, "disable mcu ratio set"),
 	INIT_CMD(WMT_SET_MCU_CLK_DIS_6797, WMT_SET_MCU_CLK_EVT_6797, "disable mcu clk set"),
