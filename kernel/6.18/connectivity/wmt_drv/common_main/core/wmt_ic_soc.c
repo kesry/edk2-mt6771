@@ -3445,6 +3445,32 @@ static INT32 mtk_wcn_soc_patch_dwn(VOID)
 		WMT_DBG_FUNC("wmt_core: write fragSeq(%d) size(%d, %d) ok\n",
 			     fragSeq, fragSize + sizeof(WMT_PATCH_CMD), u4Res);
 
+		/*
+		 * [port 6.18] The last fragment is not acknowledged.
+		 *
+		 * Measured on this device with the BTIF transport finally working: the driver sends
+		 * 314 fragments of 1005 bytes for patch 1 and gets a 5-byte WMT_PATCH_EVT for every
+		 * one of them, then sends the 99-byte remainder and nothing comes back. The ROM
+		 * consumes the final fragment to apply the patch and jumps into it, so there is no
+		 * ack to wait for - the wait was what turned a successful download into a
+		 * wmt_core_rx timeout that tore STP down.
+		 *
+		 * (The previous port of this phone reached the same conclusion and recorded it;
+		 * this is that finding, now confirmed with a working transport.)
+		 *
+		 * The next command is safe from a late event: wmt_ctrl_tx() drains the WMT RX queue
+		 * before every transmission.
+		 */
+		if (fragSeq == (fragNum - 1)) {
+			WMT_INFO_FUNC("last fragment (seq %d, %d bytes) sent; ROM applies the patch\n",
+				      fragSeq, fragSize);
+			/* give the ROM time to write the patch and start executing it */
+			osal_sleep_ms(100);
+			offset += patchSizePerFrag;
+			++fragSeq;
+			continue;
+		}
+
 		osal_memset(evtBuf, 0, sizeof(evtBuf));
 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
