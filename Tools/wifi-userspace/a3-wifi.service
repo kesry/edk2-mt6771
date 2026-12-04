@@ -1,0 +1,35 @@
+[Unit]
+Description=A3: bring up MT6631 CONSYS WiFi (wmt_loader + wmt_launcher contract)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target shutdown.target
+# The connectivity drivers are built into the kernel, so /dev/wmtdetect exists at
+# boot; /dev/stpwmt and /dev/wmtWifi are created only when DO_MODULE_INIT runs.
+ConditionPathExists=/dev/wmtdetect
+ConditionPathExists=/lib/firmware/WMT_SOC.cfg
+ConditionPathExists=/usr/sbin/a3wcn
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# This unit runs before sysinit.target, so every step needs a deadline. The WiFi
+# power-on is a blocking write that spans CONSYS power-up, the ROM patch download
+# and the WLAN probe - tens of seconds, not one.
+TimeoutStartSec=200s
+TimeoutStopSec=15s
+
+# a3wcn bringup is the userspace half of the stock Android stack:
+#   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
+#   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch
+#   WR-BUF:NVRAM (1026 bytes of per-device calibration, if installed)
+#   write("1") to /dev/wmtWifi - power on, patch, probe
+# The srh_patch answerer has to be running first: the driver requests the patch
+# list synchronously from inside that blocking write and stalls 6 s per request
+# without a listener.
+ExecStart=/usr/bin/timeout 180 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150
+# Power the function down on stop so a restart starts from a known state. The
+# leading '-' keeps a failed power-off from failing the unit.
+ExecStop=-/usr/sbin/a3wcn off
+
+[Install]
+WantedBy=sysinit.target
