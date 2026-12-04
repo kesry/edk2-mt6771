@@ -185,6 +185,11 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
 #                                             falls back to the __weak stubs and silently sends nothing
 #   CONFIG_CFG80211=m                         built-in code cannot reference symbols that live in a
 #                                             module, so cfg80211 has to be in-tree as well
+#   CONFIG_CONTEXT_SWITCH_TRACER (missing)    tracing_record_cmdline() is defined in
+#                                             kernel/trace/trace_sched_switch.c, which only builds with
+#                                             this option. The WMT debug path calls it through
+#                                             KERNEL_event_trace_printk(); without it the symbol is
+#                                             unresolved and Image linking fails on GOT/PLT entries.
 #
 # scripts/config is used rather than another patch so the settings cannot drift out of sync with the
 # board patch's context.
@@ -196,11 +201,12 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
     --enable  MTK_COMBO_BT \
     --enable  MTK_BTIF \
     --enable  CFG80211 \
+    --enable  CONTEXT_SWITCH_TRACER \
     --disable MTK_WCN_CONSYS \
     --disable MTK_WCN_GEN3 \
     --disable MTK_WCN_BT_HCI
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
-for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF CFG80211; do
+for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF CFG80211 CONTEXT_SWITCH_TRACER; do
   grep -E "^CONFIG_${sym}=(y|m)$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_${sym} enabled" \
     || { echo "ERROR: CONFIG_${sym} did not stick" >&2; exit 1; }
