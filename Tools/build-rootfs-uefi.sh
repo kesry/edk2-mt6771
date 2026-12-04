@@ -313,7 +313,14 @@ ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin
 # /mnt/vendor/nvdata/APCFG/APRDEB/WIFI by path (os/linux/platform.c:55) and silently
 # falls back to defaults when it is missing ("Nvram not available"). Mount the real
 # partition read-only so each device keeps its own values instead of a baked-in file.
-ExecStart=/usr/bin/timeout 25 /bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
+# a3wcn is the userspace half of the stock Android stack (wmt_loader + wmt_launcher).
+# The connectivity drivers are built in, so /dev/wmtdetect exists at boot; /dev/stpwmt
+# and /dev/wmtWifi only appear once COMBO_IOCTL_DO_MODULE_INIT runs, which is what
+# a3wcn load does. Waiting for /dev/wmtWifi to appear on its own never works. The
+# srh_patch answerer has to be running before the blocking power-on write, because the
+# driver requests the patch list synchronously from inside it.
+ExecStart=/usr/bin/timeout 180 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150
+ExecStop=-/usr/sbin/a3wcn off
 
 [Install]
 WantedBy=sysinit.target

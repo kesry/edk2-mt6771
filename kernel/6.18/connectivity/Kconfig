@@ -440,3 +440,14 @@ config MTK_CONNSYS_DEDICATED_LOG_PATH
 	     (by EMI or other specific path)
 	  2. The scope may include (but not limited) Wi-Fi firmware log,
 	     BT firmware log, GPS firmware log etc.
+
+# [port 6.18] The vendor Kconfig never declared this symbol, but wmt_drv/Makefile gates
+# common_main/linux/stp_btif.o on it. Without the object the STP TX path falls back to the
+# __weak mtk_wcn_consys_stp_btif_* stubs in stp_core.c, which return 0 - the transport then
+# "succeeds" while writing nothing.
+config MTK_BTIF
+	bool "MediaTek BTIF transport (AP <-> CONSYS MCU)"
+	default y
+	help
+	  BTIF is the AP-to-CONSYS transport (UART-style FIFO + APDMA) that STP runs over.
+	  Enable it whenever the connectivity stack is built.

@@ -424,34 +424,79 @@ fi
 # modules present but never loaded (and no wlan0).
 cat > "$R/etc/systemd/system/a3-wifi.service" <<'WIFIUNIT'
 [Unit]
-Description=A3: load MT6631 CONSYS (BT/WLAN) connectivity stack, early
+Description=A3: bring up MT6631 CONSYS WiFi (wmt_loader + wmt_launcher contract)
 DefaultDependencies=no
 After=systemd-modules-load.service
 Before=sysinit.target shutdown.target
 ConditionPathExists=/lib/firmware/WMT_SOC.cfg
+ConditionPathExists=/usr/sbin/a3wcn
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# This unit runs before sysinit.target: if any step blocks, boot never
-# completes. A blocking write to /dev/wmtWifi did exactly that once. Every
-# step is therefore bounded twice - timeout(1) around it, and systemd below.
-TimeoutStartSec=180s
+# This unit runs before sysinit.target, so every step has a deadline. The WiFi
+# power-on is a blocking write that spans CONSYS power-up, the ROM patch download
+# and the WLAN probe - budget tens of seconds, not one.
+TimeoutStartSec=200s
 TimeoutStopSec=10s
-ExecStartPre=/bin/sh -c 'for d in /lib/modules/*; do [ -d "$d/kernel" ] && /sbin/depmod -a "$(basename "$d")"; done'
-# MTK keeps the per-device WiFi/BT calibration data (MAC, country code, tx power,
-# EfuseMapping) in the nvdata partition; the WLAN driver opens
-# /mnt/vendor/nvdata/APCFG/APRDEB/WIFI by path (os/linux/platform.c:55) and silently
-# falls back to defaults when it is missing ("Nvram not available"). Mount the real
-# partition read-only so each device keeps its own values instead of a baked-in file.
-ExecStart=/usr/bin/timeout 150 /bin/sh -c 'set -e; modprobe btif; modprobe wmt_drv; modprobe wmt_chrdev_wifi; modprobe wlan_drv_gen3; i=0; while [ ! -e /dev/wmtWifi ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; if [ -e /dev/wmtWifi ]; then echo 1 > /dev/wmtWifi; echo "a3-wifi: WIFI function on via /dev/wmtWifi"; else echo "a3-wifi: /dev/wmtWifi never appeared" >&2; exit 1; fi'
-
-[Install]
-WantedBy=sysinit.target
-WIFIUNIT
+# a3wcn bringup is the userspace half of the stock Android stack (wmt_loader plus
+# wmt_launcher). The connectivity drivers are built in, so /dev/wmtdetect exists at
+# boot; the nodes the rest of the system needs - /dev/stpwmt and /dev/wmtWifi - are
+# created only when the driver's COMBO_IOCTL_DO_MODULE_INIT runs, which is what
+# a3wcn load does. Waiting for /dev/wmtWifi to appear by itself never works.
+#
+# Order inside a3wcn bringup:
+#   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
+#   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch
+#   WR-BUF:NVRAM (1026 bytes of per-device calibration) if the image is present
+#   write("1") to /dev/wmtWifi - power on, patch, probe
+# The srh_patch answerer has to be running first: the driver requests it
+# synchronously from inside that blocking write and stalls 6 s per request without
+# a listener.
+ExecStart=/usr/bin/timeout 180 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150
+ExecStop=-/usr/sbin/a3wcn off
 mkdir -p "$R/etc/systemd/system/sysinit.target.wants"
 ln -sf ../a3-wifi.service "$R/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
 echo "a3-wifi.service installed (CONSYS modules + WiFi function-on)"
+
+# The userspace half of the stock stack: wmt_loader + wmt_launcher replacement.
+# Built here when a Go toolchain is present (the source is Tools/a3wcn), otherwise
+# the prebuilt aarch64 binary is used.
+A3WCN_SRC="$SELF_ROOT/Tools/a3wcn"
+A3WCN_BIN="$STAGE/a3wcn"
+build_a3wcn() {
+  command -v go >/dev/null 2>&1 || return 1
+  ( cd "$A3WCN_SRC" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      go build -trimpath -ldflags '-s -w' -o "$A3WCN_BIN" . )
+}
+if [ -d "$A3WCN_SRC" ]; then
+  if build_a3wcn; then
+    echo "a3wcn built from source"
+  elif [ -x "$A3WCN_SRC/a3wcn" ]; then
+    cp "$A3WCN_SRC/a3wcn" "$A3WCN_BIN"
+    echo "a3wcn: used the prebuilt binary"
+  else
+    echo "a3wcn: no Go toolchain and no prebuilt binary - WiFi bring-up will not run" >&2
+  fi
+fi
+if [ -f "$A3WCN_BIN" ]; then
+  install -D -m 0755 "$A3WCN_BIN" "$R/usr/sbin/a3wcn"
+  rm -f "$A3WCN_BIN"
+  echo "a3wcn installed to /usr/sbin/a3wcn"
+fi
+
+# Per-device WiFi calibration (MAC, country code, TX power table). This is a dump
+# of the phone's own nvdata partition - it is NOT shipped in the repository, both
+# because it is device specific and because it carries the device MAC. Drop it in
+# Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI (1026 bytes) to have it installed;
+# without it the driver still connects, with a default MAC and power table.
+if [ -f "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" ]; then
+  install -D -m 0644 "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI" \
+    "$R/lib/firmware/APRDEB_WIFI"
+  echo "a3wcn: NVRAM image installed"
+else
+  echo "a3wcn: no APRDEB_WIFI image - the WLAN driver will use a default MAC"
+fi
 sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
 INSTALL
