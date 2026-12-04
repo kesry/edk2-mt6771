@@ -3939,7 +3939,7 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * bytes early; 28 keeps our two checksum bytes in the stream and shifts everything.
 	 */
 	if (wmt_ic_ops_soc.icId == 0x0788)
-		hdrLen = osal_sizeof(WMT_PATCH) + BCNT_PATCH_BUF_CHECKSUM;
+		hdrLen = osal_sizeof(struct wmt_rom_patch) + BCNT_PATCH_BUF_CHECKSUM;
 	else
 		hdrLen = osal_sizeof(WMT_PATCH);
 #endif
