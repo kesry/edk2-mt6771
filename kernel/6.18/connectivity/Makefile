@@ -50,6 +50,11 @@ export ADAPTOR_OPTS=CONNAC
 export WIFI_IP_SET=1
 export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
 
+# [port 6.18] The vendor tree declares many file-local helpers without prototypes (they were static
+# or simply tolerated under the vendor build flags). Mainline builds with -Wmissing-prototypes, which
+# turned that into a one-error-per-build whack-a-mole. Silencing it for this subtree only; each
+# occurrence that actually matters has been made static as it surfaced.
+subdir-ccflags-y += -Wno-missing-prototypes
 subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
 subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
 
