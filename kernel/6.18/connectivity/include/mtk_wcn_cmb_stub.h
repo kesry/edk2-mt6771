@@ -93,6 +93,9 @@ typedef void (*wmt_func_ctrl_cb) (unsigned int, unsigned int);
 typedef signed long (*wmt_thermal_query_cb) (void);
 typedef int (*wmt_deep_idle_ctrl_cb) (unsigned int);
 typedef int (*wmt_func_do_reset) (unsigned int);
+/* [port 6.18] present in the vendor stub API that mtk_wcn_stub_alps.c expects; the
+ * shim header this tree started from predates it. Called with no arguments. */
+typedef int (*wmt_trigger_assert_cb) (void);
 
 typedef void (*wmt_clock_fail_dump_cb) (void);
 
@@ -114,6 +117,7 @@ typedef struct _CMB_STUB_CB_ {
 	wmt_thermal_query_cb thermal_query_cb;
 	wmt_deep_idle_ctrl_cb deep_idle_ctrl_cb;
 	wmt_func_do_reset wmt_do_reset_cb;
+	wmt_trigger_assert_cb trigger_assert_cb;
 	wmt_clock_fail_dump_cb clock_fail_dump_cb;
 } CMB_STUB_CB, *P_CMB_STUB_CB;
 
@@ -159,6 +163,9 @@ extern int mtk_wcn_sdio_irq_flag_set(int falg);
 
 extern int mtk_wcn_wmt_chipid_query(void);
 extern void mtk_wcn_wmt_set_chipid(int chipid);
+/* [port 6.18] declared in the vendor header this shim replaces; called from the WMT
+ * assert path and from other modules through EXPORT_SYMBOL. */
+extern int mtk_wcn_cmb_stub_do_reset(unsigned int type);
 
 /* mtk_uart_pdn_enable -- request uart port enter/exit deep idle mode, this API is defined in uart driver
  *
