@@ -1783,8 +1783,26 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	WMT_INFO_FUNC("[A3] cpupcr after the reset: 0x%08x (0x1170 = ROM idle, 0x6xxxxxxx = patched code)\n",
 		      mtk_wcn_consys_read_cpupcr());
 
-	if (g_a3_tune.stp_resync)
+	/*
+	 * [A3] Only rebuild STP - and only reset its sequence state - if the MCU was actually reset.
+	 *
+	 * mtk_wcn_stp_flush_context() calls stp_rest_ctx_state(), which zeroes the STP sequence:
+	 *
+	 *     txseq = 0, txack = 7, rxack = 7, expected_rxseq = 0, parser.state = MTKSTP_SYNC
+	 *
+	 * i.e. it pretends STP has just started. That is correct after a MCU reset, because the MCU
+	 * really does restart its counters - but it used to run unconditionally, including with
+	 * reset_mode = 0 where the MCU was never reset and is still counting from the last fragment it
+	 * acknowledged (over 545 by then). From that point the host sent seq 0, 1, 2 ... while the MCU
+	 * expected 546, 547 ... and dropped every frame. That is exactly the observed shape: the entire
+	 * patch transfer succeeds, and not one command after it is ever answered.
+	 *
+	 * Stock never rebuilds STP mid-run, so with no MCU reset nothing may be flushed here.
+	 */
+	if (g_a3_tune.stp_resync) {
 		wmt_core_stp_resync();
+		mtk_wcn_stp_flush_context();
+	}
 
 	/*
 	 * [A3] The full-mode switch is a WMT command (init_table_1_2, init_table_4), not a host-side
@@ -1804,7 +1822,6 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		WMT_INFO_FUNC("[A3] reassert_full: ret %d\n", iRetFull);
 		a3_consys_state("after-reassert-full");
 	}
-	mtk_wcn_stp_flush_context();
 	osal_sleep_ms(50);
 	WMT_INFO_FUNC("[A3] MCU restored and STP rebuilt after the patch set\n");
 	a3_consys_state("after-mcu-restore");
