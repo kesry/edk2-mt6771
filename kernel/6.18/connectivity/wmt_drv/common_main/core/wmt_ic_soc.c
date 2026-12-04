@@ -2921,6 +2921,22 @@ static UINT32 mtk_wcn_soc_update_patch_version(VOID)
 	return wmt_core_ctrl(WMT_CTRL_UPDATE_PATCH_VERSION, NULL, NULL);
 }
 
+/*
+ * [port 6.18] Which patch of the set is being downloaded, and how many there are.
+ *
+ * Opening a download window is a ROM operation. If the final fragment of a patch carries FLAG_LAST
+ * (0x3) the ROM considers the set complete and jumps into the patch immediately - after which the
+ * address command for the next patch is ignored, because the ROM is no longer the code running.
+ * That is exactly the failure this port has been seeing once the body was finally correct:
+ * patch 0 downloads and runs, patch 1 fails with 'wmt patch address EVT fail'.
+ *
+ * So every patch except the last ends its final fragment with FLAG_MIDDLE (0x2), which keeps the
+ * download window open, and only the last patch of the set carries FLAG_LAST so the MCU leaves the
+ * ROM with the whole set already in place. Measured on this hardware by the previous port of this
+ * phone; init_table_3 is already outside the loop here, which is the other half of the same fix.
+ */
+static int a3_patch_set_state[2] = { -1, 0 }; /* [0]=index being downloaded, [1]=total */
+
 static INT32 mtk_wcn_soc_normal_patch_dwn(PUINT8 pPatchBuf, UINT32 patchSize, PUINT8 addressByte)
 {
 	int retry;
@@ -3061,7 +3077,19 @@ patch_download:
 		if (fragSeq == (fragNum - 1)) {
 			/* last fragment */
 			fragSize = patchSize - fragSeq * patchSizePerFrag;
-			WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_LAST;
+			/*
+			 * [port 6.18] Only the final patch of the set closes the download window. A
+			 * non-final one ends with FLAG_MIDDLE so the ROM stays in its patch-loader and
+			 * accepts the next patch's address command.
+			 */
+			if (a3_patch_set_state[1] > 0 &&
+			    a3_patch_set_state[0] == a3_patch_set_state[1] - 1) {
+				WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_LAST;
+			} else {
+				WMT_PATCH_CMD[4] = WMT_PATCH_FRAG_MID;
+				WMT_INFO_FUNC("patch %d of %d: final fragment flagged MIDDLE, window stays open\n",
+					      a3_patch_set_state[0], a3_patch_set_state[1]);
+			}
 		} else {
 			fragSize = patchSizePerFrag;
 			WMT_PATCH_CMD[4] = (fragSeq == 0) ? WMT_PATCH_FRAG_1ST : WMT_PATCH_FRAG_MID;
@@ -3417,6 +3445,11 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 		iRet = -1;
 		goto done;
 	}
+
+	a3_patch_set_state[0] = (int)index;
+	a3_patch_set_state[1] = (int)mtk_wcn_soc_get_patch_num();
+	if (a3_patch_set_state[1] <= 0)
+		a3_patch_set_state[1] = 1;
 
 	if (emiInfo->pda_dl_patch_flag)
 		iRet = mtk_wcn_soc_pda_patch_dwn(pPatchBuf, patchSize, addressByte);
