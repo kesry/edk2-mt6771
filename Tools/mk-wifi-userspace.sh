@@ -66,50 +66,25 @@ install -D -m 0644 "$PW_DIR/a3-wifi.service" "$STAGE/etc/systemd/system/a3-wifi.
 install -D -m 0755 "$PW_DIR/install.sh" "$STAGE/install.sh"
 sed -i "s/@VERSION@/$VERSION/" "$STAGE/install.sh"
 
-echo "== firmware =="
-mkdir -p "$STAGE/lib/firmware"
-for f in WMT_SOC.cfg \
-         ROMv4_be_patch_1_0_hdr.bin \
-         ROMv4_be_patch_1_1_hdr.bin \
-         WIFI_RAM_CODE_6759; do
-  if [ -f "$FW_SRC/$f" ]; then
-    install -m 0644 "$FW_SRC/$f" "$STAGE/lib/firmware/$f"
-    echo "   $f"
-  else
-    echo "   $f (not in $FW_SRC - skipped)" >&2
-  fi
-done
-# NVRAM: the WLAN driver accepts exactly sizeof(WIFI_CFG_PARAM_STRUCT) bytes, which with
-# CFG_SUPPORT_PCC=1 in this tree is 1026. The firmware directory also carries an older
-# 1024-byte WIFI_NVRAM, which the driver would reject, so the size decides.
-NVRAM_SIZE=1026
-NVRAM_PICKED=
-for cand in "$FW_SRC/APRDEB_WIFI" "$FW_SRC/WIFI_NVRAM" \
-            "$SELF_ROOT/../android/extracted/APCFG/APRDEB/WIFI"; do
-  [ -f "$cand" ] || continue
-  size=$(stat -c%s "$cand")
-  if [ "$size" = "$NVRAM_SIZE" ]; then
-    NVRAM_PICKED=$cand
-    break
-  fi
-  echo "   $(basename "$cand"): $size bytes, not $NVRAM_SIZE - skipped" >&2
-done
-if [ -n "$NVRAM_PICKED" ]; then
-  install -m 0644 "$NVRAM_PICKED" "$STAGE/lib/firmware/APRDEB_WIFI"
-  echo "   APRDEB_WIFI ($NVRAM_SIZE bytes, device calibration, from $(basename "$NVRAM_PICKED"))"
-else
-  echo "   no $NVRAM_SIZE-byte NVRAM image: the driver will use a default MAC." >&2
-  echo "   To include one, dump the phone nvdata APRDEB/WIFI to" >&2
-  echo "   Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI before packaging." >&2
-fi
+# No firmware in this package on purpose: the kernel boot bundle already installs
+# WMT_SOC.cfg, the ROM patch bundles, WIFI_RAM_CODE_6759 and the per-device
+# calibration into /lib/firmware. Duplicating them here would let the two packages
+# drift apart, and would ship the device MAC in two places.
+echo "== firmware: shipped by the kernel bundle, not duplicated here =="
 
 cat > "$STAGE/README.md" <<README
 # A3 WiFi userspace $VERSION
 
-Userspace half of the MT6771/MT6631 connectivity stack for the OPPO A3 running
-the ported mainline kernel. It replaces Android's \`wmt_loader\` and
-\`wmt_launcher\`: the kernel drivers create \`/dev/wmtdetect\` at boot, and only
-\`DO_MODULE_INIT\` on it makes \`/dev/stpwmt\` and \`/dev/wmtWifi\` appear.
+The userspace half of the MT6771/MT6631 connectivity stack for the OPPO A3. It replaces Android's
+`wmt_loader` and `wmt_launcher`, which the kernel package does not provide. Firmware is **not**
+included: the kernel boot bundle already installs it into /lib/firmware.
+
+## Why this is needed
+
+The kernel drivers create `/dev/wmtdetect` at boot. `/dev/stpwmt` and `/dev/wmtWifi` only appear
+after `COMBO_IOCTL_DO_MODULE_INIT` runs on `/dev/wmtdetect`, and the WiFi power-on (the blocking
+write of "1" to `/dev/wmtWifi`) waits at its start for someone to answer the driver's `srh_patch`
+command. Without this package neither node exists, so that write never happens.
 
 ## Install
 
@@ -122,28 +97,26 @@ Then:
     ip link show wlan0
     journalctl -u a3-wifi -b --no-pager
 
-\`install.sh --check\` reports what would be installed without touching the
-system. \`install.sh --uninstall\` removes the binary, unit and enable symlink.
+`install.sh --check` reports what would be installed without touching the system.
+`install.sh --uninstall` removes the binary, unit and enable symlink.
 
-Reinstalling is safe: files are replaced, the enable symlink is only created when
-missing, and an existing NVRAM calibration image is never overwritten.
+Reinstalling is safe: files are replaced, the enable symlink is only created when missing, and the
+service is stopped before the files it uses are replaced.
 
 ## What gets installed
 
 | path | purpose |
 |---|---|
-| /usr/sbin/a3wcn | loader + launcher + power switch (static aarch64) |
-| /etc/systemd/system/a3-wifi.service | runs \`a3wcn bringup\` before sysinit |
-| /lib/firmware/WMT_SOC.cfg | WMT configuration, read by the driver at power-on |
-| /lib/firmware/ROMv4_be_patch_1_{0,1}_hdr.bin | CONSYS ROM patches |
-| /lib/firmware/WIFI_RAM_CODE_6759 | WLAN firmware (MT6771 maps to the 6759 image) |
-| /lib/firmware/APRDEB_WIFI | per-device calibration, optional, never overwritten |
+| /usr/sbin/a3wcn | loader + launcher + power switch (static aarch64, no cgo) |
+| /etc/systemd/system/a3-wifi.service | runs `a3wcn bringup` before sysinit |
 
 ## Requirements
 
 * The ported 6.18 kernel with the connectivity stack built in
-  (\`CONFIG_MTK_COMBO\`, \`CONFIG_MTK_BTIF\`, \`CONFIG_CFG80211=y\`).
-* systemd (the installer falls back to a warning without it).
+  (`CONFIG_MTK_COMBO`, `CONFIG_MTK_BTIF`, `CONFIG_CFG80211=y`).
+* Its boot bundle installed - that is what puts WMT_SOC.cfg, the ROM patches,
+  WIFI_RAM_CODE_6759 and the device calibration into /lib/firmware.
+* systemd (the installer warns and skips activation without it).
 README
 
 echo "== packaging =="

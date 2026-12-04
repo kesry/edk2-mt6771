@@ -553,15 +553,6 @@ if [ -d "$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware" ]; then
   echo "   packaged $(ls "$STAGE/firmware" | tr '\n' ' ')"
 fi
 
-# Userspace WiFi installer, packaged separately so it can be updated on a
-# running system without reflashing the kernel. Failure here must not fail the
-# kernel build.
-if [ -x "$SELF_ROOT/Tools/mk-wifi-userspace.sh" ]; then
-  echo "== building the userspace WiFi package =="
-  GO="$(command -v go || true)" "$SELF_ROOT/Tools/mk-wifi-userspace.sh" --out "$OUT" \
-    || echo "   (userspace package build failed; kernel artifacts are unaffected)"
-fi
-
 TAR="$OUT/a3-kernel-boot.tar.gz"
 # Normalise ownership and timestamps: the device clock can lag the CI runner,
 # and tar then prints "time stamp ... is N s in the future" for every file.

@@ -3,9 +3,9 @@
 # A3 WiFi userspace installer (MT6771 + MT6631 / CONSYS)
 #
 # Installs the userspace half of the connectivity stack: a3wcn (the equivalent
-# of Android's wmt_loader + wmt_launcher), the a3-wifi systemd unit and the
-# firmware the driver asks for. The kernel side must already be the ported
-# 6.18 image; this package does not touch the kernel.
+# of Android's wmt_loader + wmt_launcher) and the a3-wifi systemd unit.
+# Firmware is not part of this package - the kernel boot bundle installs it into
+# /lib/firmware - so that bundle has to be installed first.
 #
 # Safe to run repeatedly: every step replaces or skips rather than appends, the
 # service is stopped before the files it uses are replaced, and no user data is
@@ -37,7 +37,7 @@ BIN_DST="${ROOT}usr/sbin/a3wcn"
 UNIT_DST="${ROOT}etc/systemd/system/$SERVICE"
 WANTS_DIR="${ROOT}etc/systemd/system/sysinit.target.wants"
 WANTS_LINK="$WANTS_DIR/$SERVICE"
-FW_DIR="${ROOT}lib/firmware"
+FW_CHECK="${ROOT}lib/firmware/WMT_SOC.cfg"
 
 START=1
 ACTION=install
@@ -82,7 +82,7 @@ if [ "$ACTION" = uninstall ]; then
   rm -f "$WANTS_LINK" "$UNIT_DST" "$BIN_DST"
   if have_systemd; then systemctl daemon-reload || true; fi
   say "removed $BIN_DST, $UNIT_DST and the enable symlink"
-  say "firmware under $FW_DIR was left in place; delete it by hand if you want it gone"
+  say "firmware under /lib/firmware belongs to the kernel bundle and was left alone"
   exit 0
 fi
 
@@ -104,11 +104,8 @@ if [ "$ACTION" = check ]; then
   say "package version : $PACKAGE_VERSION"
   say "would install   : $BIN_DST"
   say "                  $UNIT_DST"
-  for f in "$SELF_DIR"/lib/firmware/*; do
-    [ -f "$f" ] || continue
-    say "                  $FW_DIR/$(basename "$f")"
-  done
   if [ -e "$BIN_DST" ]; then say "already present : yes (would be replaced)"; else say "already present : no"; fi
+  if [ -e "$FW_CHECK" ]; then say "kernel firmware  : present ($FW_CHECK)"; else say "kernel firmware  : MISSING - install the kernel boot bundle first"; fi
   exit 0
 fi
 
@@ -131,25 +128,15 @@ say "installed $BIN_DST"
 install -D -m 0644 "$SELF_DIR/etc/systemd/system/$SERVICE" "$UNIT_DST"
 say "installed $UNIT_DST"
 
-if [ -d "$SELF_DIR/lib/firmware" ]; then
-  for f in "$SELF_DIR"/lib/firmware/*; do
-    [ -f "$f" ] || continue
-    base=$(basename "$f")
-    case "$base" in
-      APRDEB_WIFI)
-        # Per-device calibration image (MAC, country code, TX power table). It is
-        # dumped from this phone's own nvdata, so an image that is already on the
-        # system always wins - reinstalling or installing a package built for
-        # another device must never replace it.
-        if [ -e "$FW_DIR/$base" ] && [ "$FORCE_FIRMWARE" != 1 ]; then
-          say "kept existing $FW_DIR/$base (device calibration)"
-          continue
-        fi
-        ;;
-    esac
-    install -D -m 0644 "$f" "$FW_DIR/$base"
-    say "installed $FW_DIR/$base"
-  done
+# ---------------------------------------------------------------------------
+# precondition: the kernel boot bundle owns /lib/firmware
+# ---------------------------------------------------------------------------
+# This package deliberately ships no firmware. Without WMT_SOC.cfg the driver
+# reads no configuration, and the ROM patch it expects at power-on is missing,
+# so fail early with an actionable message instead of a confusing bring-up.
+if [ ! -f "$FW_CHECK" ]; then
+  warn "$FW_CHECK is missing - install the kernel boot bundle first"
+  warn "the userspace files below are still installed, but WiFi will not come up"
 fi
 
 # ---------------------------------------------------------------------------

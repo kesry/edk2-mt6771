@@ -306,6 +306,71 @@ jobs:
             esp-dvd.img
             esp-dvd.simg
 
+  # ---------------------------------------------------------------------
+  # Userspace WiFi installer.
+  #
+  # Deliberately independent of the kernel job - it has no needs: and runs at
+  # the same time. The userspace half (a3wcn = wmt_loader + wmt_launcher, the
+  # systemd unit and the firmware) can be updated on a running system without
+  # reflashing, so it is packaged on its own and takes about two minutes rather
+  # than waiting for a kernel build.
+  # ---------------------------------------------------------------------
+  wifi-userspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      # The tests pin the contract values: ioctl numbers, the WMT_PATCH_INFO
+      # layout, the patch strip offset and the poll-vs-read behaviour.
+      - name: Run the a3wcn tests
+        working-directory: Tools/a3wcn
+        run: go test ./...
+
+      - name: Build the package
+        run: |
+          GO=$(command -v go) ./Tools/mk-wifi-userspace.sh --out wifi-pkg
+          echo '--- contents ---'
+          tar -tzf wifi-pkg/*.tar.gz
+
+      - name: Verify the installer is self-contained and re-runnable
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          tar -xzf wifi-pkg/*.tar.gz -C "$tmp"
+          pkg=$(find "$tmp" -maxdepth 1 -type d -name 'a3-wifi-userspace-*')
+          test -n "$pkg"
+          # No firmware in the package: the kernel bundle owns /lib/firmware.
+          if [ -e "$pkg/lib" ]; then echo 'unexpected lib/ in package' >&2; exit 1; fi
+          # Install twice into a staging root; the second run must succeed and
+          # leave the same tree behind (no duplication, no error).
+          ROOT="$tmp/root" "$pkg/install.sh" --no-start > "$tmp/first.log" 2>&1
+          ROOT="$tmp/root" "$pkg/install.sh" --no-start > "$tmp/second.log" 2>&1
+          test -x "$tmp/root/usr/sbin/a3wcn"
+          test -f "$tmp/root/etc/systemd/system/a3-wifi.service"
+          # Idempotency: the second run must not complain about anything existing.
+          if grep -iE 'error|exists and is not a symlink' "$tmp/second.log"; then
+            echo 'second install was not clean' >&2; exit 1
+          fi
+          ROOT="$tmp/root" "$pkg/install.sh" --check > /dev/null
+          ROOT="$tmp/root" "$pkg/install.sh" --uninstall > /dev/null
+          test ! -e "$tmp/root/usr/sbin/a3wcn"
+          test ! -e "$tmp/root/etc/systemd/system/a3-wifi.service"
+          echo 'installer verified: install x2, check, uninstall'
+
+      - name: Upload the userspace package
+        uses: actions/upload-artifact@v4
+        with:
+          name: a3-wifi-userspace-${{ github.run_number }}
+          path: wifi-pkg/*.tar.gz
+          if-no-files-found: error
+
   kernel:
     # Off by default: the kernel only changes when its patches or config do.
     # Start the workflow manually and tick the build_kernel box to build it.
