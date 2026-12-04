@@ -903,9 +903,28 @@ static INT32 wmt_core_stp_init(VOID)
 		WMT_ERR_FUNC("gMtkWmtCtx.p_ic_ops->sw_init is NULL\n");
 		return -9;
 	}
+#ifndef A3_SW_INIT_BEST_EFFORT
+/*
+ * [port 6.18] 1 = a failed chip-side init does not abort the power-on.
+ *
+ * sw_init drives the MCU through its ROM patch set and the tables that follow. On this device the ROM
+ * stops answering WMT after the first patch is applied - which is a problem for Bluetooth/GPS/COEX,
+ * not for WLAN: the WLAN driver loads its own image (WIFI_RAM_CODE_6759) and probes through the same
+ * STP transport. Aborting here is what kept this port from ever reaching wlanAdapterStart.
+ *
+ * With this on the failure is logged and STP init completes; the steps that genuinely need the MCU
+ * will fail later and name themselves, and the WLAN probe gets its chance.
+ */
+#define A3_SW_INIT_BEST_EFFORT 1
+#endif
+
 	if (iRet) {
 		WMT_ERR_FUNC("gMtkWmtCtx.p_ic_ops->sw_init fail:%d\n", iRet);
+#if A3_SW_INIT_BEST_EFFORT
+		WMT_WARN_FUNC("sw_init failed but continuing so the WLAN probe can run\n");
+#else
 		return -10;
+#endif
 	}
 
 	/* send UTC time sync command after connsys power on or chip reset */
