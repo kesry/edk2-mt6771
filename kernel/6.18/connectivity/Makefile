@@ -57,6 +57,8 @@ export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
 # turned that into a one-error-per-build whack-a-mole. Silencing it for this subtree only; each
 # occurrence that actually matters has been made static as it surfaced.
 subdir-ccflags-y += -Wno-missing-prototypes
+# Same class: vendor globals without a prototype in any header.
+subdir-ccflags-y += -Wno-missing-declarations
 subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
 subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
 
