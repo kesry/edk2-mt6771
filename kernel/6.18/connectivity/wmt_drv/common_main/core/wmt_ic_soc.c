@@ -1284,6 +1284,29 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		}
 	}
 #endif
+/*
+ * [port 6.18] Experiment switch: 1 = skip the ROM patch download entirely and let the bare ROM
+ * answer the commands that follow.
+ *
+ * It isolates one question that the current failure cannot answer on its own. Every code-level
+ * difference from the reference tree is now closed (options, strip, patch files, addresses,
+ * sequence, ROM version), the download reports ok for both patches, and the firmware then takes a
+ * prefetch abort whose LP is inside patch 1_1 and whose LR is inside patch 1_0 - the same fault with
+ * either download order.
+ *
+ * With this on, no patch is applied and the next commands (wmt reset, set chipid) go to the ROM:
+ *   - they are answered   -> STP, BTIF, power and clock are all fine, and the fault is in patch code
+ *   - they are not        -> the environment itself is wrong, and the patch was never the problem
+ */
+#ifndef A3_SKIP_PATCH_DOWNLOAD
+#define A3_SKIP_PATCH_DOWNLOAD 0
+#endif
+
+#if A3_SKIP_PATCH_DOWNLOAD
+	WMT_INFO_FUNC("A3_SKIP_PATCH_DOWNLOAD=1: not downloading the ROM patch\n");
+	patch_num = 0;
+#endif
+
 	/* 6.3 Multi-patch Patch download */
 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
