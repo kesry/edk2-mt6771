@@ -1303,7 +1303,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #endif
 
 #ifndef A3_PER_PATCH_RESET
-#define A3_PER_PATCH_RESET 1
+#define A3_PER_PATCH_RESET 0
 #endif
 
 #ifndef A3_PATCH_BEST_EFFORT
