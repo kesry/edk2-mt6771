@@ -3623,7 +3623,7 @@ VOID kalOsTimerInitialize(IN P_GLUE_INFO_T prGlueInfo, IN PVOID prTimerHandler)
 	ASSERT(prGlueInfo);
 
 	/* [port 6.18] struct timer_list has no .data since 6.15; the callback finds its own
-	 * context with from_timer() instead. */
+	 * context with timer_container_of() instead. */
 	timer_setup(&(prGlueInfo->tickfn), (void (*)(struct timer_list *))prTimerHandler, 0);
 }
 
@@ -3726,7 +3726,7 @@ UINT_32 kalRandomNumber(VOID)
 VOID kalTimeoutHandler(struct timer_list *t)
 {
 
-	P_GLUE_INFO_T prGlueInfo = from_timer(prGlueInfo, t, tickfn);
+	P_GLUE_INFO_T prGlueInfo = timer_container_of(prGlueInfo, t, tickfn);
 
 	ASSERT(prGlueInfo);
 
@@ -5367,7 +5367,7 @@ INT_32 kalHaltLock(UINT_32 waitMs)
 #ifndef MTK_WCN_BUILT_IN_DRIVER
 				KERNEL_show_stack(prGlueInfo->main_thread, NULL);
 #else
-				show_stack(prGlueInfo->main_thread, NULL);
+				show_stack(prGlueInfo->main_thread, NULL, KERN_INFO);
 #endif
 		} else {
 			DBGLOG(INIT, ERROR, "halt lock held by %s pid %d longer than %u ms!\n",

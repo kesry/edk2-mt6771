@@ -90,7 +90,16 @@ static inline unsigned short pmic_get_register_value(int flagname)
 #include <linux/mmc/host.h>
 #include <sdio_ops.h>
 
-#include "mtk_spm_resource_req.h"
+/*
+ * [port 6.18] mainline has no <mtk_spm_resource_req.h> (vendor SPM driver). The single consumer of
+ * the export below is the stock SPM client, which does not exist here, so the request turns into a
+ * no-op instead of an undefined symbol.
+ */
+static inline int spm_resource_req(unsigned int user, unsigned int req_mask)
+{
+	(void)user; (void)req_mask;
+	return 0;
+}
 
 #ifdef CONFIG_ARCH_MT6570
 #define CPU_BOOST y
