@@ -64,8 +64,10 @@ static void wmt_alarm_dmp_info_handler(struct work_struct *work)
 	}
 }
 
-static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm,
-	ktime_t now)
+/* [port 6.18] mainlines alarmtimer callback returns void; the Android signature returned
+ * enum alarmtimer_restart and used ALARMTIMER_NORESTART to mean "do not rearm". The handler
+ * rearms itself explicitly below, so dropping the return value keeps the behaviour. */
+static void alarm_timer_handler(struct alarm *alarm, ktime_t now)
 {
 	ktime_t kt;
 
@@ -76,8 +78,6 @@ static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm,
 	alarm_start_relative(&g_wmt_alarm.alarm_timer, kt);
 
 	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
-
-	return ALARMTIMER_NORESTART;
 }
 
 static int _wmt_alarm_start_timer_nolock(unsigned int sec)
