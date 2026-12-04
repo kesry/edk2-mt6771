@@ -34,6 +34,7 @@
 ********************************************************************************
 */
 #include "gl_os.h"
+#include "gl_cfg80211_compat.h"
 #include "wlan_lib.h"
 #include "gl_wext.h"
 #include "gl_cfg80211.h"
@@ -287,10 +288,10 @@ static struct cfg80211_ops mtk_wlan_ops = {
 	.suspend = mtk_cfg80211_suspend,
 	.resume	= mtk_cfg80211_resume,
 	.change_virtual_intf = mtk_cfg80211_change_iface,
-	.add_key = mtk_cfg80211_add_key,
-	.get_key = mtk_cfg80211_get_key,
-	.del_key = mtk_cfg80211_del_key,
-	.set_default_key = mtk_cfg80211_set_default_key,
+	.add_key = wcn_cfg80211_add_key,
+	.get_key = wcn_cfg80211_get_key,
+	.del_key = wcn_cfg80211_del_key,
+	.set_default_key = wcn_cfg80211_set_default_key,
 	.get_station = mtk_cfg80211_get_station,
 #if CFG_SUPPORT_TDLS
 	.change_station = mtk_cfg80211_change_station,
@@ -318,7 +319,7 @@ static struct cfg80211_ops mtk_wlan_ops = {
 	.cancel_remain_on_channel = mtk_cfg80211_cancel_remain_on_channel,
 	.mgmt_tx = mtk_cfg80211_mgmt_tx,
 	/* .mgmt_tx_cancel_wait        = mtk_cfg80211_mgmt_tx_cancel_wait, */
-	.mgmt_frame_register = mtk_cfg80211_mgmt_frame_register,
+	.update_mgmt_frame_registrations = wcn_cfg80211_update_mgmt_frame_registrations,
 #ifdef CONFIG_NL80211_TESTMODE
 	.testmode_cmd = mtk_cfg80211_testmode_cmd,
 #endif
@@ -326,7 +327,7 @@ static struct cfg80211_ops mtk_wlan_ops = {
 	.sched_scan_stop = mtk_cfg80211_sched_scan_stop,
 #if CFG_SUPPORT_TDLS
 	.tdls_oper = mtk_cfg80211_tdls_oper,
-	.tdls_mgmt = mtk_cfg80211_tdls_mgmt,
+	.tdls_mgmt = wcn_cfg80211_tdls_mgmt,
 #endif
 	.update_ft_ies = mtk_cfg80211_update_ft_ies,
 #if (defined(NL80211_ATTR_EXTERNAL_AUTH_SUPPORT) \
@@ -1687,7 +1688,7 @@ static const struct net_device_ops wlan_netdev_ops = {
 	.ndo_start_xmit = wlanHardStartXmit,
 	.ndo_init = wlanInit,
 	.ndo_uninit = wlanUninit,
-	.ndo_select_queue = wlanSelectQueue,
+	.ndo_select_queue = wcn_select_queue,
 	.ndo_set_mac_address = wlanSetMacAddress,
 };
 
@@ -2785,7 +2786,7 @@ static VOID wlanRemove(VOID)
 #ifndef MTK_WCN_BUILT_IN_DRIVER
 		KERNEL_show_stack(prGlueInfo->hif_thread, NULL);
 #else
-		show_stack(prGlueInfo->hif_thread, NULL);
+		show_stack(prGlueInfo->hif_thread, NULL, KERN_INFO);
 #endif
 	}
 	wake_up_interruptible(&prGlueInfo->waitq_rx);
@@ -2794,7 +2795,7 @@ static VOID wlanRemove(VOID)
 #ifndef MTK_WCN_BUILT_IN_DRIVER
 		KERNEL_show_stack(prGlueInfo->rx_thread, NULL);
 #else
-		show_stack(prGlueInfo->rx_thread, NULL);
+		show_stack(prGlueInfo->rx_thread, NULL, KERN_INFO);
 #endif
 	}
 #endif
@@ -2807,7 +2808,7 @@ static VOID wlanRemove(VOID)
 #ifndef MTK_WCN_BUILT_IN_DRIVER
 		KERNEL_show_stack(prGlueInfo->main_thread, NULL);
 #else
-		show_stack(prGlueInfo->main_thread, NULL);
+		show_stack(prGlueInfo->main_thread, NULL, KERN_INFO);
 #endif
 	}
 
@@ -2997,5 +2998,5 @@ module_exit(exitWlan);
 
 MODULE_AUTHOR(NIC_AUTHOR);
 MODULE_DESCRIPTION(NIC_DESC);
-MODULE_SUPPORTED_DEVICE(NIC_NAME);
+/* [port 6.18] MODULE_SUPPORTED_DEVICE() was removed in 5.13; it only fed modinfo. */
 MODULE_LICENSE("GPL");

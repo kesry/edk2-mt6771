@@ -37,6 +37,7 @@
 #include <linux/kmod.h>
 
 #include "gl_os.h"
+#include "gl_cfg80211_compat.h"
 #include "wlan_lib.h"
 #include "gl_wext.h"
 #include "gl_p2p_os.h"
@@ -89,22 +90,22 @@ static struct cfg80211_ops mtk_p2p_ops = {
 	.deauth = mtk_p2p_cfg80211_deauth,
 	.disassoc = mtk_p2p_cfg80211_disassoc,
 	.start_ap = mtk_p2p_cfg80211_start_ap,
-	.change_beacon = mtk_p2p_cfg80211_change_beacon,
-	.stop_ap = mtk_p2p_cfg80211_stop_ap,
-	.set_wiphy_params = mtk_p2p_cfg80211_set_wiphy_params,
+	.change_beacon = wcn_p2p_cfg80211_change_beacon,
+	.stop_ap = wcn_p2p_cfg80211_stop_ap,
+	.set_wiphy_params = wcn_p2p_cfg80211_set_wiphy_params,
 	.del_station = mtk_p2p_cfg80211_del_station,
-	.set_bitrate_mask = mtk_p2p_cfg80211_set_bitrate_mask,
-	.mgmt_frame_register = mtk_p2p_cfg80211_mgmt_frame_register,
+	.set_bitrate_mask = wcn_p2p_cfg80211_set_bitrate_mask,
+	.update_mgmt_frame_registrations = wcn_p2p_cfg80211_update_mgmt_frame_registrations,
 	.get_station = mtk_p2p_cfg80211_get_station,
-	.add_key = mtk_p2p_cfg80211_add_key,
-	.get_key = mtk_p2p_cfg80211_get_key,
-	.del_key = mtk_p2p_cfg80211_del_key,
-	.set_default_key = mtk_p2p_cfg80211_set_default_key,
+	.add_key = wcn_p2p_cfg80211_add_key,
+	.get_key = wcn_p2p_cfg80211_get_key,
+	.del_key = wcn_p2p_cfg80211_del_key,
+	.set_default_key = wcn_p2p_cfg80211_set_default_key,
 	.set_default_mgmt_key = mtk_p2p_cfg80211_set_mgmt_key,
 	.join_ibss = mtk_p2p_cfg80211_join_ibss,
 	.leave_ibss = mtk_p2p_cfg80211_leave_ibss,
-	.set_tx_power = mtk_p2p_cfg80211_set_txpower,
-	.get_tx_power = mtk_p2p_cfg80211_get_txpower,
+	.set_tx_power = wcn_p2p_cfg80211_set_txpower,
+	.get_tx_power = wcn_p2p_cfg80211_get_txpower,
 	.set_power_mgmt = mtk_p2p_cfg80211_set_power_mgmt,
 #ifdef CONFIG_NL80211_TESTMODE
 	.testmode_cmd = mtk_p2p_cfg80211_testmode_cmd,

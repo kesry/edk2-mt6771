@@ -32,11 +32,12 @@
 #include <linux/of_reserved_mem.h>
 
 #include <linux/interrupt.h>
-#ifdef CONFIG_PINCTRL_MTK_PARIS
-#include <pinctrl-mtk-common-v2_debug.h>
-#else
+/*
+ * [port 6.18] The vendor pulled <pinctrl-mtk-common-v2_debug.h> when PARIS pinctrl was enabled, to
+ * dump pin state. Mainline ships pinctrl-paris.c but not that debug header, and nothing in this file
+ * uses its helpers, so <linux/gpio.h> is enough.
+ */
 #include <linux/gpio.h>
-#endif
 
 #ifdef CONFIG_MTK_MT6306_GPIO_SUPPORT
 #include <mtk_6306_gpio.h>
