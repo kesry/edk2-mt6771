@@ -23,6 +23,8 @@ int wcn_cfg80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev, const u8
 			   int link_id, u8 action_code, u8 dialog_token, u16 status_code,
 			   u32 peer_capability, bool initiator, const u8 *buf, size_t len);
 
+int wcn_p2p_cfg80211_set_default_mgmt_key(struct wiphy *wiphy, struct net_device *ndev,
+					  int link_id, u8 key_index);
 int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
 			     u8 key_index, bool pairwise, const u8 *mac_addr,
 			     struct key_params *params);

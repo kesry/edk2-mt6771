@@ -69,6 +69,13 @@ int wcn_cfg80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev, const u8
 
 /* ---- P2P ---- */
 
+int wcn_p2p_cfg80211_set_default_mgmt_key(struct wiphy *wiphy, struct net_device *ndev,
+					  int link_id, u8 key_index)
+{
+	/* [port 6.18] set_default_mgmt_key gained link_id. */
+	return mtk_p2p_cfg80211_set_mgmt_key(wiphy, ndev, key_index);
+}
+
 int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
 			     u8 key_index, bool pairwise, const u8 *mac_addr,
 			     struct key_params *params)

@@ -101,7 +101,7 @@ static struct cfg80211_ops mtk_p2p_ops = {
 	.get_key = wcn_p2p_cfg80211_get_key,
 	.del_key = wcn_p2p_cfg80211_del_key,
 	.set_default_key = wcn_p2p_cfg80211_set_default_key,
-	.set_default_mgmt_key = mtk_p2p_cfg80211_set_mgmt_key,
+	.set_default_mgmt_key = wcn_p2p_cfg80211_set_default_mgmt_key,
 	.join_ibss = mtk_p2p_cfg80211_join_ibss,
 	.leave_ibss = mtk_p2p_cfg80211_leave_ibss,
 	.set_tx_power = wcn_p2p_cfg80211_set_txpower,
@@ -462,7 +462,7 @@ const struct net_device_ops p2p_netdev_ops = {
 	.ndo_do_ioctl = p2pDoIOCTL,
 	.ndo_start_xmit = p2pHardStartXmit,
 	/* .ndo_select_queue       = p2pSelectQueue, */
-	.ndo_select_queue = wlanSelectQueue,
+	.ndo_select_queue = wcn_select_queue,
 	.ndo_init = p2pInit,
 	.ndo_uninit = p2pUninit,
 };
