@@ -586,6 +586,24 @@ func LoadPatchSet(dir string) ([]Patch, error) {
 		}
 	}
 
+	// A3WCN_PATCH_ONLY=<substring> declares only the matching patch to the driver.
+	//
+	// Diagnostic: the firmware fault points at patch 1_0 (prefetch abort EVA=0xAE1AA, LR=0x9D954, both
+	// inside 1_0 load range 0x98000..0xD1F48) while 1_1 is demonstrably placed correctly (its body is
+	// byte-identical to the file at AP EMI+0x78000). Downloading one at a time shows which of the two
+	// the firmware actually needs and whether the crash follows the image or stays with the missing one.
+	if pat := os.Getenv("A3WCN_PATCH_ONLY"); pat != "" {
+		var keep []Patch
+		for _, p := range out {
+			if strings.Contains(filepath.Base(p.Name), pat) {
+				keep = append(keep, p)
+			}
+		}
+		if len(keep) == 1 {
+			out = keep
+		}
+	}
+
 	if os.Getenv("A3WCN_PATCH_ORDER") == "reverse" {
 		// Deliberately applied after the sequence validation above, which requires element i to
 		// declare seq i+1. The files declare 1_1 as seq 1 and 1_0 as seq 2; this switch hands the
