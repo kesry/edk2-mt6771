@@ -326,6 +326,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.21'
+          cache: false   # no dependency files to key a cache on
 
       # The tests pin the contract values: ioctl numbers, the WMT_PATCH_INFO
       # layout, the patch strip offset and the poll-vs-read behaviour.

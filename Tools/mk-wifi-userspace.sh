@@ -39,6 +39,9 @@ done
 
 VERSION=$(git -C "$SELF_ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)
 OUT_DIR=${OUT_DIR:-$SELF_ROOT/out}
+# Make it absolute now: the a3wcn build runs in a subshell that changes directory,
+# and a relative -o path would then resolve somewhere else entirely.
+OUT_DIR=$(mkdir -p "$OUT_DIR" && cd "$OUT_DIR" && pwd)
 PKG_NAME="a3-wifi-userspace-$VERSION"
 STAGE="$OUT_DIR/$PKG_NAME"
 
@@ -59,7 +62,9 @@ else
   exit 1
 fi
 chmod 0755 "$STAGE/usr/sbin/a3wcn"
-echo "   $(stat -c%s "$STAGE/usr/sbin/a3wcn") bytes, $(file -b "$STAGE/usr/sbin/a3wcn" 2>/dev/null || echo aarch64)"
+a3wcn_size=$(stat -c%s "$STAGE/usr/sbin/a3wcn")
+a3wcn_arch=$(file -b "$STAGE/usr/sbin/a3wcn" 2>/dev/null || echo "aarch64 (file(1) unavailable)")
+echo "   $a3wcn_size bytes, $a3wcn_arch"
 
 echo "== unit and installer =="
 install -D -m 0644 "$PW_DIR/a3-wifi.service" "$STAGE/etc/systemd/system/a3-wifi.service"
@@ -72,8 +77,8 @@ sed -i "s/@VERSION@/$VERSION/" "$STAGE/install.sh"
 # drift apart, and would ship the device MAC in two places.
 echo "== firmware: shipped by the kernel bundle, not duplicated here =="
 
-cat > "$STAGE/README.md" <<README
-# A3 WiFi userspace $VERSION
+cat > "$STAGE/README.md" <<'README'
+# A3 WiFi userspace @VERSION@
 
 The userspace half of the MT6771/MT6631 connectivity stack for the OPPO A3. It replaces Android's
 `wmt_loader` and `wmt_launcher`, which the kernel package does not provide. Firmware is **not**
@@ -88,8 +93,8 @@ command. Without this package neither node exists, so that write never happens.
 
 ## Install
 
-    tar -xf $PKG_NAME.tar.gz
-    cd $PKG_NAME
+    tar -xf @PKG@.tar.gz
+    cd @PKG@
     sudo ./install.sh
 
 Then:
@@ -118,6 +123,10 @@ service is stopped before the files it uses are replaced.
   WIFI_RAM_CODE_6759 and the device calibration into /lib/firmware.
 * systemd (the installer warns and skips activation without it).
 README
+
+# The heredoc above is quoted so its backticks and $ stay literal; the two
+# placeholders are filled in here.
+sed -i "s|@VERSION@|$VERSION|g; s|@PKG@|$PKG_NAME|g" "$STAGE/README.md"
 
 echo "== packaging =="
 ( cd "$OUT_DIR" && tar --mtime=@0 --owner=0 --group=0 --numeric-owner --sort=name \
