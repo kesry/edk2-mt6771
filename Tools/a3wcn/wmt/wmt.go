@@ -575,6 +575,19 @@ func LoadPatchSet(dir string) ([]Patch, error) {
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq() < out[j].Seq() })
+	// A3WCN_PATCH_ORDER=reverse hands the set to the driver in the opposite order.
+	//
+	// The files declare their own sequence in header byte 24 (count<<4|seq): 1_1 says seq 1 and
+	// 1_0 says seq 2, so the default is 1_1 first. The firmware fault observed on the device
+	// suggests the opposite: a prefetch abort at EVA=0xAE1AA, inside the 1_0 load range
+	// (0x98000..0xD1F48), called from 0xF00B497C inside 1_1 - meaning 1_1 was already running and
+	// called into 1_0 before 1_0 had been placed. This switch tests the order from userspace, so
+	// no kernel rebuild is needed to try it.
+	if os.Getenv("A3WCN_PATCH_ORDER") == "reverse" {
+		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+			out[i], out[j] = out[j], out[i]
+		}
+	}
 
 	n := out[0].Count()
 	if n != len(out) {
