@@ -1299,7 +1299,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  *   - they are not        -> the environment itself is wrong, and the patch was never the problem
  */
 #ifndef A3_SKIP_PATCH_DOWNLOAD
-#define A3_SKIP_PATCH_DOWNLOAD 1
+#define A3_SKIP_PATCH_DOWNLOAD 0
 #endif
 
 #if A3_SKIP_PATCH_DOWNLOAD
