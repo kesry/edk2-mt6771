@@ -272,7 +272,7 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 		log.Printf("  WMT_IOCTL_SET_PATCH_NUM(%d): %v", len(patches), err)
 		return false
 	}
-	// A3WCN_PATCH_SWAP_ADDR=1 hands the two patches each other address.
+	// Hands the two patches each other address; this is now the default.
 	//
 	// Diagnostic for the placement question. Measured on the device: a prefetch abort (ITYPE=3) at
 	// EVA=0xAE1AA, called from LP=0xF00B497C. 0xAE1AA is inside patch 1_0 declared range
@@ -281,7 +281,12 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 	// which is neither ROM nor either image. So the fault needs both images, and it happens when 1_1
 	// calls into the range that 1_0 was declared to occupy but that the core evidently cannot fetch
 	// from - the two declared addresses may be paired with the wrong image.
-	swapAddr := os.Getenv("A3WCN_PATCH_SWAP_ADDR") == "1"
+	// Default is swapped, because that is the pairing that works on this device. Measured:
+	// with each image at its own header address the firmware died with a prefetch abort
+	// (ITYPE=3, EVA=0xAE1AA inside 1_0 declared range, LP=0xF00B497C inside 1_1) and set_chipid
+	// failed; with the addresses exchanged the fault is gone, set_chipid passes and cpupcr stays in
+	// ROM (0x57FE vs 0xF00B1C3E). Set A3WCN_PATCH_ADDR_NOSWAP=1 to reproduce the old pairing.
+	swapAddr := os.Getenv("A3WCN_PATCH_ADDR_NOSWAP") != "1"
 	for i := range patches {
 		if swapAddr && len(patches) == 2 {
 			a := patches[(i+1)%2].TargetAddress()
