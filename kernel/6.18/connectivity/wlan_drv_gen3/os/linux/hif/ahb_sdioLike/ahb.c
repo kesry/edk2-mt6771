@@ -90,6 +90,12 @@ static int HifAhbMiscClose(IN struct inode *Inodep, IN struct file *Filp);
 static int HifAhbPltmProbe(IN struct platform_device *pDev);
 
 static int HifAhbPltmRemove(IN struct platform_device *pDev);
+/* [port 6.18] struct platform_driver.remove returns void since 6.11; the vendor callback still
+ * returns int, so a thin void wrapper is registered instead. */
+static void HifAhbPltmRemoveVoid(IN struct platform_device *pDev)
+{
+	HifAhbPltmRemove(pDev);
+}
 
 #ifdef CONFIG_PM
 static int HifAhbPltmSuspend(IN struct platform_device *pDev, pm_message_t message);
@@ -172,7 +178,7 @@ struct platform_driver MtkAhbPltmDriver = {
 	.suspend = NULL,
 	.resume = NULL,
 #endif /* CONFIG_PM */
-	.remove = HifAhbPltmRemove,
+	.remove = HifAhbPltmRemoveVoid,
 };
 
 static struct platform_device *HifAhbPDev;

@@ -1582,6 +1582,13 @@ static signed int mt_fm_probe(struct platform_device *pdev)
 	return ret;
 }
 
+
+/* [port 6.18] struct platform_driver.remove returns void since 6.11; the vendor callback
+ * returns int, so a thin void wrapper is registered in its place. */
+static void mt_fm_remove_void(struct platform_device *pdev)
+{
+	mt_fm_remove(pdev);
+}
 static signed int mt_fm_remove(struct platform_device *pdev)
 {
 	WCN_DBG(FM_NTC | MAIN, "%s\n", __func__);
@@ -1602,7 +1609,7 @@ static struct platform_device mt_fm_device = {
 /* platform driver entry */
 static struct platform_driver mt_fm_dev_drv = {
 	.probe = mt_fm_probe,
-	.remove = mt_fm_remove,
+	.remove = mt_fm_remove_void,
 	.driver = {
 		   .name = FM_NAME,
 		   .owner = THIS_MODULE,

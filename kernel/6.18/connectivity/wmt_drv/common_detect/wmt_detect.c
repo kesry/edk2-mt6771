@@ -247,6 +247,13 @@ static int wmt_detect_probe(struct platform_device *pdev)
 	return ret;
 }
 
+
+/* [port 6.18] struct platform_driver.remove returns void since 6.11; the vendor callback
+ * returns int, so a thin void wrapper is registered in its place. */
+static void wmt_detect_remove_void(struct platform_device *pdev)
+{
+	wmt_detect_remove(pdev);
+}
 static int wmt_detect_remove(struct platform_device *pdev)
 {
 	wmt_gpio_deinit();
@@ -286,7 +293,7 @@ MODULE_DEVICE_TABLE(of, wmt_detect_match);
 
 static struct platform_driver wmt_detect_driver = {
 	.probe = wmt_detect_probe,
-	.remove = wmt_detect_remove,
+	.remove = wmt_detect_remove_void,
 	.driver = {
 		.owner = THIS_MODULE,
 		.name = "mediatek,connectivity-combo",

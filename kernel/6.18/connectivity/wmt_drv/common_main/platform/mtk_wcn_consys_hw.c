@@ -74,6 +74,14 @@
 */
 static INT32 mtk_wmt_probe(struct platform_device *pdev);
 static INT32 mtk_wmt_remove(struct platform_device *pdev);
+
+/* [port 6.18] struct platform_driver.remove returns void since 6.11; the vendor callback
+ * returns int, so a thin void wrapper is registered in its place. */
+static void mtk_wmt_remove_void(struct platform_device *pdev)
+{
+	mtk_wmt_remove(pdev);
+}
+
 static INT32 mtk_wmt_suspend(VOID);
 static void mtk_wmt_resume(VOID);
 
@@ -141,7 +149,7 @@ struct CONSYS_BASE_ADDRESS conn_reg;
 
 static struct platform_driver mtk_wmt_dev_drv = {
 	.probe = mtk_wmt_probe,
-	.remove = mtk_wmt_remove,
+	.remove = mtk_wmt_remove_void,
 	.driver = {
 		   .name = "mtk_wmt",
 		   .owner = THIS_MODULE,
