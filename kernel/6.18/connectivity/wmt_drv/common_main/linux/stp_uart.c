@@ -1,4 +1,19 @@
 /*
+ * [port 6.18] The STP UART transport is not built on this port.
+ *
+ * MT6771 talks to CONSYS over BTIF (see the BTIF driver and the userspace contract: SET_STP_MODE
+ * 0x23 = STP_BTIF_FULL). This file implements the alternative UART path, and mainline rewrote the
+ * TTY line-discipline API under it in 6.x: struct tty_ldisc_ops changed every callback signature,
+ * TTY_LDISC_MAGIC and tty_port.low_latency are gone, tty_register_ldisc() takes the ops pointer
+ * instead of a number, and n_tty_ioctl_helper() lost arguments. None of that machinery is reachable
+ * here, so the original implementation is kept below for reference and compiled out; the two entry
+ * points the rest of the stack calls become no-ops.
+ *
+ * If UART STP is ever needed, this whole file has to be ported to the 6.x ldisc API rather than
+ * re-enabled as is.
+ */
+#if 0 /* vendor UART STP implementation, needs the pre-6.x tty ldisc API */
+/*
  * Copyright (C) 2016 MediaTek Inc.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -827,15 +842,21 @@ static VOID mtk_wcn_stp_uart_exit(VOID)
 #endif
 }
 
-INT32 mtk_wcn_stp_uart_drv_init(VOID)
-{
-	return mtk_wcn_stp_uart_init();
+#endif /* vendor UART STP implementation */
 
+#include "stp_exp.h"
+#include "wmt_exp.h"
+
+/* The rest of the stack only needs these two symbols, called from wmt_dev.c. */
+int mtk_wcn_stp_uart_drv_init(VOID)
+{
+	WMT_INFO_FUNC("[port 6.18] STP UART transport not built; this board uses BTIF\n");
+	return 0;
 }
 EXPORT_SYMBOL(mtk_wcn_stp_uart_drv_init);
 
-VOID mtk_wcn_stp_uart_drv_exit(VOID)
+int mtk_wcn_stp_uart_drv_exit(VOID)
 {
-	return mtk_wcn_stp_uart_exit();
+	return 0;
 }
 EXPORT_SYMBOL(mtk_wcn_stp_uart_drv_exit);
