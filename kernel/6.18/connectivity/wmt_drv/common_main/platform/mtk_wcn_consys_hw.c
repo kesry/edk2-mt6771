@@ -163,6 +163,10 @@ static struct syscore_ops wmt_dbg_syscore_ops = {
 	.suspend = mtk_wmt_suspend,
 	.resume = mtk_wmt_resume,
 };
+/* [port 6.18] mainline registers a struct syscore that points at the ops. */
+static struct syscore wmt_dbg_syscore = {
+	.ops = &wmt_dbg_syscore_ops,
+};
 
 /* GPIO part */
 struct pinctrl *consys_pinctrl;
@@ -174,8 +178,10 @@ static void plat_resume_handler(struct work_struct *work);
 struct regmap *g_regmap;
 #endif
 
-static int wmt_thermal_get_temp_cb(void *data, int *temp);
-static const struct thermal_zone_of_device_ops tz_wmt_thermal_ops = {
+/* [port 6.18] struct thermal_zone_of_device_ops no longer exists: it is struct
+ * thermal_zone_device_ops, and get_temp takes the zone (the data argument is gone). */
+static int wmt_thermal_get_temp_cb(struct thermal_zone_device *tz, int *temp);
+static const struct thermal_zone_device_ops tz_wmt_thermal_ops = {
 	.get_temp = wmt_thermal_get_temp_cb,
 };
 
@@ -275,8 +281,10 @@ static INT32 wmt_allocate_connsys_emi(struct platform_device *pdev)
 	return 0;
 }
 
-static int wmt_thermal_get_temp_cb(void *data, int *temp)
+static int wmt_thermal_get_temp_cb(struct thermal_zone_device *tz, int *temp)
 {
+	(void)tz;
+
 	if (temp) {
 		*temp = wmt_lib_tm_temp_query() * 1000;
 		WMT_PLAT_PR_INFO("thermal = %d\n", *temp);
@@ -290,7 +298,7 @@ static INT32 wmt_thermal_register(struct platform_device *pdev)
 	int ret;
 
 	/* register thermal zone */
-	tz = devm_thermal_zone_of_sensor_register(
+	tz = devm_thermal_of_zone_register(
 		&pdev->dev, 0, NULL, &tz_wmt_thermal_ops);
 
 	if (IS_ERR(tz)) {
@@ -961,7 +969,7 @@ INT32 mtk_wcn_consys_hw_init(VOID)
 			retry++;
 			WMT_PLAT_PR_INFO("g_probe_called = 0, retry = %d\n", retry);
 		}
-		register_syscore_ops(&wmt_dbg_syscore_ops);
+		register_syscore(&wmt_dbg_syscore);
 	}
 
 	return iRet;
@@ -980,7 +988,7 @@ INT32 mtk_wcn_consys_hw_deinit(VOID)
 #endif
 
 	platform_driver_unregister(&mtk_wmt_dev_drv);
-	unregister_syscore_ops(&wmt_dbg_syscore_ops);
+	unregister_syscore(&wmt_dbg_syscore);
 
 	if (wmt_consys_ic_ops)
 		wmt_consys_ic_ops = NULL;
