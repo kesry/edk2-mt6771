@@ -804,3 +804,73 @@ sync && reboot
 | `nicpmSetDriverOwn()` 成功（不再报 INIT ERROR）| **driver-own 握手通过** |
 | `request_firmware` / `WIFI_RAM_CODE_6759` | 开始下载 WLAN 固件 |
 | `wlan0` | 目标达成 |
+
+---
+
+## 19. `request_irq` 返回 -EINVAL 的原因与修复（2026-12-05 18:22，run #792）
+
+### 19.1 现场
+
+DTB 里 `interrupts` 已经正确（`od` 验证）：
+
+```
+00 00 00 00  00 00 01 22  00 00 00 08     GIC_SPI 290 + IRQ_TYPE_LEVEL_LOW
+00 00 00 00  00 00 00 76  00 00 00 08     GIC_SPI 118 + IRQ_TYPE_LEVEL_LOW
+```
+
+WLAN 驱动走到申请中断这一步：
+
+```
+[wlan] glSetHifInfo: HifRegPhyBase = 0x180f0000
+[wlan] glBusSetIrq: Failed to request irq 44! (rc -22, flags 0x8)
+[wlan] wlanProbe: Set IRQ error → wlanProbe failed
+```
+
+`-22` = `-EINVAL`。在 `__setup_irq()` 里对应 `!irq_settings_can_request(desc)`
+（即该 IRQ 带 `IRQ_NOREQUEST`：映射存在但背后没有可服务的中断控制器动作）。
+
+### 19.2 原因
+
+`Tools/fdt_merge.js` 之前把 `interrupt-parent` 写成"树里第一个 `arm,gic-v3` 节点"的 phandle。
+`irq_of_parse_and_map()` 因此走了一个**不能服务该线**的 domain：
+能拿到号（44），但 `request_irq` 直接 -EINVAL。
+
+### 19.3 修复
+
+不再自己挑 GIC 节点：
+
+- 如果 `consys@18070000` 有 `interrupt-parent` → **照抄它的 phandle**（consys 的中断是能用的）
+- 否则**不写**该属性，让它像 consys 一样从根节点继承
+
+合并输出：
+
+```
+wifi hif      : interrupts 290/118, parent inherited from root
+```
+
+### 19.4 注意：测试脚本里的 DTB 检查写错了
+
+`grep -o 'interrupts' /sys/firmware/devicetree/base/wifi@180f0000/interrupts` 对二进制属性无效，
+会误报"缺 interrupts"。正确检查方式是 `od`：
+
+```sh
+od -An -tx1 /sys/firmware/devicetree/base/wifi@180f0000/interrupts
+test -e /sys/firmware/devicetree/base/wifi@180f0000/interrupt-parent && echo "有 parent" || echo "继承 root"
+```
+
+### 19.5 只改 DTB
+
+`fdt_merge.js` 的改动只影响 `/boot/a3.dtb`，内核与 `baa0e5f`（含 rc 打印）相同。
+
+### 19.6 预期
+
+| 观察 | 含义 |
+|---|---|
+| `Failed to request irq` 消失 | 中断申请成功 |
+| `HifAhbISR` / `DRIVER OWN` 出现 | 中断在服务，driver-own 推进 |
+| `nicpmSetDriverOwn` 通过 | 握手成功 |
+| `request_firmware` / `WIFI_RAM_CODE_6759` | 开始下载 WLAN 固件 |
+| `wlan0` | 目标 |
+
+若仍是 -EINVAL，则下一处要查的是 hwirq 290 在 mt6771 上是否真的属于 GIC（而需要
+`mtk-gic-extend` / `sysirq` 之类的转发），而不是普通 SPI。

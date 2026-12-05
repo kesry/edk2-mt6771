@@ -353,30 +353,28 @@ function wireWifiHif(root) {
   const wifi = findPath(root, ["wifi@180f0000"]);
   if (!wifi) return "no wifi@180f0000 node";
 
-  // interrupts: GIC_SPI = 0, IRQ_TYPE_LEVEL_LOW = 8, three cells per entry
-  const gic = (function findGic(n) {
-    const c = n.props.find(([k]) => k === "compatible");
-    if (c && c[1].toString("latin1").includes("arm,gic-v3")) return n;
-    for (const child of n.children) {
-      const r = findGic(child);
-      if (r) return r;
-    }
-    return null;
-  })(root);
-  let note = "";
-  if (gic) {
-    const ph = phandleOf(gic);
-    if (ph !== null) {
-      const ints = Buffer.alloc(24);
-      ints.writeUInt32BE(0, 0); ints.writeUInt32BE(290, 4); ints.writeUInt32BE(8, 8);
-      ints.writeUInt32BE(0, 12); ints.writeUInt32BE(118, 16); ints.writeUInt32BE(8, 20);
-      setProp(wifi, "interrupts", ints);
-      const par = Buffer.alloc(4);
-      par.writeUInt32BE(ph, 0);
-      setProp(wifi, "interrupt-parent", par);
-      note = "interrupts 290/118";
-    } else note = "gic has no phandle";
-  } else note = "no arm,gic-v3 node";
+  // interrupts: GIC_SPI = 0, IRQ_TYPE_LEVEL_LOW = 8, three cells per entry.
+  //
+  // interrupt-parent is NOT invented here. Pointing it at whichever arm,gic-v3 node comes first made
+  // the kernel map the line through a domain that cannot serve it, and request_irq answered -EINVAL
+  // (IRQ_NOREQUEST) even though irq_of_parse_and_map returned a number. The consys node next door has
+  // working interrupts, so its parent is copied when it has one; otherwise the property is left out and
+  // the line inherits from the root, which is what consys relies on too.
+  const ints = Buffer.alloc(24);
+  ints.writeUInt32BE(0, 0); ints.writeUInt32BE(290, 4); ints.writeUInt32BE(8, 8);
+  ints.writeUInt32BE(0, 12); ints.writeUInt32BE(118, 16); ints.writeUInt32BE(8, 20);
+  setProp(wifi, "interrupts", ints);
+
+  let note = "interrupts 290/118";
+  wifi.props = wifi.props.filter(([k]) => k !== "interrupt-parent");
+  const consys = findPath(root, ["consys@18070000"]);
+  const consysPar = consys && consys.props.find(([k]) => k === "interrupt-parent");
+  if (consysPar) {
+    setProp(wifi, "interrupt-parent", Buffer.from(consysPar[1]));
+    note += ", parent copied from consys";
+  } else {
+    note += ", parent inherited from root";
+  }
 
   // hardware-values: HW code, FW load address, FW start address
   const hw = Buffer.alloc(12);
