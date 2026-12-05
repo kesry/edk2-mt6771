@@ -487,8 +487,13 @@ func doBringup() error {
 
 	// Contract section 6: NVRAM has to be in place after initWlan() and before
 	// func_on, otherwise the driver runs with a default MAC and power table.
+	//
+	// A rejected image is a warning, not a failure: the driver powers up fine without it and
+	// only runs on defaults (random MAC, and here 2.4 GHz only, because the 5 GHz capability
+	// flag lives inside that record). Aborting the whole bringup on it is how the systemd unit
+	// ended up failed with no wlan0 at all.
 	if err := doNvram(); err != nil {
-		return err
+		log.Printf("nvram: %v - continuing, the driver falls back to defaults", err)
 	}
 
 	// Power-on blocks until the ROM patch is applied and the WLAN driver has

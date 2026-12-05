@@ -192,6 +192,37 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
 #
 # scripts/config is used rather than another patch so the settings cannot drift out of sync with the
 # board patch's context.
+# ---------------------------------------------------------------------------
+# Regulatory database, embedded in the kernel image.
+#
+# cfg80211 loads regulatory.db through request_firmware() while it initialises, which on this
+# board happens before the root filesystem is mounted, so the load always fails:
+#
+#   cfg80211: failed to load regulatory.db
+#
+# With no database there is no way to build any country's rules, so the domain stays "world" and
+# every 5 GHz channel is passive-scan only - iw reg set CN does nothing, and an active 5 GHz scan
+# is refused with EINVAL. Keeping the two files in the image lets the load succeed at that early
+# point, and then the domain from the command line can actually be applied.
+REGDB_DIR="$PWD/.regdb"
+if [ ! -f "$REGDB_DIR/regulatory.db" ]; then
+  mkdir -p "$REGDB_DIR"
+  if command -v apt-get >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
+    ( cd "$REGDB_DIR" && apt-get download wireless-regdb >/dev/null 2>&1 || true )
+    for deb in "$REGDB_DIR"/wireless-regdb_*.deb; do
+      [ -f "$deb" ] || continue
+      dpkg-deb -x "$deb" "$REGDB_DIR/extract" >/dev/null 2>&1 || true
+    done
+    find "$REGDB_DIR/extract" -name regulatory.db -exec cp {} "$REGDB_DIR/" \; 2>/dev/null || true
+    find "$REGDB_DIR/extract" -name regulatory.db.p7s -exec cp {} "$REGDB_DIR/" \; 2>/dev/null || true
+    rm -rf "$REGDB_DIR/extract" "$REGDB_DIR"/*.deb
+  fi
+fi
+if [ -f "$REGDB_DIR/regulatory.db" ]; then
+  echo "   regulatory.db: $(stat -c%s "$REGDB_DIR/regulatory.db") bytes (embedded in the image)"
+else
+  echo "   regulatory.db unavailable: the regulatory domain will stay \"world\" (5 GHz passive only)" >&2
+fi
 "$SRC/scripts/config" --file "$SRC/.config" \
     --enable  MTK_COMBO \
     --enable  MTK_COMBO_CHIP_CONSYS_6771 \
@@ -203,6 +234,14 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
     --disable MTK_WCN_CONSYS \
     --disable MTK_WCN_GEN3 \
     --disable MTK_WCN_BT_HCI
+# A firmware name list contains spaces, so it has to be one argument - which is why this is a
+# separate invocation rather than another line in the option list above.
+if [ -f "$REGDB_DIR/regulatory.db" ]; then
+  "$SRC/scripts/config" --file "$SRC/.config" \
+    --enable EXTRA_FIRMWARE \
+    --set-str EXTRA_FIRMWARE_DIR "$REGDB_DIR" \
+    --set-str EXTRA_FIRMWARE "regulatory.db regulatory.db.p7s"
+fi
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
 for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF CFG80211; do
   grep -E "^CONFIG_${sym}=(y|m)$" "$SRC/.config" >/dev/null \
