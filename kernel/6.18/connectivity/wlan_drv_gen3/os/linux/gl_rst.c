@@ -53,6 +53,18 @@
 static BOOLEAN fgResetTriggered = FALSE;
 static BOOLEAN fgIsResetting = FALSE;
 
+/*
+ * [port 6.18] Expose the reset state to the WMT layer.
+ *
+ * fgIsResetting is set on WMTRSTMSG_RESET_START and only cleared when the driver receives
+ * WMTRSTMSG_RESET_END (or _END_FAIL). While it is set every HAL access is dropped with "Whole chip
+ * reset on-going", so anything that wants to retry a probe has to wait for it rather than push through.
+ */
+int mtk_wifi_is_resetting(void)
+{
+	return fgIsResetting ? 1 : 0;
+}
+
 #if CFG_CHIP_RESET_SUPPORT
 
 /*******************************************************************************

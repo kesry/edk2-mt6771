@@ -37,6 +37,9 @@
 #include "wmt_lib.h"
 #include "wmt_core.h"
 #include "wmt_exp.h"
+
+/* [port 6.18] from wlan_drv_gen3/os/linux/gl_rst.c */
+extern int mtk_wifi_is_resetting(void);
 #include "wmt_detect.h"
 
 
@@ -858,11 +861,31 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
  */
 #define A3_PROBE_RESET 1
 #endif
-#if A3_PROBE_RESET
-					WMT_WARN_FUNC("resetting the chip before the next probe\n");
-					if (!mtk_wcn_wmt_do_reset(WMTDRV_TYPE_WMT))
-						WMT_ERR_FUNC("chip reset before retry failed\n");
+/*
+ * [port 6.18] Do NOT trigger a reset from here.
+ *
+ * This code runs inside the WMT worker thread, and mtk_wcn_wmt_do_reset() needs that same worker to make
+ * progress - calling it from here deadlocks the reset, so the driver never receives WMTRSTMSG_RESET_END
+ * and fgIsResetting stays TRUE forever. Every later HAL access is then dropped with
+ * "Whole chip reset on-going", which is exactly what the last log shows: one reset start message, no end
+ * message, and every retry failing in 8-20 ms with all registers reading zero.
+ *
+ * The driver triggers its own reset after a failed probe. The correct thing to do is wait for that one to
+ * finish.
+ */
+#ifndef A3_RESET_WAIT_POLLS
+#define A3_RESET_WAIT_POLLS	50	/* x 100 ms = 5 s */
 #endif
+					{
+						int a3_w;
+
+						for (a3_w = 0; a3_w < A3_RESET_WAIT_POLLS; a3_w++) {
+							if (!mtk_wifi_is_resetting())
+								break;
+							osal_sleep_ms(100);
+						}
+						WMT_WARN_FUNC("reset state clear after %d polls\n", a3_w);
+					}
 #ifndef A3_RESET_SETTLE_MS
 /*
  * [port 6.18] Wait for the reset to finish before probing again.
