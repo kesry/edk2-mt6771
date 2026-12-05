@@ -37,6 +37,7 @@
 #include <connectivity_build_in_adapter.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/io.h>		/* ioremap/readl/writel for the CONN bus protect */
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
 #include "osal_typedef.h"
@@ -536,6 +537,54 @@ static VOID a3_wlan_rails_on(VOID)
 #endif
 }
 
+/*
+ * [port 6.18] Release the CONN bus protection, the step that a working port of this SoC does and this
+ * one does not.
+ *
+ * The reference port for the same MT6771 (cosmo-linux618, whose Wi-Fi registers wlan0 and scans) powers
+ * CONN with:
+ *
+ *   PWR_ON -> poll power status -> clear CLK_CTRL -> clear ISO -> clear RST
+ *   -> writel(CONSYS_PROT_MASK, infracfg_ao + 0x2a4)      release bus protect
+ *
+ * and, when powering off, asserts the protection first and waits for STA1 to show it. This driver writes
+ * the SPM power bits itself but never touches INFRACFG_AO's CONN protection, so the A-die side can stay
+ * fenced off: the CONSYS registers are readable (WCIR reports 0x00100788, CHIP_ID 0x0788, POR set) while
+ * the WLAN MCU never becomes ready (WCIR_WLAN_READY bit 21 stays clear), which is exactly what the
+ * device shows and why nicpmSetDriverOwn() polls WHLPCR bit 8 forever.
+ *
+ * REG 0x228 STA1, 0x2a0 SET, 0x2a4 CLR, mask bit13|bit14 (mt6765.h in the reference tree).
+ */
+#define A3_INFRACFG_AO_BASE	0x10001000
+#define A3_INFRA_PROT_STA1	0x228
+#define A3_INFRA_PROT_SET	0x2a0
+#define A3_INFRA_PROT_CLR	0x2a4
+#define A3_CONN_PROT_MASK	((0x1 << 13) | (0x1 << 14))
+
+static VOID a3_conn_bus_protect_release(VOID)
+{
+	void __iomem *base = ioremap(A3_INFRACFG_AO_BASE, 0x1000);
+	u32 sta;
+	int i;
+
+	if (!base) {
+		WMT_PLAT_PR_ERR("a3: ioremap infracfg_ao failed\n");
+		return;
+	}
+	sta = readl(base + A3_INFRA_PROT_STA1);
+	WMT_PLAT_PR_INFO("a3: conn prot before = 0x%08x\n", sta);
+	writel(A3_CONN_PROT_MASK, base + A3_INFRA_PROT_CLR);
+	for (i = 0; i < 100; i++) {
+		sta = readl(base + A3_INFRA_PROT_STA1);
+		if (!(sta & A3_CONN_PROT_MASK))
+			break;
+		udelay(10);
+	}
+	WMT_PLAT_PR_INFO("a3: conn prot after = 0x%08x%s\n", sta,
+			 (sta & A3_CONN_PROT_MASK) ? " (still set)" : "");
+	iounmap(base);
+}
+
 static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 {
 #if CONSYS_PWR_ON_OFF_API_AVAILABLE
@@ -640,6 +689,7 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 				break;
 			udelay(20);
 		}
+		a3_conn_bus_protect_release();
 		if (!value)
 			WMT_PLAT_PR_WARN("TOP2 ack_s did not assert; continuing\n");
 #endif /* CONSYS_PWR_ON_OFF_API_AVAILABLE */
