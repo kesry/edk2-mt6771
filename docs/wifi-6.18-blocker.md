@@ -1070,3 +1070,52 @@ CONN bus protect、WiFi PALDO（参照树同为 `#if 0`）、A-die chip id（参
 
 `8e03fb9` 的 200 ms 稳定窗口是否足以让 driver-own 稳定成功。若仍偶发失败，下一步是把
 `nicpmSetDriverOwn` 的失败改成**重试整个探测**（而不是单次 516 ms 轮询）。
+
+---
+
+## 23. 更正：vendor 分区**确实**带项目号 WMT 配置（2026-12-05）
+
+### 23.1 我上一轮的错误
+
+我只看当前根文件系统（`/lib/firmware/WMT_SOC.cfg` 唯一）就下了"不存在项目号配置"的结论。
+实际应看**原厂 vendor 分区镜像** `/workspace/test/android/vendor.img`。
+
+### 23.2 实测：vendor 分区 `/firmware/` 里有整套项目号配置
+
+```
+WMT_SOC.cfg            166 B   （通用，与我们部署的逐字节相同）
+WMT_SOC_17061.cfg      145 B
+WMT_SOC_17174.cfg      145 B
+WMT_SOC_17175.cfg      145 B
+WMT_SOC_17197.cfg      157 B
+WMT_SOC_17331.cfg      144 B
+WMT_SOC_18011.cfg      145 B
+WMT_SOC_18311.cfg      145 B
+WMT_SOC_18611.cfg      145 B
+WMT_SOC_19531.cfg      190 B
+```
+
+内容差异**只在 coex / tssi / 天线交换**三类字段：
+
+| 字段 | 通用 | 项目文件差异 |
+|---|---|---|
+| `coex_wmt_ext_component` | 无 | 0 或 1 |
+| `bt_tssi_from_wifi` | 3 | 17197 为 7 |
+| `bt_tssi_target` | 3815 | 17175 为 3791 |
+| `wifi_ant_swap_mode` / `wifi_main_ant_polarity` | 0 / 0 | **仅 19531 为 1 / 1** |
+
+### 23.3 本机项目号与结论
+
+`vendor.img` 中 `ro.separate.soft` 附近出现的值为 **18539** 与 **19031**，
+而 firmware 目录里**没有** `WMT_SOC_18539.cfg` 或 `WMT_SOC_19031.cfg`
+→ 按 stock 的"项目文件缺失则回退 `WMT_SOC.cfg`"逻辑（`3f7eaa1` 的实现），
+**本机 stock 用的就是通用 `WMT_SOC.cfg`**，与我们的部署一致。
+
+**结论**：当前使用通用配置是正确的；项目文件的差异是 coex/tssi/天线，与 WLAN 固件启动无关。
+若后续 WLAN 起来但射频表现异常（如天线接反、TSSI 偏差），再按项目号换用对应文件测试
+——**不要现在盲换**，`19531` 会打开天线交换，选错反而出问题。
+
+### 23.4 方法论教训
+
+判断"某文件/配置是否存在"时，要看**原厂分区镜像**（`debugfs -R "ls -l /firmware" <img>`），
+而不是当前运行系统的 `/lib/firmware`。后者是本移植部署的结果，不是原厂事实。
