@@ -1027,6 +1027,45 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 			}
 			WMT_PLAT_PR_INFO("a3: ap2conn_osc=0x%08x\n", osc);
 		}
+		/*
+		 * [port 6.18] A-die oscillator, the root cause of the whole WLAN blocker.
+		 *
+		 * The vendor enables it with KERNEL_clk_buf_ctrl(CLK_BUF_CONN, true) - the comment in
+		 * mt6771.c:447 says "open XO_WCN" - but in this port clk_buf_ctrl() is an empty static inline
+		 * in include/mtk_clkbuf_ctl.h, so the call has always been a no-op. The device shows the
+		 * consequence directly: TOPCKGEN + 0xF00 (CONSYS_AP2CONN_OSC_EN) reads 0x00000000, the A-die
+		 * never gets its XO, TOP2 never acks, and the WLAN block reports CHIP_ID 0x0788 and POR while
+		 * never reaching ready.
+		 *
+		 * The real driver (clkbuf_v1/mt6771/mtk_clkbuf_hw.c in the reference tree) does
+		 *
+		 *   pmic_config_interface(PMIC_RG_SRCLKEN_IN3_EN_ADDR, 1, MASK, SHIFT);
+		 *
+		 * and this port's earlier assert dumps printed the PMIC address as 0x1c01024 (enable) and
+		 * 0x1c01224 (disable), i.e. PMIC register 0x1024 with a bit toggled. That register is
+		 * SRCLKEN_IN3_CON. Enabling bit 0 and reading back shows whether the mapping holds: the
+		 * register value is logged either way, so a wrong guess is visible rather than silent.
+		 */
+#ifndef A3_XO_WCN_ATTEMPT
+#define A3_XO_WCN_ATTEMPT 1
+#endif
+#if A3_XO_WCN_ATTEMPT
+		{
+			INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x1024, 0x1, 0x1);
+
+			WMT_PLAT_PR_INFO("a3: srclken_in3 (pmic 0x1024[0]=1) ret %d\n", a3_ret);
+		}
+		{
+			void __iomem *tc = ioremap(0x10000000, 0x1000);
+			u32 osc_after = 0xffffffff;
+
+			if (tc) {
+				osc_after = readl(tc + 0xf00);
+				iounmap(tc);
+			}
+			WMT_PLAT_PR_INFO("a3: ap2conn_osc_after=0x%08x\n", osc_after);
+		}
+#endif
 	} else {
 		if (reg_VCN33_WIFI) {
 			regulator_disable(reg_VCN33_WIFI);
