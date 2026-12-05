@@ -843,6 +843,26 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
 				if (a3_try < A3_WIFI_PROBE_RETRIES) {
 					WMT_WARN_FUNC("wlan probe failed (%d), retry %d of %d\n",
 						      iRet, a3_try + 1, A3_WIFI_PROBE_RETRIES);
+#ifndef A3_PROBE_RESET
+/*
+ * [port 6.18] Reset the chip before asking again.
+ *
+ * Measured on the device: five probes in a row fail with WHLPCR never leaving zero, while a probe that
+ * comes after roughly a minute of idle succeeds on the first poll (count=15) and runs all the way to a
+ * completed firmware download. So the WLAN side is left in a state that refuses ownership after an
+ * attempt, and wlanRemove() only tears down the host side - it does not give the device a fresh start.
+ *
+ * Retrying without that reset just repeats the same failure, which is what the last runs show. Stock
+ * resets the chip on its error path for exactly this reason; this does the same between attempts so every
+ * attempt starts from a known state.
+ */
+#define A3_PROBE_RESET 1
+#endif
+#if A3_PROBE_RESET
+					WMT_WARN_FUNC("resetting the chip before the next probe\n");
+					if (!mtk_wcn_wmt_do_reset(WMTDRV_TYPE_WMT))
+						WMT_ERR_FUNC("chip reset before retry failed\n");
+#endif
 					osal_sleep_ms(300);
 				}
 			}
