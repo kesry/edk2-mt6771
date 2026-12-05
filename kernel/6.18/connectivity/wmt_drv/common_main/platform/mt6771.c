@@ -665,6 +665,59 @@ static int __init a3_wcn_dbg_init(void)
 }
 late_initcall(a3_wcn_dbg_init);
 
+/*
+ * [port 6.18] Snapshot of everything that decides whether the A-die side can run.
+ *
+ * The driver-own wait now shows WHLPCR staying at zero for the full five seconds, so the WLAN side is
+ * not running at all - it is not late. This dumps the state that decides whether it could run: the A-die
+ * rails in the PMIC, the DCXO control register, the CONN power/ACK registers and the two TOPCKGEN
+ * registers that carry the interface protection and the AP2CONN oscillator enable.
+ *
+ * Addresses: MT6358 registers from mt-plat/mt6771/include/mach/upmu_hw.h (PMIC_BASE = 0), SPM at
+ * 0x10006000, TOPCKGEN at 0x10000000, offsets from the reference mt6771.h.
+ */
+#define A3_SPM_BASE_ADDR	0x10006000
+#define A3_TOP_BASE_ADDR	0x10000000
+
+static void a3_dump_pmic(const char *what, u32 reg)
+{
+	u32 val = 0;
+
+	if (!mtk_wcn_consys_pmic_read(reg, &val))
+		WMT_PLAT_PR_ERR("    pmic %-14s 0x%04x = 0x%08x", what, reg, val);
+}
+
+void mtk_wcn_soc_a3_dump(void)
+{
+	void __iomem *spm = ioremap(A3_SPM_BASE_ADDR, 0x1000);
+	void __iomem *top = ioremap(A3_TOP_BASE_ADDR, 0x1000);
+
+	WMT_PLAT_PR_ERR("A3 A-die state dump:");
+	if (top) {
+		WMT_PLAT_PR_ERR("    topckgen ap2conn_osc(0xf00) = 0x%08x", readl(top + 0xf00));
+		WMT_PLAT_PR_ERR("    topckgen topaxi_prot(0x2a4)= 0x%08x", readl(top + 0x2a4));
+		iounmap(top);
+	} else {
+		WMT_PLAT_PR_ERR("    topckgen ioremap failed");
+	}
+	if (spm) {
+		WMT_PLAT_PR_ERR("    spm pwron_confg(0x000)   = 0x%08x", readl(spm + 0x000));
+		WMT_PLAT_PR_ERR("    spm conn_ack(0x180)      = 0x%08x", readl(spm + 0x180));
+		WMT_PLAT_PR_ERR("    spm conn_ack_s(0x184)    = 0x%08x", readl(spm + 0x184));
+		WMT_PLAT_PR_ERR("    spm top1_pwr_ctl(0x32c)  = 0x%08x", readl(spm + 0x32c));
+		iounmap(spm);
+	} else {
+		WMT_PLAT_PR_ERR("    spm ioremap failed");
+	}
+	a3_dump_pmic("srclken_in3", 0x44e);
+	a3_dump_pmic("dcxo_cw00", 0x788);
+	a3_dump_pmic("vcn18_con0", 0x1c58);
+	a3_dump_pmic("vcn33_con0_0", 0x1d1c);
+	a3_dump_pmic("vcn33_op_en", 0x1d1e);
+	a3_dump_pmic("vcn28_con0", 0x1d88);
+}
+EXPORT_SYMBOL(mtk_wcn_soc_a3_dump);
+
 static void a3_dcxo_experiment(void)
 {
 	void __iomem *pwrap;

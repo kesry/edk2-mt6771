@@ -36,6 +36,8 @@
 */
 #include "precomp.h"
 
+extern void mtk_wcn_soc_a3_dump(void);
+
 /*******************************************************************************
 *                              C O N S T A N T S
 ********************************************************************************
@@ -286,6 +288,7 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 					DBGLOG(NIC, ERROR, "  WHISR =0x%08x", a3_v);
 					HAL_MCR_RD(prAdapter, MCR_WASR, &a3_v);
 					DBGLOG(NIC, ERROR, "  WASR  =0x%08x", a3_v);
+					mtk_wcn_soc_a3_dump();
 				}
 				wlanPollingCpupcr(4, 5);
 				prAdapter->u4OwnFailedLogCount++;
