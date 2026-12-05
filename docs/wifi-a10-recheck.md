@@ -272,3 +272,29 @@ a3: spm pwron_confg before=0x00000003 after=0x00000001
 启动参数形如 `a3_clk_mode=1`。这样**一次构建可以验证多个假设**，每次只需重启。
 
 同时日志会打印 `dcxo mode=N cw00=0x........`（写入前的 CW00 值），这是判断 DCXO 实际模式的关键读数。
+
+### 3b.6 电源也被排除，并新增 HIF 读写工具（`#832` 之后）
+
+把三路 A-die 供电强制切到软件模式并使能后：
+
+```
+a3: rails sw force vcn18=0x00000001 vcn33=0x00000001 vcn28=0x00000001 op_en=0x00000001
+TOP2 ack did not assert      ← 仍然不置起
+```
+
+**结论**：A-die 三路电源确认为 ON，`topaxi_prot=0`、`conn_ack` 置起、`pwron_confg=0x3`，
+但 TOP2 ack 依旧为 0，WLAN 侧依旧不交所有权。
+
+同时已知 **`WCIR` 能读出 A-die 的 `CHIP_ID=0x0788`**，说明 A-die 的总线是活的。
+因此"电源/总线"方向已全部排除；剩下的是 **WLAN HIF 自身的初始化握手**——
+host 侧 `WHLPCR` 读回全 0（主机从未写过任何位），而 A-die 侧也没有推进。
+
+新增工具 `/proc/a3_wlan_reg`（运行时可读写 HIF 窗口，免构建验证）：
+
+```sh
+cat /proc/a3_wlan_reg                 # dump 0x00..0x3c
+echo "4 1" > /proc/a3_wlan_reg        # WHLPCR = INT_EN_SET
+echo "c a07f0000" > /proc/a3_wlan_reg # WHCR
+```
+
+下一步用它逐位试探 HIF 初始化序列，找出 A-die 在等哪一个位。

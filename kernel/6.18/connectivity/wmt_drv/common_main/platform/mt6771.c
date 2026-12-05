@@ -814,6 +814,88 @@ static int __init a3_rails_init(void)
 }
 late_initcall(a3_rails_init);
 
+/*
+ * [port 6.18] Read/write the WLAN HIF register window from userspace.
+ *
+ * The HIF block at 0x180f0000 answers reads (WCIR reports CHIP_ID 0x0788, so the A-die is on the bus) but
+ * the host side of it reads back as all zero, and the WLAN side never asserts WHLPCR bit 8. Being able to
+ * poke those registers without a rebuild makes it possible to find which one the block is waiting for:
+ *
+ *   cat /proc/a3_wlan_reg              dump offsets 0x00..0x3c
+ *   echo "4 1"   > /proc/a3_wlan_reg   write WHLPCR = 0x00000001 (INT_EN_SET)
+ *   echo "c a07f0000" > /proc/a3_wlan_reg    write WHCR
+ *
+ * Write takes "<hex offset> <hex value>"; both are plain hex without 0x.
+ */
+#define A3_WIFI_HIF_BASE	0x180f0000
+
+static ssize_t a3_wlan_reg_read(struct file *file, char __user *ubuf,
+				size_t len, loff_t *off)
+{
+	char buf[512];
+	void __iomem *hif;
+	int n = 0, i;
+
+	if (*off)
+		return 0;
+
+	hif = ioremap(A3_WIFI_HIF_BASE, 0x1000);
+	if (!hif)
+		return -ENOMEM;
+	for (i = 0; i < 0x40 && n < (int)sizeof(buf) - 32; i += 4)
+		n += scnprintf(buf + n, sizeof(buf) - n, "%02x=%08x%s", i,
+			       readl(hif + i), (i % 16 == 12) ? "\n" : " ");
+	iounmap(hif);
+
+	if (n > len)
+		return -EINVAL;
+	if (copy_to_user(ubuf, buf, n))
+		return -EFAULT;
+	*off += n;
+	return n;
+}
+
+static ssize_t a3_wlan_reg_write(struct file *file, const char __user *ubuf,
+				 size_t len, loff_t *off)
+{
+	char buf[64];
+	unsigned int reg, val;
+	void __iomem *hif;
+	u32 before;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (sscanf(buf, "%x %x", &reg, &val) != 2)
+		return -EINVAL;
+	if (reg > 0xffc)
+		return -EINVAL;
+
+	hif = ioremap(A3_WIFI_HIF_BASE, 0x1000);
+	if (!hif)
+		return -ENOMEM;
+	before = readl(hif + reg);
+	writel(val, hif + reg);
+	WMT_PLAT_PR_INFO("a3: hif[0x%03x] 0x%08x -> 0x%08x (readback 0x%08x)\n",
+			 reg, before, val, readl(hif + reg));
+	iounmap(hif);
+	return len;
+}
+
+static const struct proc_ops a3_wlan_reg_fops = {
+	.proc_read = a3_wlan_reg_read,
+	.proc_write = a3_wlan_reg_write,
+};
+
+static int __init a3_wlan_reg_init(void)
+{
+	proc_create("a3_wlan_reg", 0644, NULL, &a3_wlan_reg_fops);
+	return 0;
+}
+late_initcall(a3_wlan_reg_init);
+
 static void a3_dcxo_experiment(void)
 {
 	void __iomem *pwrap;
