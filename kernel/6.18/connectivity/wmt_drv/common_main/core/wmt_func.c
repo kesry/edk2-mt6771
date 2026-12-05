@@ -794,6 +794,26 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
 
 	if (mtk_wcn_wlan_probe != NULL) {
 		WMT_WARN_FUNC("WMT-FUNC: wmt wlan func on before wlan probe\n");
+#ifndef A3_WIFI_PROBE_SETTLE_MS
+/*
+ * [port 6.18] Give the block a moment after the patch set before probing it.
+ *
+ * Two builds with identical code behaved differently within 30 ms of sw_init finishing:
+ *
+ *   #805: 36.25 co-clock enabled -> 36.28 probe -> nicpmSetDriverOwn count=15, DRIVER OWN, adapter starts
+ *   #806: 36.25 co-clock enabled -> 36.28 probe -> nicpmSetDriverOwn count=514, times out
+ *
+ * which makes driver-own a race against the WLAN side having finished its own bring-up after CONSYS was
+ * reset and patched. The reference branch records the same class of problem for the ROM patch ("the E4
+ * firmware needs more time to recognise the last fragment") and answers it with retries and delays.
+ * A settle window before the probe is the cheapest way to stop losing that race.
+ */
+#define A3_WIFI_PROBE_SETTLE_MS 200
+#endif
+		if (A3_WIFI_PROBE_SETTLE_MS > 0) {
+			WMT_INFO_FUNC("settling %d ms before the wlan probe\n", A3_WIFI_PROBE_SETTLE_MS);
+			osal_sleep_ms(A3_WIFI_PROBE_SETTLE_MS);
+		}
 		iRet = (*mtk_wcn_wlan_probe) ();
 		if (iRet) {
 			WMT_ERR_FUNC("WMT-FUNC: wmt call wlan probe fail(%d)\n", iRet);
