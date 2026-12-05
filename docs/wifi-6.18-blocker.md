@@ -874,3 +874,75 @@ test -e /sys/firmware/devicetree/base/wifi@180f0000/interrupt-parent && echo "�
 
 若仍是 -EINVAL，则下一处要查的是 hwirq 290 在 mt6771 上是否真的属于 GIC（而需要
 `mtk-gic-extend` / `sysirq` 之类的转发），而不是普通 SPI。
+
+---
+
+## 20. WLAN 子块阶段：driver-own 卡点的完整排查（2026-12-05）
+
+### 20.1 已经走到的位置
+
+```
+✅ CONSYS 上电 / ROM patch / WMT 初始化（reset、tables、coex、co-clock）
+✅ AHB HIF 平台驱动绑定（HifAhbPltmProbe）
+✅ HIF 中断注册成功（irq 44 = GIC_SPI 290）
+✅ WLAN net_device 创建、HifRegPhyBase=0x180f0000
+✅ VCN33_WIFI 供电真的打开（a3: vcn33_wifi on=1）
+❌ nicpmSetDriverOwn()：轮询 WHLPCR bit8 约 510 次仍拿不到
+```
+
+失败瞬间的寄存器快照（驱动内部打印，未受卸载影响）：
+
+```
+WCIR  = 0x00100788    CHIP_ID 0x0788 ✅  POR_INDICATOR ✅  WLAN_READY(bit21)=0
+WHLPCR= 0x00000000
+WHCR  = 0x00000000
+WHISR = 0x00000000
+WASR  = 0x00000000
+```
+
+### 20.2 已排除（都有实测依据，勿重复）
+
+| 假设 | 排除依据 |
+|---|---|
+| **WLAN_READY=0 是卡点** | ❌ **误判**：`wlan_lib.c:627` "Waiting for Ready bit.." 是 `wlanAdapterStart` **第 5 步**，即**固件下载之后**才等待。driver-own 阶段为 0 属正常 |
+| **缺 WF_OWN 中断** | 中断已注册（`irq 44`），`WHISR` 全 0 说明固件没发任何消息 |
+| **VCN33 供电没开** | `a3: vcn33_wifi on=1` |
+| **VCN18 没开** | 主线是 `MT6358_REG_FIXED`（无 SW 使能位），且 CONSYS 明显有电（ROM 在跑、`cpupcr=0x1BE0`）|
+| **CONN bus protect 未释放** | `conn prot before/after = 0x001f9098`，bit13/14 从未置位 |
+| **WiFi PALDO 未打开** | 已补（`a3: wifi paldo on=1 (3.3V)`），但**参照移植里该函数同样是 `#if 0` 且其 WiFi 可用** → 非必要条件 |
+| **CQDMA 门控** | 已补 `infra_cqdma` 门控（`infracfg_ao+0xa4` bit27）|
+| **AHB HIF 没编进来** | 构建日志确认编了 `hif/ahb_sdioLike/{ahb,arm,sdio_bus_driver,ahb_cqdma}.o` |
+| **A-die chip id = 0** | 参照平台（mt6768）同样没有 `consys_ic_adie_chipid_detect` 钩子，非本项目特有问题 |
+
+### 20.3 当前最强线索：STP 在 WLAN func on 之前**未就绪**
+
+`#800` 日志里 `wlanProbe` 之前紧邻的三行：
+
+```
+72.324 [STP] mtk_wcn_stp_psm_enable: STP Not Ready, Dont do Sleep/Wakeup
+72.327 [HIF-SDIO] mtk_wcn_wmt_func_ctrl: OPID(3) type(3) start     ← WIFI func on
+72.346 [WMT-FUNC] wmt_func_wifi_on: wmt wlan func on before wlan probe
+```
+
+`stp_core.c:1667` 的判定：
+
+```c
+if (mtk_wcn_stp_is_ready() && mtk_wcn_stp_is_enable() &&
+    (btif_fullset_mode || uart_fullset_mode || sdio_mode))
+```
+
+即使 STP 模式已设 0x23（BTIF full），仍报未就绪 → 说明 `mtk_wcn_stp_is_ready()` 或
+`is_enable()` 为假。**下一步要确认是哪一个为假、由谁置起**：
+`mtk_wcn_stp_set_ready()` / `mtk_wcn_stp_set_enable()` 的调用时机（应在 `sw_init` 完成、
+`WMT_CTRL_STP_CONF_RDY` 之后）。
+
+### 20.4 参照移植（cosmo）的可信度说明
+
+`/workspace/test/cosmo-linux618` 在同款 MT6771 上 WiFi 可用（`wlan0` 注册、`iw scan` 成功），
+其 `session-log.md:1092` 记录：
+
+> patches 1_1 (seq 1, 00 80 07 f0) 和 1_0 (seq 2, 00 80 09 00) 下载完成，
+> `WIFI_RAM_CODE_6759` 运行，`wlan0` 注册，`iw dev wlan0 scan` 列出 10-14 个 BSS。
+
+且其 `consys_hw_wifi_vcn33_ctrl()` 与本文档 20.2 所述一样是 `#if 0`，
+说明**它没有依赖任何额外电源步骤**——差异只能出在 STP/WMT 的状态或 gen3 驱动版本。
