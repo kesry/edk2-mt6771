@@ -537,19 +537,6 @@ static VOID a3_wlan_rails_on(VOID)
 	} else {
 		WMT_PLAT_PR_ERR("a3: vcn33_wifi not resolved\n");
 	}
-	/*
-	 * Switch the VCN33 LDO to hardware mode so SPM can turn the A-die rail on by itself.
-	 *
-	 * Vendor comment for this exact step: "switch WIFI PALDO control from SW mode to HW mode:
-	 * 0x418[14] --> 0x1", followed by RG_LDO_VCN33_HW0_OP_CFG = 0. Without it the LDO only follows the
-	 * regulator framework's software enable, the A-die rail is never driven by SPM, the TOP2 ack never
-	 * asserts and the WLAN side never becomes ready.
-	 */
-	{
-		INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x418, (1 << 14), (1 << 14));
-
-		WMT_PLAT_PR_INFO("a3: vcn33 hw mode (0x418[14]=1) ret %d\n", a3_ret);
-	}
 #endif
 }
 
@@ -1006,6 +993,20 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 					 regulator_is_enabled(reg_VCN33_WIFI));
 		} else {
 			WMT_PLAT_PR_ERR("a3: wifi paldo: vcn33_wifi not resolved\n");
+		}
+		/*
+		 * Hand the LDO to SPM - the vendor comment for this step is
+		 * "switch WIFI PALDO control from SW mode to HW mode: 0x418[14] --> 1".
+		 *
+		 * Placement is what the first attempt got wrong: this function runs from HifAhbProbe() just
+		 * before wlanProbe, i.e. after SPM has written PWR_ON. Switching earlier (at the top of
+		 * consys_hw_power_ctrl, before PWR_ON) hands the rail to a signal that is not asserted yet,
+		 * and TOP2 never acks - exactly what the device showed with the write in that position.
+		 */
+		{
+			INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x418, (1 << 14), (1 << 14));
+
+			WMT_PLAT_PR_INFO("a3: vcn33 hw mode (0x418[14]=1) ret %d\n", a3_ret);
 		}
 	} else {
 		if (reg_VCN33_WIFI) {
