@@ -959,8 +959,46 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 	return 0;
 }
 
+/*
+ * [port 6.18] This body was compiled out with #if 0 in the vendor source for MT6771, and the whole
+ * function is what runs immediately before wlanProbe():
+ *
+ *   HifAhbProbe():
+ *       mtk_wcn_consys_hw_wifi_paldo_ctrl(1);     "power on WiFi TX PA 3.3V and HIF GDMA clock"
+ *         -> consys_ic_hw_wifi_vcn33_ctrl(1)
+ *           -> consys_hw_wifi_vcn33_ctrl(1)     <- empty, because of the #if 0
+ *
+ * So the rail was never set to 3.3 V and never moved to HW mode at that moment. The measured result of
+ * that is a WLAN block that reports CHIP_ID 0x0788 and POR_INDICATOR but never sets WLAN_READY, with
+ * WHLPCR/WHCR/WHISR all zero, and nicpmSetDriverOwn() polling 510 times.
+ *
+ * The PMIC register half stays disabled: KERNEL_pmic_set_register_value bottoms out in a no-op stub in
+ * this port (connectivity_build_in_adapter.c: pmic_set_register_value), so calling it would only pretend
+ * to have switched the LDO to hardware mode. The regulator half is real and is what actually reaches the
+ * PMIC, so that is what is restored here.
+ */
+#define A3_RESTORE_WIFI_PALDO 1
 static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 {
+#if A3_RESTORE_WIFI_PALDO
+	if (enable) {
+		if (reg_VCN33_WIFI) {
+			regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
+			if (regulator_enable(reg_VCN33_WIFI))
+				WMT_PLAT_PR_ERR("a3: wifi paldo enable failed\n");
+			WMT_PLAT_PR_INFO("a3: wifi paldo on=%d (3.3V)\n",
+					 regulator_is_enabled(reg_VCN33_WIFI));
+		} else {
+			WMT_PLAT_PR_ERR("a3: wifi paldo: vcn33_wifi not resolved\n");
+		}
+	} else {
+		if (reg_VCN33_WIFI) {
+			regulator_disable(reg_VCN33_WIFI);
+			WMT_PLAT_PR_INFO("a3: wifi paldo off\n");
+		}
+	}
+#endif
+
 #if 0
 #if CONSYS_BT_WIFI_SHARE_V33
 	mtk_wcn_consys_hw_bt_paldo_ctrl(enable);
