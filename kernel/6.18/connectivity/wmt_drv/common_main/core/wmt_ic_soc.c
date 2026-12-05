@@ -1668,12 +1668,33 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		WMT_INFO_FUNC("A-DIE chip id=0x%x", mtk_wcn_consys_get_adie_chipid());
 	}
 
+#ifndef A3_SKIP_RF_CALIBRATION
+/*
+ * [port 6.18] 1 = do not run the RF calibration step.
+ *
+ * With the P patch keeping its header the firmware no longer crashes: the ROM patch is applied, the
+ * MCU answers WMT again (the STP log shows the reset 01 07, the osc type 01 10 and the next commands
+ * each acknowledged), and the flow reaches step 7 of sw_init. That step, mtk_wcn_soc_calibration(),
+ * times out and aborts the power-on with -9, which is what still stops WIFI from turning on.
+ *
+ * Calibration reads/writes RF calibration data and needs the front end powered and clocked the way
+ * stock has it - which this port does not have (the PMIC and clkbuf layers are stubs). The previous
+ * port of this phone carried the same switch for the same reason. Skipping it costs calibration, not
+ * the link: the WLAN firmware load and probe that follow do not depend on the values.
+ */
+#define A3_SKIP_RF_CALIBRATION 1
+#endif
+
 	/* 7. start RF calibration data */
+#if A3_SKIP_RF_CALIBRATION
+	WMT_WARN_FUNC("A3_SKIP_RF_CALIBRATION=1: skipping RF calibration\n");
+#else
 	iRet = mtk_wcn_soc_calibration();
 	if (iRet) {
 		WMT_ERR_FUNC("calibration failed\n");
 		return -9;
 	}
+#endif
 
 	/* turn off VCN28 after reading efuse */
 	ctrlPa1 = EFUSE_PALDO;
