@@ -157,6 +157,39 @@ GL_HIF_DMA_OPS_T HifCqdmaOps = {
 ********************************************************************************
 */
 
+/*
+ * [port 6.18] mainline has no MT6771 clock driver, so devm_clk_get(dev, "wifi-dma") cannot resolve and
+ * the CQDMA gate never gets enabled - the driver logs the failure and carries on (the return is commented
+ * out), leaving the HIF DMA without a clock.
+ *
+ * The gate is the only thing that clock is. From the vendor clock driver's own table (clk-mt6771.c):
+ *
+ *   infra_cqdma  INFRACFG_AO_CQ_DMA_CG  infra2_cg_regs (set 0xa4, sta 0xac)  shift 27
+ *
+ * in infracfg_ao at 0x10001000 - the same block the BTIF fix and the CONSYS AXI protect already poke.
+ * Set it once when the clock lookup fails. The clock API tolerates a NULL clk, so nothing else changes.
+ */
+#define WIFI_INFRACFG_AO_BASE	0x10001000
+#define WIFI_INFRA2_CG_SET	0xa4
+#define WIFI_INFRA2_CG_STA	0xac
+#define WIFI_INFRA_CQDMA_SHIFT	27
+
+static void wifi_dma_enable_infra_gate(void)
+{
+	void __iomem *base = ioremap(WIFI_INFRACFG_AO_BASE, 0x1000);
+	u32 sta;
+
+	if (!base) {
+		DBGLOG(INIT, ERROR, "ioremap infracfg_ao failed\n");
+		return;
+	}
+	writel(BIT(WIFI_INFRA_CQDMA_SHIFT), base + WIFI_INFRA2_CG_SET);
+	sta = readl(base + WIFI_INFRA2_CG_STA);
+	DBGLOG(INIT, ERROR, "infra_cqdma gate = %s (sta 0x%08x)\n",
+	       (sta & BIT(WIFI_INFRA_CQDMA_SHIFT)) ? "on" : "OFF", sta);
+	iounmap(base);
+}
+
 VOID HifDmaInit(GL_HIF_INFO_T *HifInfo)
 {
 	/*
@@ -185,8 +218,10 @@ VOID HifDmaInit(GL_HIF_INFO_T *HifInfo)
 #ifdef CONFIG_OF
 	HifInfo->clk_wifi_dma = devm_clk_get(HifInfo->Dev, "wifi-dma");
 	if (IS_ERR(HifInfo->clk_wifi_dma)) {
-		DBGLOG(INIT, ERROR, "[CCF]Cannot get HIF DMA clock\n");
-		/* return PTR_ERR(HifInfo->clk_wifi_dma); */
+		DBGLOG(INIT, ERROR, "[CCF]no HIF DMA clock (%ld), enabling the infracfg gate\n",
+		       PTR_ERR(HifInfo->clk_wifi_dma));
+		HifInfo->clk_wifi_dma = NULL;
+		wifi_dma_enable_infra_gate();
 	}
 	DBGLOG(INIT, TRACE, "[CCF]HIF DMA clock = %p\n", HifInfo->clk_wifi_dma);
 #endif
