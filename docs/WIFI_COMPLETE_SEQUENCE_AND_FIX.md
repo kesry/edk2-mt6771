@@ -294,3 +294,5 @@ iw dev wlan0 scan | head
 - 本机只有 Android 备份镜像，**没有 Winkmoon 真机运行日志**；以上结论来自源码逐行核对、二进制字符串和反向实验，不能替代真机验证。
 - 本次修正没有改固件文件、用户态工具或设备树；只改 WMT 上电参数，风险可控且可回滚。
 - 如果真机仍失败，优先恢复 stock 对照能力：抓取 `wmt_launcher` 与内核的 `/dev/stpwmt` 交互（strace/日志），以及 patch 下载完成后第一条超时命令的具体名字。
+
+<!-- retrigger CI after cancellation caused by cancel-in-progress -->
