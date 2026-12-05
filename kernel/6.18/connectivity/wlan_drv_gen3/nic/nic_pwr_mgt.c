@@ -178,11 +178,15 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
  * the question that has never been answered is whether a failing boot is "never" or "later than 512 ms".
  *
  * Widened to 5 s, with the register value logged once per second, so the log answers it directly:
- *   - bit 8 appears late  -> the block just needs more time after the patch set (fix: wait, or reset and
- *                            retry the power-on)
+ * Measured with 5000 ms: WHLPCR stayed 0 at every one-second mark, so the side never grants it. But a
+ * window that long outlives the WMT operation budget - the func-on was aborted by opId(32) completion
+ * timeout while nicpmSetDriverOwn() was still polling, so the failure branch (and the register dump in it)
+ * never ran. 1500 ms is long enough to show "never" and short enough that the dump actually prints.
+ *
+ *   - bit 8 appears late  -> the block needs more time after the patch set
  *   - bit 8 never appears -> the WLAN side is not running at all, and the search moves to why
  */
-#define A3_OWN_WINDOW_MS		5000
+#define A3_OWN_WINDOW_MS		1500
 #endif
 #define LP_OWN_BACK_TOTAL_DELAY_MS      A3_OWN_WINDOW_MS
 #define LP_OWN_BACK_CLR_OWN_ITERATION   256	/* exponential of 2 */
