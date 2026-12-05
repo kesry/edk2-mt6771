@@ -718,6 +718,102 @@ void mtk_wcn_soc_a3_dump(void)
 }
 EXPORT_SYMBOL(mtk_wcn_soc_a3_dump);
 
+/*
+ * [port 6.18] Force the three A-die rails on in software, ignoring the hardware-mode path.
+ *
+ * The failure dump shows why the A-die never runs:
+ *
+ *   pmic vcn18_con0   0x1c58 = 0x00000000    enable bit 0 clear
+ *   pmic vcn33_con0_0 0x1d1c = 0x00000000    enable bit 0 clear
+ *   pmic vcn28_con0   0x1d88 = 0x00000000    enable bit 0 clear
+ *   pmic vcn33_op_en  0x1d1e = 0x00000003    hardware mode (bit 1 set)
+ *
+ * In hardware mode the CON0 enable bits are ignored and the rail follows the SPM request - and the SPM
+ * request never completes, which is exactly what the missing TOP2 ack says. So the rails have been
+ * waiting on each other: the LDO waits for SPM, SPM waits for the domain, the domain waits for the LDO.
+ *
+ * Breaking that loop means switching the LDOs back to software mode and turning them on directly. Enable
+ * is bit 0 of each CON0 (PMIC_RG_LDO_VCN*_EN in mt-plat/mt6771/include/mach/upmu_hw.h).
+ *
+ *   echo 1 > /proc/a3_rails     force software enable (default 0 = leave as is)
+ */
+static int a3_rails_mode = 1;	/* on by default: it is the current best hypothesis */
+module_param(a3_rails_mode, int, 0644);
+MODULE_PARM_DESC(a3_rails_mode, "A3: 1 = force the A-die rails on in software mode");
+
+#define A3_PMIC_VCN18_CON0	0x1c58
+#define A3_PMIC_VCN33_CON0_0	0x1d1c
+#define A3_PMIC_VCN28_CON0	0x1d88
+#define A3_PMIC_VCN33_OP_EN	0x1d1e
+#define A3_LDO_EN_BIT		0x1
+
+static void a3_rails_force_sw(void)
+{
+	u32 v18 = 0, v33 = 0, v28 = 0, op = 0;
+
+	if (a3_rails_mode != 1)
+		return;
+
+	/* back to software mode first, otherwise the enable bits are ignored */
+	mtk_wcn_consys_pmic_update_bits(A3_PMIC_VCN33_OP_EN, (1 << 1), 0);
+	mtk_wcn_consys_pmic_update_bits(A3_PMIC_VCN18_CON0, A3_LDO_EN_BIT, A3_LDO_EN_BIT);
+	mtk_wcn_consys_pmic_update_bits(A3_PMIC_VCN33_CON0_0, A3_LDO_EN_BIT, A3_LDO_EN_BIT);
+	mtk_wcn_consys_pmic_update_bits(A3_PMIC_VCN28_CON0, A3_LDO_EN_BIT, A3_LDO_EN_BIT);
+
+	mtk_wcn_consys_pmic_read(A3_PMIC_VCN18_CON0, &v18);
+	mtk_wcn_consys_pmic_read(A3_PMIC_VCN33_CON0_0, &v33);
+	mtk_wcn_consys_pmic_read(A3_PMIC_VCN28_CON0, &v28);
+	mtk_wcn_consys_pmic_read(A3_PMIC_VCN33_OP_EN, &op);
+	WMT_PLAT_PR_INFO("a3: rails sw force vcn18=0x%08x vcn33=0x%08x vcn28=0x%08x op_en=0x%08x\n",
+			 v18, v33, v28, op);
+}
+
+static ssize_t a3_rails_read(struct file *file, char __user *ubuf, size_t len, loff_t *off)
+{
+	char buf[32];
+	int n;
+
+	if (*off)
+		return 0;
+	n = scnprintf(buf, sizeof(buf), "rails=%d\n", a3_rails_mode);
+	if (n > len)
+		return -EINVAL;
+	if (copy_to_user(ubuf, buf, n))
+		return -EFAULT;
+	*off += n;
+	return n;
+}
+
+static ssize_t a3_rails_write(struct file *file, const char __user *ubuf,
+			      size_t len, loff_t *off)
+{
+	char buf[16];
+	int val;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+	a3_rails_mode = val;
+	WMT_PLAT_PR_INFO("a3: rails mode set to %d (applies on the next power-on)\n", val);
+	return len;
+}
+
+static const struct proc_ops a3_rails_fops = {
+	.proc_read = a3_rails_read,
+	.proc_write = a3_rails_write,
+};
+
+static int __init a3_rails_init(void)
+{
+	proc_create("a3_rails", 0644, NULL, &a3_rails_fops);
+	return 0;
+}
+late_initcall(a3_rails_init);
+
 static void a3_dcxo_experiment(void)
 {
 	void __iomem *pwrap;
@@ -801,6 +897,7 @@ static VOID a3_wlan_rails_on(VOID)
 	 * issued here - which is what actually gives the A-die its 26 MHz.
 	 */
 	a3_dcxo_experiment();
+	a3_rails_force_sw();
 
 	/*
 	 * [port 6.18] Put the VCN33 LDO in hardware mode, the way the vendor does.
@@ -817,7 +914,7 @@ static VOID a3_wlan_rails_on(VOID)
 	 * is what the TOP2 ack (SPM+0x32C bit30) waits for. Both registers are read back so the log shows
 	 * the resulting state rather than just the return code.
 	 */
-#define A3_VCN33_HW_MODE 1
+#define A3_VCN33_HW_MODE 0
 #if A3_VCN33_HW_MODE
 	{
 		INT32 r1 = mtk_wcn_consys_pmic_update_bits(0x1d1e, (1 << 1), (1 << 1));
@@ -1228,9 +1325,12 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 				regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
 				regulator_enable(reg_VCN33_WIFI);
 			}
-			mtk_wcn_consys_pmic_update_bits(0x1d1e, (1 << 1), (1 << 1));
-			mtk_wcn_consys_pmic_update_bits(0x1d24, (1 << 1), 0);
-			WMT_PLAT_PR_INFO("a3: bt/wifi v33 on (reg %d/%d, hw mode set)\n",
+			/*
+			 * Hardware mode is deliberately NOT set here: it is what leaves the LDO waiting for an
+			 * SPM request that never completes (see a3_rails_force_sw). The rail is enabled through
+			 * the regulator and, when a3_rails_mode=1, directly in software as well.
+			 */
+			WMT_PLAT_PR_INFO("a3: bt/wifi v33 on (reg %d/%d)\n",
 					 reg_VCN33_BT ? regulator_is_enabled(reg_VCN33_BT) : -1,
 					 reg_VCN33_WIFI ? regulator_is_enabled(reg_VCN33_WIFI) : -1);
 #endif
