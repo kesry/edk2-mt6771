@@ -563,6 +563,39 @@ static VOID a3_wlan_rails_on(VOID)
 	} else {
 		WMT_PLAT_PR_ERR("a3: vcn33_wifi not resolved\n");
 	}
+	/*
+	 * [port 6.18] Open the A-die 26 MHz buffer (XO_WCN) - the actual root cause of this blocker.
+	 *
+	 * This has to live here because consys_clock_buffer_ctrl() is not reachable: the core only calls
+	 * that hook when co_clock_type is non-zero
+	 * (mtk_wcn_consys_hw.c:663, "if (co_clock_type) { ... clock_buffer_ctrl(ENABLE); }"), and
+	 * consys_co_clock_type() returns 0 here - and in the reference tree for this chip too, so stock
+	 * never goes through it either. Stock does not need to: the vendor clkbuf_v1 driver
+	 * (base/power/clkbuf_v1/mt6771/mtk_clkbuf_hw.c) probes at boot and leaves XO_WCN enabled.
+	 * Mainline has no such driver, so in this port nothing ever switches that buffer on, and the
+	 * measurement says so plainly: TOPCKGEN + 0xF00 (CONSYS_AP2CONN_OSC_EN) reads 0x00000000, the
+	 * A-die never gets its clock, TOP2 (SPM+0x32C bit30) never acks, and the WLAN block reports
+	 * CHIP_ID 0x0788 and POR_INDICATOR while never reaching ready.
+	 *
+	 * Register and bit from the vendor PMIC header (mt-plat/mt6771/include/mach/upmu_hw.h):
+	 *   PMIC_RG_SRCLKEN_IN3_EN_ADDR = MT6358_TOP_SPI_CON1 = PMIC_BASE + 0x44e, MASK 0x1, SHIFT 0
+	 * which is exactly what pmic_clk_buf_ctrl_wcn() writes.
+	 */
+#define A3_XO_IN_RAILS 1
+#if A3_XO_IN_RAILS
+	{
+		INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x44e, 0x1, 0x1);
+		void __iomem *tc = ioremap(0x10000000, 0x1000);
+		u32 osc = 0xdeadbeef;
+
+		if (tc) {
+			osc = readl(tc + 0xf00);
+			iounmap(tc);
+		}
+		WMT_PLAT_PR_INFO("a3: xo_wcn (pmic 0x44e[0]=1) ret %d ap2conn_osc=0x%08x\n",
+				 a3_ret, osc);
+	}
+#endif
 #endif
 }
 
