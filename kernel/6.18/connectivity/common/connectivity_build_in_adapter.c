@@ -238,7 +238,7 @@ EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_freq_limit);
 /*******************************************************************************
  * Clock Buffer Control
  ******************************************************************************/
-#ifdef CONNADP_HAS_CLOCK_BUF_CTRL
+
 /*
  * [port 6.18] Real clock-buffer control for CONN, ported from the reference driver.
  *
@@ -328,6 +328,8 @@ void connectivity_export_clk_buf_show_status_info(void)
 #endif
 }
 EXPORT_SYMBOL(connectivity_export_clk_buf_show_status_info);
+
+#ifdef CONNADP_HAS_CLOCK_BUF_CTRL
 
 int connectivity_export_clk_buf_get_xo_en_sta(/*enum xo_id id*/ int id)
 {
