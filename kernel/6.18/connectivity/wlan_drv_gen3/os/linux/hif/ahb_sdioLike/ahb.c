@@ -473,9 +473,20 @@ INT_32 glBusSetIrq(PVOID pvData, PVOID pfnIsr, PVOID pvCookie)
 #endif
 
 	/* Register HIF IRQ */
-	if (request_irq(irq_id, HifAhbISR, irq_flags, HIF_MOD_NAME, prNetDevice)) {
-		DBGLOG(INIT, ERROR, "Failed to request irq %d!\n", irq_id);
-		return -1;
+	{
+		/*
+		 * [port 6.18] Print why the request failed. On this board the DTB now resolves the HIF irq
+		 * (GIC_SPI 290) but request_irq still refuses it, and without the errno there is no way to
+		 * tell -EBUSY (someone else owns the line) from -EINVAL (not requestable) from -ENOMEM.
+		 */
+		int a3_irq_rc = request_irq(irq_id, HifAhbISR, irq_flags, HIF_MOD_NAME, prNetDevice);
+
+		if (a3_irq_rc) {
+			DBGLOG(INIT, ERROR,
+			       "Failed to request irq %d! (rc %d, flags 0x%x) A3 irq rc\n",
+			       irq_id, a3_irq_rc, irq_flags);
+			return -1;
+		}
 	}
 
 	prGlueInfo->rHifInfo.HifIRQ = irq_id;
