@@ -15,7 +15,16 @@ KBUILD_MODPOST_FAIL_ON_WARNINGS := y
 # ---------------------------------------------------
 # Compile Options
 # ---------------------------------------------------
-ifneq ($(filter "CONSYS_6797" "CONSYS_6759" "CONSYS_6758" "CONSYS_6775" "CONSYS_6771", $(CONFIG_MTK_COMBO_CHIP)),)
+# [port 6.18] The filter below is written with quotes around each CONSYS name, so it only
+# matches when CONFIG_MTK_COMBO_CHIP arrives dressed that way. When it does not, the else branch
+# silently selects MT6630 - and MT6630 means the SDIO HIF is built instead of the AHB one this board
+# needs. That is not a cosmetic difference: the AHB platform driver is what registers
+# mtk_wcn_wlan_probe with WMT (ahb.c: HifAhbPltmProbe -> mtk_wcn_wmt_wlan_reg), so without it
+# wmt_func_wifi_on() reports "null pointer mtk_wcn_wlan_probe" and WIFI can never turn on.
+# Measured: the build log compiled hif/sdio/arm.o and hif/sdio/sdio.o and never touched
+# hif/ahb_sdioLike. Accept both spellings.
+ifneq ($(filter "CONSYS_6797" "CONSYS_6759" "CONSYS_6758" "CONSYS_6775" "CONSYS_6771" \
+                CONSYS_6797 CONSYS_6759 CONSYS_6758 CONSYS_6775 CONSYS_6771, $(CONFIG_MTK_COMBO_CHIP)),)
 WLAN_CHIP_ID=MT6631
 else
 WLAN_CHIP_ID=MT6630
