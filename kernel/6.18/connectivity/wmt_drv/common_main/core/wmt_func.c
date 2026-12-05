@@ -814,7 +814,39 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
 			WMT_INFO_FUNC("settling %d ms before the wlan probe\n", A3_WIFI_PROBE_SETTLE_MS);
 			osal_sleep_ms(A3_WIFI_PROBE_SETTLE_MS);
 		}
-		iRet = (*mtk_wcn_wlan_probe) ();
+#ifndef A3_WIFI_PROBE_RETRIES
+/*
+ * [port 6.18] Retry the whole probe, because driver-own is not deterministic here.
+ *
+ * Three builds of identical code gave one success and two failures:
+ *
+ *   #805  nicpmSetDriverOwn count=15   -> DRIVER OWN, adapter initialised, firmware downloaded
+ *   #806  nicpmSetDriverOwn count=512  -> times out
+ *   #807  nicpmSetDriverOwn count=512  -> times out (with a 200 ms settle first)
+ *
+ * WHLPCR bit 8 is set by the WLAN side itself, and sometimes it is already set on the first poll and
+ * sometimes never within the driver's 516 ms window; a settle window before the probe does not change
+ * that, so the block's readiness is not simply "late after CONSYS power-on".
+ *
+ * The probe already tears itself down on failure (wlanRemove runs), so the cheapest way to stop losing
+ * this race is to ask again instead of failing the Wi-Fi function on the first attempt.
+ */
+#define A3_WIFI_PROBE_RETRIES 4
+#endif
+		{
+			int a3_try;
+
+			for (a3_try = 0; a3_try <= A3_WIFI_PROBE_RETRIES; a3_try++) {
+				iRet = (*mtk_wcn_wlan_probe) ();
+				if (!iRet)
+					break;
+				if (a3_try < A3_WIFI_PROBE_RETRIES) {
+					WMT_WARN_FUNC("wlan probe failed (%d), retry %d of %d\n",
+						      iRet, a3_try + 1, A3_WIFI_PROBE_RETRIES);
+					osal_sleep_ms(300);
+				}
+			}
+		}
 		if (iRet) {
 			WMT_ERR_FUNC("WMT-FUNC: wmt call wlan probe fail(%d)\n", iRet);
 			iRet = -1;
