@@ -1519,12 +1519,46 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	}
 #endif
 
+#ifndef A3_STP_ENABLE_FULL_MODE
+/*
+ * [port 6.18] Run the full-mode handshake on this chip too.
+ *
+ * _wmt_soc_mode_ctrl() is the only place in the tree that turns STP on:
+ *
+ *   init_table_1_2 (query chip STP options)
+ *   init_table_4   (set chip STP options)
+ *   WMT_STP_CONF_MODE = MTKSTP_BTIF_FULL_MODE
+ *   WMT_STP_CONF_EN   = 1                      <- the single producer of "STP enabled"
+ *   init_table_5
+ *
+ * and sw_init() only calls it when emiInfo->pda_dl_patch_flag is set, i.e. for the PDA chips
+ * (6873/6853/6785/6779/6768). MT6771 never sets that flag, so on this port STP stayed disabled, and the
+ * device says so right before the Wi-Fi function is turned on:
+ *
+ *   72.324 [STP] mtk_wcn_stp_psm_enable: STP Not Ready, Dont do Sleep/Wakeup
+ *   72.327 [WMT-FUNC] mtk_wcn_wmt_func_ctrl: OPID(3) type(3) start
+ *
+ * mtk_wcn_stp_psm_enable() (stp_core.c:1667) requires is_ready() && is_enable() && a fullset mode, and
+ * mtk_wcn_stp_enable() is only ever reached from _wmt_soc_mode_ctrl(), so without this call the link the
+ * WLAN driver needs is never established.
+ */
+#define A3_STP_ENABLE_FULL_MODE 1
+#endif
+
 	/* PDA mode, enable full mode after patch download */
 	if (pWmtHifConf->hifType == WMT_HIF_BTIF &&
-	    emiInfo->pda_dl_patch_flag) {
+	    (emiInfo->pda_dl_patch_flag ||
+#if A3_STP_ENABLE_FULL_MODE
+	     wmt_ic_ops_soc.icId == 0x0788 ||
+#endif
+	     0)) {
+		WMT_INFO_FUNC("enabling STP BTIF full mode (pda_flag %d, icId 0x%x)\n",
+			      (int)emiInfo->pda_dl_patch_flag, wmt_ic_ops_soc.icId);
 		iRet = _wmt_soc_mode_ctrl(MTKSTP_BTIF_FULL_MODE);
-		if (iRet)
+		if (iRet) {
+			WMT_ERR_FUNC("_wmt_soc_mode_ctrl fail(%d)\n", iRet);
 			return iRet;
+		}
 	}
 
 	chipid = wmt_plat_get_soc_chipid();
