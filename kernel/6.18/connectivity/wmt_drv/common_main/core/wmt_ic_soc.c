@@ -1530,9 +1530,16 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	chipid = wmt_plat_get_soc_chipid();
 	WMT_SET_CHIP_ID_CMD[5] = chipid & 0xff;
 	WMT_SET_CHIP_ID_CMD[6] = (chipid >> 8) & 0xff;
+#ifndef A3_SKIP_SET_CHIPID
+#define A3_SKIP_SET_CHIPID 1
+#endif
+#if A3_SKIP_SET_CHIPID
+	WMT_WARN_FUNC("A3_SKIP_SET_CHIPID=1: skipping set_chipid_script\n");
+#else
 	iRet = wmt_core_init_script(set_chipid_script, osal_array_size(set_chipid_script));
 	if (iRet)
 		WMT_ERR_FUNC("wmt_core:set_chipid_script %s(%d)\n", iRet ? "fail" : "ok", iRet);
+#endif
 
 	if (wmt_ic_ops_soc.options & OPT_QUERY_ADIE) {
 		iRet = wmt_core_init_script_retry(get_a_die_script, osal_array_size(get_a_die_script), 1, 0);
