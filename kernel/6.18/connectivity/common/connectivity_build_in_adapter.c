@@ -17,6 +17,9 @@
 #define DFT_TAG "[CONNADP]"
 #include "connectivity_build_in_adapter.h"
 
+/* [port 6.18] PMIC writer from wmt_drv/common_main/platform/mtk_wcn_consys_hw.c (regmap backed). */
+extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
+
 #include <kernel/sched/sched.h>
 #include <linux/sched/debug.h>	/* [port 6.18] show_stack() */
 
@@ -233,9 +236,80 @@ EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_freq_limit);
  * Clock Buffer Control
  ******************************************************************************/
 #ifdef CONNADP_HAS_CLOCK_BUF_CTRL
+/*
+ * [port 6.18] Real clock-buffer control for CONN, ported from the reference driver.
+ *
+ * clk_buf_ctrl() in include/mtk_clkbuf_ctl.h is an empty inline here, because mainline has no vendor
+ * clkbuf driver, and the connectivity hook that would call it is gated on co_clock_type - which is 0 on
+ * this chip in the reference tree too. Stock therefore relies on the clkbuf driver applying its boot
+ * defaults, and this port has to do the same three writes itself.
+ *
+ * Taken verbatim from clkbuf_v1/mt6771/mtk_clkbuf_hw.c, case CLK_BUF_CONN, branch onoff == 1:
+ *
+ *   pmic_config_interface(PMIC_DCXO_CW00_CLR, 0x3, PMIC_XO_EXTBUF2_MODE_MASK, SHIFT);
+ *   pmic_config_interface(PMIC_DCXO_CW00_SET, xo2_mode_set[mode_sel], MASK, SHIFT);  // mode = 0, manual
+ *   pwrap_dcxo_en_flag |= DCXO_CONN_ENABLE;
+ *   clkbuf_writel(DCXO_ENABLE, pwrap_dcxo_en_flag);
+ *
+ * with, from the same tree:
+ *   MT6358_DCXO_CW00_SET = 0x78a, MT6358_DCXO_CW00_CLR = 0x78c        (PMIC_BASE = 0)
+ *   PMIC_XO_EXTBUF2_MODE_MASK = 0x3, SHIFT = 3
+ *   DCXO_ENABLE = PWRAP_REG(0x184)  -> pwrap base 0x1000d000 + 0x184
+ *   DCXO_CONN_ENABLE = BIT(1)       (see clkbuf_v1/mt6785's definition of the same field)
+ *
+ * The last write is the one that actually matters: the DCXO_ENABLE register in pwrap is what hands the
+ * 26 MHz from the PMIC DCXO to the CONN subsystem, i.e. what the A-die needs before it can come up.
+ */
+#define A3_CLK_BUF_CONN_IMPL 1
+#define A3_PWRAP_BASE		0x1000d000
+#define A3_PWRAP_DCXO_ENABLE	0x184
+#define A3_DCXO_CONN_ENABLE	(0x1 << 1)
+#define A3_DCXO_NFC_ENABLE	(0x1 << 2)
+#define A3_PMIC_DCXO_CW00_SET	0x78a
+#define A3_PMIC_DCXO_CW00_CLR	0x78c
+#define A3_XO_EXTBUF2_MODE_MASK	0x3
+#define A3_XO_EXTBUF2_MODE_SHIFT 3
+
+static int a3_clk_buf_conn(bool onoff)
+{
+	void __iomem *pwrap = ioremap(A3_PWRAP_BASE, 0x1000);
+	u32 en;
+	int ret;
+
+	if (!pwrap) {
+		pr_err("a3: clk_buf_conn: ioremap pwrap failed\n");
+		return -1;
+	}
+
+	if (onoff) {
+		/* manual mode for XO2/WCN, then hand the DCXO to CONN */
+		mtk_wcn_consys_pmic_update_bits(A3_PMIC_DCXO_CW00_CLR,
+						A3_XO_EXTBUF2_MODE_MASK << A3_XO_EXTBUF2_MODE_SHIFT,
+						A3_XO_EXTBUF2_MODE_MASK << A3_XO_EXTBUF2_MODE_SHIFT);
+		mtk_wcn_consys_pmic_update_bits(A3_PMIC_DCXO_CW00_SET,
+						A3_XO_EXTBUF2_MODE_MASK << A3_XO_EXTBUF2_MODE_SHIFT,
+						0);
+		en = readl(pwrap + A3_PWRAP_DCXO_ENABLE);
+		writel(en | A3_DCXO_CONN_ENABLE, pwrap + A3_PWRAP_DCXO_ENABLE);
+		ret = 0;
+	} else {
+		en = readl(pwrap + A3_PWRAP_DCXO_ENABLE);
+		writel(en & ~A3_DCXO_CONN_ENABLE, pwrap + A3_PWRAP_DCXO_ENABLE);
+		ret = 0;
+	}
+
+	en = readl(pwrap + A3_PWRAP_DCXO_ENABLE);
+	pr_info("a3: clk_buf_conn(%d) dcxo_enable=0x%08x\n", onoff ? 1 : 0, en);
+	iounmap(pwrap);
+	return ret;
+}
+
 void connectivity_export_clk_buf_ctrl(enum clk_buf_id id, bool onoff)
 {
-	clk_buf_ctrl(id, onoff);
+	if (id == CLK_BUF_CONN)
+		a3_clk_buf_conn(onoff);
+	else
+		clk_buf_ctrl(id, onoff);
 }
 EXPORT_SYMBOL(connectivity_export_clk_buf_ctrl);
 

@@ -145,3 +145,59 @@ CONSYS power on → ROM patch dwn（两片 ok）→ init_table_3 ok → sw_init 
 → STP ready → DRIVER OWN → nicInitializeAdapter → FW download end
 → Ready bit asserted → wlan0 → iw dev wlan0 scan
 ```
+
+## 阶段 3：空桩补齐（按 android10 实现）
+
+### 3.1 clkbuf / XO_WCN（已实现）
+
+基准 `clkbuf_v1/mt6771/mtk_clkbuf_hw.c` 中 `case CLK_BUF_CONN` 的 `onoff == 1` 分支是三步：
+
+```c
+pmic_config_interface(PMIC_DCXO_CW00_CLR, 0x3, PMIC_XO_EXTBUF2_MODE_MASK, SHIFT);
+pmic_config_interface(PMIC_DCXO_CW00_SET, xo2_mode_set[mode_sel], MASK, SHIFT);  /* mode = 0，手动 */
+pwrap_dcxo_en_flag |= DCXO_CONN_ENABLE;
+clkbuf_writel(DCXO_ENABLE, pwrap_dcxo_en_flag);
+```
+
+常量（均取自基准树）：
+
+| 名称 | 值 | 来源 |
+|---|---|---|
+| `MT6358_DCXO_CW00_SET` / `_CLR` | `0x78a` / `0x78c` | `mt-plat/mt6771/include/mach/upmu_hw.h` |
+| `PMIC_XO_EXTBUF2_MODE_MASK` / `SHIFT` | `0x3` / `3` | 同上 |
+| `DCXO_ENABLE` | pwrap `0x1000d000 + 0x184` | `clkbuf_v1/mt6771/mtk_clkbuf_hw.c:34` |
+| `DCXO_CONN_ENABLE` | `BIT(1)` | `clkbuf_v1/mt6785/...:70`（同字段）|
+
+**实现**：`common/connectivity_build_in_adapter.c` 的 `connectivity_export_clk_buf_ctrl()` 对
+`CLK_BUF_CONN` 执行上述三次写（PMIC 用 `mtk_wcn_consys_pmic_update_bits()`，pwrap 用 ioremap），
+并打印 `dcxo_enable` 读回值。
+
+**调用点**：`consys_clock_buffer_ctrl()` 在原代码里被 `co_clock_type != 0` 挡住（基准同样是 0），
+因此在 `a3_wlan_rails_on()` 里直接调用一次（带 `static bool` 去重），确保上电时执行。
+
+### 3.2 BT/WIFI 共用 3.3V 轨（已实现）
+
+`mt6771.c` 的 BT/WIFI v3.3 分支原本调用两个空桩：
+
+```c
+hwPowerOn(MT6351_POWER_LDO_VCN33_BT, VOL_3300 * 1000, "wcn_drv");   /* 空 inline */
+mt6351_upmu_set_rg_vcn33_on_ctrl(1);                                /* 空 inline */
+```
+
+改为真实实现：`regulator_enable(reg_VCN33_BT/VCN33_WIFI)` + PMIC 硬件模式
+（`0x1d1e` bit1 = 1、`0x1d24` bit1 = 0），并打印两路 regulator 的 `is_enabled`。
+下电路径对称处理。
+
+### 3.3 其余空桩的处置
+
+| 桩 | 结论 |
+|---|---|
+| `pmic_set_register_value()` / `pmic_get_register_value()` | 无调用者（mt6771 相关代码在 `#if 0` 内）→ 保留空实现，我们的路径改用 `mtk_wcn_consys_pmic_update_bits/read` |
+| `clk_buf_get_xo_en_sta()` | 全树无调用者 → 保留 |
+| `mtk_wcn_cmb_stub_audio_ctrl()` | 仅 BT SCO，与 WLAN 无关 → 保留 |
+| `mtk_lpae.h` `enable_4G()` | 主线走通用路径，无需 4G 模式 → 保留 |
+
+### 3.4 本轮未做的（按计划留待 A/B）
+
+`CFG_OVERRIDE_FW_START_ADDRESS` 基准为 `0`，我们为 `1`（类别 C）。
+本轮不一起改，避免与 BTIF cache + clkbuf 三处改动互相掩盖；待本轮验证后再单独 A/B。

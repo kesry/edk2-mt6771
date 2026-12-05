@@ -585,6 +585,23 @@ static VOID a3_wlan_rails_on(VOID)
 #define A3_XO_IN_RAILS 1
 
 	/*
+	 * [port 6.18] Hand the DCXO to CONN at power-on.
+	 *
+	 * consys_clock_buffer_ctrl() is only reachable when co_clock_type is non-zero, which it never is for
+	 * this chip (the reference returns 0 there too). Stock instead relies on the clkbuf_v1 driver having
+	 * applied its boot defaults, and that driver does not exist in mainline. So the same three writes are
+	 * issued here - which is what actually gives the A-die its 26 MHz.
+	 */
+	{
+		static bool a3_clk_buf_enabled;
+
+		if (!a3_clk_buf_enabled) {
+			consys_clock_buffer_ctrl(ENABLE);
+			a3_clk_buf_enabled = true;
+		}
+	}
+
+	/*
 	 * [port 6.18] Put the VCN33 LDO in hardware mode, the way the vendor does.
 	 *
 	 * The source comment for this step says "switch WIFI PALDO control from SW mode to HW mode:
@@ -990,10 +1007,31 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 		} else {
 #if CONSYS_PMIC_CTRL_ENABLE
 			/*do BT PMIC on,depenency PMIC API ready */
-			/*switch BT PALDO control from SW mode to HW mode:0x416[5]-->0x1 */
-			/* VOL_DEFAULT, VOL_3300, VOL_3400, VOL_3500, VOL_3600 */
-			hwPowerOn(MT6351_POWER_LDO_VCN33_BT, VOL_3300 * 1000, "wcn_drv");
-			mt6351_upmu_set_rg_vcn33_on_ctrl(1);
+			/*
+			 * [port 6.18] This is the BT/WIFI 3.3 V rail. Both calls the vendor makes here are
+			 * stubs in this port: hwPowerOn() is an empty inline in include/upmu_common.h and
+			 * mt6351_upmu_set_rg_vcn33_on_ctrl() is likewise a no-op, so the rail was never
+			 * actually switched by this path.
+			 *
+			 * The vendor comment names 0x416[5] for BT and 0x418[14] for WiFi, which is MT6351-era
+			 * numbering; on MT6358 the same fields live at MT6358_LDO_VCN33_OP_EN = 0x1d1e bit1
+			 * (PMIC_RG_LDO_VCN33_HW0_OP_EN in mt-plat/mt6771/include/mach/upmu_hw.h) and
+			 * MT6358_LDO_VCN33_OP_CFG = 0x1d24 bit1. The regulator call becomes the real
+			 * regulator_enable() on the same rail the platform already resolves.
+			 */
+#define A3_BT_WIFI_V33 1
+			if (reg_VCN33_BT) {
+				regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
+				regulator_enable(reg_VCN33_BT);
+			} else if (reg_VCN33_WIFI) {
+				regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
+				regulator_enable(reg_VCN33_WIFI);
+			}
+			mtk_wcn_consys_pmic_update_bits(0x1d1e, (1 << 1), (1 << 1));
+			mtk_wcn_consys_pmic_update_bits(0x1d24, (1 << 1), 0);
+			WMT_PLAT_PR_INFO("a3: bt/wifi v33 on (reg %d/%d, hw mode set)\n",
+					 reg_VCN33_BT ? regulator_is_enabled(reg_VCN33_BT) : -1,
+					 reg_VCN33_WIFI ? regulator_is_enabled(reg_VCN33_WIFI) : -1);
 #endif
 			WMT_PLAT_PR_INFO("WMT do BT/WIFI v3.3 on\n");
 			gBtWifiV33.counter++;
@@ -1004,8 +1042,10 @@ static INT32 consys_hw_bt_vcn33_ctrl(UINT32 enable)
 			/*do BT PMIC off */
 			/*switch BT PALDO control from HW mode to SW mode:0x416[5]-->0x0 */
 #if CONSYS_PMIC_CTRL_ENABLE
-			mt6351_upmu_set_rg_vcn33_on_ctrl(0);
-			hwPowerDown(MT6351_POWER_LDO_VCN33_BT, "wcn_drv");
+			mtk_wcn_consys_pmic_update_bits(0x1d1e, (1 << 1), 0);
+			if (reg_VCN33_BT)
+				regulator_disable(reg_VCN33_BT);
+			WMT_PLAT_PR_INFO("a3: bt/wifi v33 off\n");
 #endif
 			WMT_PLAT_PR_INFO("WMT do BT/WIFI v3.3 off\n");
 			gBtWifiV33.counter--;
