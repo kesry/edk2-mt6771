@@ -463,7 +463,22 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 	} eFailReason;
 	ASSERT(prAdapter);
 
-	DEBUGFUNC("wlanAdapterStart");
+	#ifndef A3_READY_POLL_ITER
+/*
+ * [port 6.18] How long the firmware gets to assert WCIR_WLAN_READY.
+ *
+ * The reference polls CFG_RESPONSE_POLLING_TIMEOUT (105) times with a 10 ms sleep - just over one second.
+ * On this board "FW download end" is followed by the ready timeout about two seconds later, and the device
+ * to host mailbox reports a value (0x38 on the last run, 0x2 before that), which means the firmware is
+ * alive and saying something. One second may simply not be enough for it to finish starting.
+ *
+ * 500 iterations is five seconds, with the mailbox logged every tenth poll so the log shows whether the
+ * firmware is progressing or silent - a deterministic answer instead of a timeout with no detail.
+ */
+#define A3_READY_POLL_ITER	500
+#endif
+
+DEBUGFUNC("wlanAdapterStart");
 
 	eFailReason = FAIL_REASON_MAX;
 	/* 4 <0> Reset variables in ADAPTER_T */
@@ -618,11 +633,18 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 #endif
 
 		/* 4. send Wi-Fi Start command */
+		{
+			WLAN_STATUS a3_st;
+
 #if CFG_OVERRIDE_FW_START_ADDRESS
-		wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress);
+			a3_st = wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress);
 #else
-		wlanConfigWifiFunc(prAdapter, FALSE, 0);
+			a3_st = wlanConfigWifiFunc(prAdapter, FALSE, 0);
 #endif
+			DBGLOG(INIT, ERROR,
+			       "A3 wifi-start: status=%u loadAddr=0x%08x startAddr=0x%08x\n",
+			       a3_st, prRegInfo->u4LoadAddress, prRegInfo->u4StartAddress);
+		}
 
 		DBGLOG(INIT, TRACE, "Waiting for Ready bit..\n");
 		/* 4 <5> check Wi-Fi FW asserts ready bit */
@@ -637,7 +659,15 @@ wlanAdapterStart(IN P_ADAPTER_T prAdapter, IN P_REG_INFO_T prRegInfo)
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
-			} else if (i >= CFG_RESPONSE_POLLING_TIMEOUT) {
+			} else if ((i % 10) == 0) {
+				UINT_32 a3_mb0 = 0, a3_mb1 = 0;
+
+				nicGetMailbox(prAdapter, 0, &a3_mb0);
+				nicGetMailbox(prAdapter, 1, &a3_mb1);
+				DBGLOG(INIT, ERROR,
+				       "A3 ready wait i=%u WCIR=0x%08x mb0=0x%08x mb1=0x%08x\n",
+				       i, u4Value, a3_mb0, a3_mb1);
+			} else if (i >= A3_READY_POLL_ITER) {
 				UINT_32 u4MailBox0;
 
 				nicGetMailbox(prAdapter, 0, &u4MailBox0);
