@@ -1465,8 +1465,20 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * The previous port of this phone reached the same address and independently picked this command as
  * the one to bypass first. Set to 0 to send the table again.
  */
+/*
+ * A3 device evidence (run #777): with the stock 30-byte patch payload and a
+ * successful WMT reset, set_mcuclk_table_4 always fails on its first command
+ * ("disable mcu hclk") and the MCU stops answering WMT. This is the same shape
+ * recorded in a3-wifi-lab/experiments.md E08. That command is the first one
+ * that changes the MCU clock after the patched image starts, so keep it
+ * bypassed on this board until the patched firmware is known to accept it.
+ *
+ * The earlier experiment where skipping it still failed predates the real
+ * BTIF transport fix (E22); with stp_btif now real, this is the next cheapest
+ * stock-minus-one-command experiment.
+ */
 #ifndef A3_SKIP_MCUCLK_TABLE_4
-#define A3_SKIP_MCUCLK_TABLE_4 0
+#define A3_SKIP_MCUCLK_TABLE_4 1
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
