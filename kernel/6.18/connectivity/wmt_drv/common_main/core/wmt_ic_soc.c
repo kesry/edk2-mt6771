@@ -3701,7 +3701,17 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 	 * and the 2-byte checksum in front of the body.
 	 */
 #ifndef A3_PPATCH_HDR_LEN
-#define A3_PPATCH_HDR_LEN 24
+/*
+ * [port 6.18] 0 = strip both patches the same way, as the reference does.
+ *
+ * This used to be 24 so that the P patch kept its addr/type/CRC header, which silenced the
+ * sys_patch_bin_t.c:2371 assert. But that assert was caused by the BTIF transport at the time: the
+ * rewritten btif had no DMA cache maintenance, so a patch could be built correctly and still arrive
+ * corrupted. With the vendor btif in place the corruption is gone, and keeping the header is now the
+ * thing that breaks execution - the firmware faults at EVA/IPC 0x98006, i.e. six bytes into the P patch
+ * region at 0x98000, which is where the header bytes we prepended live.
+ */
+#define A3_PPATCH_HDR_LEN 0
 #endif
 
 	if (index > 0 && A3_PPATCH_HDR_LEN > 0) {
