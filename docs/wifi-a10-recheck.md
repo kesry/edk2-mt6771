@@ -201,3 +201,50 @@ mt6351_upmu_set_rg_vcn33_on_ctrl(1);                                /* 空 inlin
 
 `CFG_OVERRIDE_FW_START_ADDRESS` 基准为 `0`，我们为 `1`（类别 C）。
 本轮不一起改，避免与 BTIF cache + clkbuf 三处改动互相掩盖；待本轮验证后再单独 A/B。
+
+## 阶段 3b：DCXO 写入被证伪，改为 SPM PWRON 配置（2026-12-06）
+
+### 3b.1 实测：给 DCXO 置 bit1 会让 CONSYS 失联
+
+按基准 `clk_buf_ctrl(CLK_BUF_CONN)` 三步实现后（`#826`）：
+
+```
+155.72  a3: clk_buf_conn(1) dcxo_enable=0x00000003     ← bit1 置起成功
+155.84  TOP2 ack did not assert
+160.11  wmt_core_hw_check: get hwcode (chip id) fail (-3)
+160.11  wmt_core_stp_init: hw_check fail:-2
+        STP btif write fail, len(11), written(0)
+        WCIR=0  cpupcr=0                                  ← CONSYS 完全失联
+```
+
+而写入**之前**该寄存器已经是 `0x1`（bit0 已置）——**XO 本来就是开的**。
+再叠加 bit1 之后 CONSYS 反而死掉。
+
+**结论**：`dcxo_enable` bit1 不是"把 XO 交给 CONN"的位（或语义相反）。XO 不是本问题的原因，
+TOP2 不 ack 另有他因。该项已改为默认关闭（`A3_CLK_BUF_CONN_IMPL 0`），实现保留待查。
+
+### 3b.2 新线索：SPM `PWRON_CONFG_EN` 从未被写
+
+`consys_hw_spm_clk_gating_enable()` 在**参考与我们的树里都只有一行注释**：
+
+```
+/*turn on SPM clock gating enable PWRON_CONFG_EN 0x10006000 32'h0b160001 */
+```
+
+stock 依赖 bootloader 已经写好；主线不走那条路，于是 SPM 的 power-on 配置一直是未使能状态。
+而 `PWRON_CONFG_EN` 正是让 SPM 电源序列器能够真正驱动一个域的前提——这解释了
+「CONN 域 ack 能置起，但第二级 TOP2 永远不 ack」。
+
+**已实现**（`A3_SPM_PWRON_CONFG`）：向 `0x10006000` 写 `0x0b160001`，并打印写入前后的值：
+
+```
+a3: spm pwron_confg before=0x........ after=0x0b160001
+```
+
+### 3b.3 下一步判据
+
+| 观察 | 结论 |
+|---|---|
+| `TOP2 ack` 消失 | **SPM power-on 配置是缺失环节**，A-die 域起来 → driver-own 应通过 |
+| `TOP2` 仍不 ack | 继续按计划核对 `consys_ic_hw_reset_bit_set` / `ahb_clock_ctrl` 在 mt6771 上的实际实现（基准里这两个钩子有真实代码，逐行比对）|
+| CONSYS 再次失联 | 该值/地址不适用于 MT6771，立即回退并把 `before` 值作为基线记录 |

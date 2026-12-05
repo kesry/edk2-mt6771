@@ -266,7 +266,16 @@ EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_freq_limit);
  * The last write is the one that actually matters: the DCXO_ENABLE register in pwrap is what hands the
  * 26 MHz from the PMIC DCXO to the CONN subsystem, i.e. what the A-die needs before it can come up.
  */
-#define A3_CLK_BUF_CONN_IMPL 1
+/*
+ * Measured: with this on, CONSYS stops answering - hw_check cannot read the chip id, the STP write
+ * reports 0 bytes written and cpupcr reads 0. The register before the write was already 0x1, i.e. bit 0
+ * (the enable the bootloader leaves set) was already on, and setting bit 1 on top of it kills the CONN
+ * oscillator instead of enabling it.
+ *
+ * So the DCXO was never the problem: TOP2 does not ack for a different reason. The implementation is
+ * kept, and switched off until the correct bit/register for this chip is established from hardware.
+ */
+#define A3_CLK_BUF_CONN_IMPL 0
 #define A3_PWRAP_BASE		0x1000d000
 #define A3_PWRAP_DCXO_ENABLE	0x184
 #define A3_DCXO_CONN_ENABLE	(0x1 << 1)
@@ -276,7 +285,7 @@ EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_freq_limit);
 #define A3_XO_EXTBUF2_MODE_MASK	0x3
 #define A3_XO_EXTBUF2_MODE_SHIFT 3
 
-static int a3_clk_buf_conn(bool onoff)
+static int __maybe_unused a3_clk_buf_conn(bool onoff)
 {
 	void __iomem *pwrap = ioremap(A3_PWRAP_BASE, 0x1000);
 	u32 en;
@@ -312,9 +321,11 @@ static int a3_clk_buf_conn(bool onoff)
 
 void connectivity_export_clk_buf_ctrl(enum clk_buf_id id, bool onoff)
 {
+#if A3_CLK_BUF_CONN_IMPL
 	if (id == CLK_BUF_CONN)
 		a3_clk_buf_conn(onoff);
 	else
+#endif
 		clk_buf_ctrl(id, onoff);
 }
 EXPORT_SYMBOL(connectivity_export_clk_buf_ctrl);

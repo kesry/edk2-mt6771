@@ -526,7 +526,36 @@ static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable)
 
 static VOID consys_hw_spm_clk_gating_enable(VOID)
 {
-	/*turn on SPM clock gating enable PWRON_CONFG_EN 0x10006000 32'h0b160001 */
+	/*
+	 * [port 6.18] The vendor left this as a comment naming exactly what to do:
+	 *
+	 *   turn on SPM clock gating enable PWRON_CONFG_EN, 0x10006000 = 32h0b160001
+	 *
+	 * and the reference tree for this chip has it empty in the same way, because stock relies on the
+	 * bootloader having programmed it. Mainline does not run that path, so the CONN power-on
+	 * configuration is never enabled - and PWRON_CONFG_EN is what lets the SPM power sequencer drive a
+	 * domain, which is the one thing still missing between "CONN power ack asserts" and "TOP2 ack
+	 * asserts".
+	 *
+	 * The value is written as the comment states and read back, so the log shows both the state before
+	 * and after instead of only a return code.
+	 */
+#define A3_SPM_PWRON_CONFG 1
+#if A3_SPM_PWRON_CONFG
+	{
+		void __iomem *spm = ioremap(0x10006000, 0x100);
+		u32 before = 0xdeadbeef, after = 0xdeadbeef;
+
+		if (spm) {
+			before = readl(spm);
+			writel(0x0b160001, spm);
+			after = readl(spm);
+			iounmap(spm);
+		}
+		WMT_PLAT_PR_INFO("a3: spm pwron_confg before=0x%08x after=0x%08x\n",
+				 before, after);
+	}
+#endif
 }
 
 /*
