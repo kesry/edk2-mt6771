@@ -328,3 +328,63 @@ Winkmoon 的 android10 内核是**已知能起 WiFi** 的。有任何一条它�
 `A3_ROMV4_HDR_LEN` 应保持 **0**。
 
 > 教训：引用旧记录时要看它的**最终结论**，不能只取与自己假设一致的段落。
+
+---
+
+## 13. 决定性证据：MCU 在补丁应用后 **core dump**（2026-12-05 补记，run #782 日志）
+
+之前一直把 `cpupcr = 0x1170` 当作"ROM 空闲循环"。解码 STP 重同步后抓到的固件文本后，
+真相是 **MCU 崩溃并进入 core dump**：
+
+```
+;;[CONNSYS]core dump start ..
+, id=0x0 WMT , isr=0x0, irq=0xC, lr=0x9D954, sp=0x2097590, {isr_t=0}{asr_t=22833}
+{sched_trace* [idx=6,sched_t=0x0,sched_s=2224] [idx=7,sched_t=...] }
+```
+
+随后主机侧联动：
+
+```
+[STP] stp_do_tx_timeout: **STP NoAck trigger firmware assert**
+[WMT-CORE] wmt_core_set_coredump_state: set coredump state(2)
+[WMT-CONSYS-HW] force_trigger_assert_debug_pin: ...
+[STP] mtk_wcn_stp_coredump_start_ctrl: set f/w assert (1)
+[STP] mtk_wcn_stp_assert_timeout_handle: EMI assert flag was set. To do coredump.
+[wlan] glResetCallback: Whole chip reset start!
+```
+
+### 解读
+
+| 字段 | 含义 |
+|---|---|
+| `;;[CONNSYS]core dump start` | 固件自己被触发 core dump（崩溃） |
+| `lr=0x9D954` | 返回地址落在补丁 **1_0** 的区间（0x98000 + 0x5954）→ 崩溃发生在 1_0 的代码里 |
+| `id=0x0 WMT , irq=0xC` | 一个 WMT 相关的异常/中断（id 0） |
+| `cpupcr = 0x1170` | 崩溃处理循环，**不是** ROM 空闲 |
+
+### 结论
+
+**卡点性质改变了**：不是"主机命令顺序不对"，而是**打了补丁的固件自己崩了**。
+主机侧无论怎么调整 reset/set_chipid/mcuclk 顺序都无法修复固件的崩溃。
+
+崩溃点稳定出现在 `lr=0x9D954`（1_0 区内偏移 0x5954），且 `EVA=0xAE1AA`、`ITYPE=0x3`（取指异常）
+在早期 50 字节头长的构建里也出现过——**两种头长都崩在同一处相邻位置**。
+
+### 因此剩下的只有两类可能
+
+1. **补丁内容/摆放不对**：1_0（P patch，落 0x98000）在 MCU 看来不是它期望的东西，
+   或 1_1 期望在别处找到 1_0 的代码。
+2. **固件前置条件不满足**：补丁代码启动时检查某项环境（时钟/EMI/PMIC/版本握手）失败并主动断言。
+
+主机侧已知全部对齐 stock（30 字节头长、命令序列、ROM 版本、地址传递），
+所以继续在主机侧调参的收益已经耗尽。
+
+### 下一步建议（按可行性）
+
+1. 拿到**任意一次 `;;[CONNSYS]core dump start` 之前**完整的主机命令序列 —— 目前 STP 日志能给出
+   tx_seq 和最后一帧（本次为 `01 10 03 00` = WMT cmd 0x10，osc type），
+   可以据此逐个跳过命令，定位是"哪条命令让补丁代码崩"。
+2. 用 `mtk_wcn_stp_coredump_start_ctrl` / EMI coredump 机制把固件的 core dump 内容读出来
+   （驱动已有该机制，`EMI assert flag was set. To do coredump.` 已打印），
+   里面通常包含断言点/寄存器快照。
+3. 若上述都不可行，只能回到"取得一份可用系统的对照日志"这一条强证据路径。

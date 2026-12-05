@@ -1,8 +1,0 @@
-2026-12-05 17:04:58 +0800 poll=1 status=in_progress conclusion=
-2026-12-05 17:06:29 +0800 poll=2 status=in_progress conclusion=
-2026-12-05 17:08:00 +0800 poll=3 status=completed conclusion=cancelled
-esp: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47502253082/job/145618663490
-build: completed cancelled https://github.com/kesry/edk2-mt6771/actions/runs/47502253082/job/145618663605
-kernel: completed failure https://github.com/kesry/edk2-mt6771/actions/runs/47502253082/job/145618663617
-wifi-userspace: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47502253082/job/145618663641
-rootfs: completed skipped https://github.com/kesry/edk2-mt6771/actions/runs/47502253082/job/145619339270
