@@ -1046,6 +1046,67 @@ static const WMT_IC_INFO_S mtk_wcn_soc_info_table[] = {
 */
 static MTK_WCN_BOOL mtk_wcn_soc_trigger_assert(VOID);
 
+/*
+ * [port 6.18] RF calibration, switchable at runtime.
+ *
+ * Stock runs mtk_wcn_soc_calibration() during sw_init. This port skipped it, together with the MCU clock
+ * table and set_chipid, because those steps were failing - and they were failing because the BTIF
+ * transport was a rewrite with no DMA cache maintenance. With the vendor btif back, the other two steps
+ * succeed, so calibration gets its chance again: it is the step that produces the per-band RF settings,
+ * and 2.4 GHz works while 5 GHz does not, which is what missing calibration looks like.
+ *
+ * If it fails it returns -9 and aborts sw_init, which would cost the working 2.4 GHz link. So it is a
+ * runtime switch instead of a compile-time one: set /proc/a3_rf_cal to 1 to go back to skipping it and
+ * run one bringup, no rebuild needed.
+ */
+static int a3_rf_cal_skip;
+
+static ssize_t a3_rf_cal_read(struct file *file, char __user *ubuf, size_t len, loff_t *off)
+{
+	char buf[24];
+	int n;
+
+	if (*off)
+		return 0;
+	n = scnprintf(buf, sizeof(buf), "skip=%d\n", a3_rf_cal_skip);
+	if (n > len)
+		return -EINVAL;
+	if (copy_to_user(ubuf, buf, n))
+		return -EFAULT;
+	*off += n;
+	return n;
+}
+
+static ssize_t a3_rf_cal_write(struct file *file, const char __user *ubuf,
+			       size_t len, loff_t *off)
+{
+	char buf[16];
+	int val;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+	a3_rf_cal_skip = val;
+	WMT_WARN_FUNC("a3_rf_cal_skip set to %d (applies on the next sw_init)\n", val);
+	return len;
+}
+
+static const struct proc_ops a3_rf_cal_fops = {
+	.proc_read = a3_rf_cal_read,
+	.proc_write = a3_rf_cal_write,
+};
+
+static int __init a3_rf_cal_init(void)
+{
+	proc_create("a3_rf_cal", 0644, NULL, &a3_rf_cal_fops);
+	return 0;
+}
+late_initcall(a3_rf_cal_init);
+
 static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf);
 
 static INT32 mtk_wcn_soc_sw_deinit(P_WMT_HIF_CONF pWmtHifConf);
@@ -1777,6 +1838,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 		WMT_INFO_FUNC("A-DIE chip id=0x%x", mtk_wcn_consys_get_adie_chipid());
 	}
 
+
 #ifndef A3_SKIP_RF_CALIBRATION
 /*
  * [port 6.18] 1 = do not run the RF calibration step.
@@ -1791,19 +1853,19 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * port of this phone carried the same switch for the same reason. Skipping it costs calibration, not
  * the link: the WLAN firmware load and probe that follow do not depend on the values.
  */
-#define A3_SKIP_RF_CALIBRATION 1
+#define A3_SKIP_RF_CALIBRATION 0
 #endif
 
 	/* 7. start RF calibration data */
-#if A3_SKIP_RF_CALIBRATION
-	WMT_WARN_FUNC("A3_SKIP_RF_CALIBRATION=1: skipping RF calibration\n");
-#else
-	iRet = mtk_wcn_soc_calibration();
-	if (iRet) {
-		WMT_ERR_FUNC("calibration failed\n");
-		return -9;
+	if (a3_rf_cal_skip) {
+		WMT_WARN_FUNC("a3_rf_cal_skip=1: skipping RF calibration\n");
+	} else {
+		iRet = mtk_wcn_soc_calibration();
+		if (iRet) {
+			WMT_ERR_FUNC("calibration failed\n");
+			return -9;
+		}
 	}
-#endif
 
 	/* turn off VCN28 after reading efuse */
 	ctrlPa1 = EFUSE_PALDO;
