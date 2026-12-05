@@ -1478,7 +1478,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * stock-minus-one-command experiment.
  */
 #ifndef A3_SKIP_MCUCLK_TABLE_4
-#define A3_SKIP_MCUCLK_TABLE_4 1
+#define A3_SKIP_MCUCLK_TABLE_4 0
 #endif
 
 #if CFG_WMT_PATCH_DL_OPTM
@@ -1640,7 +1640,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 	WMT_SET_CHIP_ID_CMD[5] = chipid & 0xff;
 	WMT_SET_CHIP_ID_CMD[6] = (chipid >> 8) & 0xff;
 #ifndef A3_SKIP_SET_CHIPID
-#define A3_SKIP_SET_CHIPID 1
+#define A3_SKIP_SET_CHIPID 0
 #endif
 #if A3_SKIP_SET_CHIPID
 	WMT_WARN_FUNC("A3_SKIP_SET_CHIPID=1: skipping set_chipid_script\n");
