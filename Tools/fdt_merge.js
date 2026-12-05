@@ -194,13 +194,14 @@ function wireConsys(root) {
     pmic.children.push(regs);
   }
 
+  // [consumer property, vendor node name, mainline node name, mt6358 of_match]
   const want = [
-    ["vcn18-supply", "ldo_vcn18", "ldo-vcn18"],
-    ["vcn28-supply", "ldo_vcn28", "ldo-vcn28"],
-    ["vcn33-supply", "ldo_vcn33_wifi", "ldo-vcn33-wifi"],
+    ["vcn18-supply", "ldo_vcn18", "ldo-vcn18", "ldo_vcn18"],
+    ["vcn28-supply", "ldo_vcn28", "ldo-vcn28", "ldo_vcn28"],
+    ["vcn33-supply", "ldo_vcn33_wifi", "ldo-vcn33-wifi", "ldo_vcn33"],
   ];
   const done = [];
-  for (const [prop, lkName, mlName] of want) {
+  for (const [prop, lkName, mlName, mtName] of want) {
     let node = regs.children.find((c) => c.name === mlName);
     if (!node) {
       const src = lkRegs && lkRegs.children.find((c) => c.name === lkName);
@@ -224,6 +225,29 @@ function wireConsys(root) {
       // without going back to the fake regulator-fixed compatible.
       if (!node.props.some(([n]) => n === "regulator-always-on"))
         node.props.push(["regulator-always-on", Buffer.alloc(0)]);
+      /*
+       * Bind the clone to the PMIC regulator driver that actually runs here.
+       *
+       * regulator_of_get_init_node() compares with a plain strcmp and prefers the
+       * "regulator-compatible" property over the node name:
+       *
+       *   name = of_get_property(child, "regulator-compatible", NULL);
+       *   if (!name) name = child->name;
+       *   if (!strcmp(desc->of_match, name)) return child;
+       *
+       * The clones are named for mt6357 (mt6357-regulator.c uses hyphens: ldo-vcn18, ldo-vcn33-wifi),
+       * but this board PMIC is mt6358 and mt6358-regulator.c declares its of_match strings with
+       * underscores (ldo_vcn18, ldo_vcn28, ldo_vcn33). Neither name matched, so every VCN rail came up
+       * as a dummy regulator: regulator_enable() returned 0 and wrote nothing, regulator_is_enabled()
+       * read 0, microvolts read 0 - exactly what the device reports:
+       *
+       *   vcn18      state=disabled uv=1800000
+       *   vcn33_wifi state=disabled uv=0
+       *   a3: vcn18 on=0   a3: vcn33_wifi on=0
+       *
+       * and the WLAN block stays identified but never ready (WCIR 0x00100788, WLAN_READY clear).
+       */
+      setProp(node, "regulator-compatible", Buffer.from(mtName + "\0", "latin1"));
       regs.children.push(node);
     }
     const h = phandleOf(node);
