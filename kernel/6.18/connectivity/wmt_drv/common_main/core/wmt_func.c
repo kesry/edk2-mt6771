@@ -863,7 +863,25 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
 					if (!mtk_wcn_wmt_do_reset(WMTDRV_TYPE_WMT))
 						WMT_ERR_FUNC("chip reset before retry failed\n");
 #endif
-					osal_sleep_ms(300);
+#ifndef A3_RESET_SETTLE_MS
+/*
+ * [port 6.18] Wait for the reset to finish before probing again.
+ *
+ * The reset itself works, but the WLAN driver marks itself as resetting and then drops every register
+ * access until its callback completes:
+ *
+ *   35.53  mtk_wcn_wmt_do_reset: whole chip reset start
+ *   35.54  [wlan]glResetCallback: Whole chip reset start!
+ *   35.84  nicpmSetDriverOwn: Whole chip reset on-going !! ignore HAL_MCR_HIF_RD access!!
+ *
+ * Probing inside that window reads nothing but zeros, which is exactly the "WHLPCR stays 0" the logs
+ * showed: the retries were hammering a chip the driver had told everyone to ignore.
+ *
+ * Two seconds covers the reset plus the ROM patch re-download that follows it (both visible in the log).
+ */
+#define A3_RESET_SETTLE_MS 2000
+#endif
+					osal_sleep_ms(A3_RESET_SETTLE_MS);
 				}
 			}
 		}
