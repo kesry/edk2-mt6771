@@ -44,9 +44,12 @@
 #include <mtk_6306_gpio.h>
 #endif
 
-#ifdef CONNADP_HAS_CLOCK_BUF_CTRL
+/*
+ * [port 6.18] Unconditional: the clock buffer implementation below is compiled on this port even though
+ * CONNADP_HAS_CLOCK_BUF_CTRL is not defined (it depends on CONFIG_MACH_MT6771, which this kernel does not
+ * set), and it needs enum clk_buf_id / CLK_BUF_CONN from this header.
+ */
 #include <mtk_clkbuf_ctl.h>
-#endif
 
 /* PMIC */
 #if defined(CONFIG_MTK_PMIC_CHIP_MT6359)
