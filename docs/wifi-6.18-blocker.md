@@ -560,3 +560,95 @@ for off in $(seq 0 4 512); do busybox devmem $((0xbfc88400+off)) 32; done
 
 把 u32 小端解成字节即可看到 `<ASSERT> ...` 全文。
 **注意**：`dd | od -tc | grep -oE '[ -~]{6,}'` 抓不到——`od -tc` 在字节间插空格，应改用 devmem 循环。
+
+---
+
+## 16. 进展续：`sw_init` 已全部通过，卡在 `wmt_func_wifi_on` 的 WLAN probe 回调（2026-12-05 17:44，run #787）
+
+### 16.1 已经走通的部分
+
+跳过 RF 校准后，`sw_init` **完整跑完**（coex、co-clock 全部执行）：
+
+```
+104.92  skipping set_mcuclk_table_4
+104.92  A3_SKIP_SET_CHIPID=1: skipping set_chipid_script
+104.92  bt_tssi_from_wifi=3, bt_tssi_target=3815
+104.94  A3_SKIP_RF_CALIBRATION=1: skipping RF calibration
+104.95  coex_config_* （一批）
+104.98  co-clock enabled.
+104.98  [HIF-SDIO] wmt_func_ctrl: OPID(3) type(3) start     ← func_on(WIFI)
+```
+
+**注意**：`sw_init` 里原本会 `return -9` 的校准步骤已经跳过，所以这次是第一次真正进入
+`wmt_func_wifi_on()`。
+
+### 16.2 当前卡点（明确的主机侧 bug）
+
+```
+105.01  wifi_irq is not available
+105.01  [WMT-FUNC][E] wmt_func_wifi_on(805): WMT-FUNC: null pointer mtk_wcn_wlan_probe
+105.02  [WMT-CORE][E] opfunc_wlan_probe(3521): WMT-CORE: type(0x3) function on failed, ret(-2)
+```
+
+`mtk_wcn_wlan_probe` 是 WMT 与 WLAN 驱动之间的回调，由 **AHB 平台驱动**在 probe 时注册：
+
+```
+ahb.c: HifAhbPltmProbe()  →  rWmtCb.wlan_probe_cb = HifAhbProbe;
+                          →  mtk_wcn_wmt_wlan_reg(&rWmtCb);
+```
+
+它没被调用，因为**编进来的是 SDIO HIF，不是 AHB HIF**。
+
+### 16.3 根因：WLAN 驱动的 HIF 选择条件只匹配带引号的值
+
+`wlan_drv_gen3/Makefile`:
+
+```makefile
+ifneq ($(filter "CONSYS_6797" "CONSYS_6759" "CONSYS_6758" "CONSYS_6775" "CONSYS_6771", $(CONFIG_MTK_COMBO_CHIP)),)
+WLAN_CHIP_ID=MT6631     ← 选 AHB HIF
+else
+WLAN_CHIP_ID=MT6630     ← 选 SDIO HIF
+endif
+```
+
+过滤器里的模式**带引号**，`$(CONFIG_MTK_COMBO_CHIP)` 的引号形态一旦不匹配就落到 else。
+
+**实测证据**（构建日志）：编了 `hif/sdio/arm.o`、`hif/sdio/sdio.o`，
+`ahb_sdioLike` **一次都没有**。
+
+### 16.4 修复（`1fe9ce3`）
+
+过滤条件同时接受带引号和不带引号的写法：
+
+```makefile
+ifneq ($(filter "CONSYS_6797" ... "CONSYS_6771" \
+                CONSYS_6797 ... CONSYS_6771, $(CONFIG_MTK_COMBO_CHIP)),)
+```
+
+切到 AHB 后 `PLAT_DIR` 仍为空（`CONFIG_MTK_PLATFORM` 未导出），
+所以刻意排除的 `plat_priv.c`（厂商 CPU/EMI API）不会被拉进来。
+
+### 16.5 验证方法（构建层）
+
+CI 构建日志里应该出现 `hif/ahb_sdioLike/ahb.o`，且 `hif/sdio` 不再出现：
+
+```sh
+grep -c ahb_sdioLike <kernel-job-log>
+grep -c 'hif/sdio'    <kernel-job-log>
+```
+
+### 16.6 设备侧预期
+
+刷入后的日志应出现：
+
+```
+[wlan] glRegisterBus: ... (AHB)
+HifAhbPltmProbe                      ← 回调注册
+→ wmt_func_wifi_on 不再报 null pointer
+→ wlanAdapterStart() → request_firmware("WIFI_RAM_CODE_6759")
+→ wlan0
+```
+
+如果 `HifAhbPltmProbe` 仍不出现，下一处要查的是 `platform_driver_register(&MtkAhbPltmDriver)`
+是否执行（它在 `glRegisterBus()` 里，`ahb.c:219`）、以及 DT 的 `wifi@180f0000`
+（`compatible = "mediatek,wifi"`，已确认与 `apwifi_of_ids` 匹配）。
