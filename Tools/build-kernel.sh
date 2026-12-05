@@ -238,24 +238,26 @@ fi
     --enable  MTK_COMBO_WIFI \
     --enable  MTK_COMBO_BT \
     --enable  MTK_BTIF \
-    --enable  CFG80211 \
+    --module  CFG80211 \
     --disable MTK_WCN_CONSYS \
     --disable MTK_WCN_GEN3 \
     --disable MTK_WCN_BT_HCI
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
-if [ -f "$REGDB_DIR/regulatory.db" ]; then
-  "$SRC/scripts/config" --file "$SRC/.config" \
-    --enable EXTRA_FIRMWARE \
-    --set-str EXTRA_FIRMWARE_DIR "$REGDB_DIR" \
-    --set-str EXTRA_FIRMWARE "regulatory.db regulatory.db.p7s"
-fi
+# Not embedded: cfg80211 is a module now, so it loads regulatory.db from /lib/firmware after the
+# root filesystem is up - the same way the distribution kernel does it. The files still ship with
+# the bundle so they are in place.
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
-for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF CFG80211; do
+for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF; do
   grep -E "^CONFIG_${sym}=(y|m)$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_${sym} enabled" \
     || { echo "ERROR: CONFIG_${sym} did not stick" >&2; exit 1; }
 done
+# cfg80211 must end up as a module: as built-in code its late_initcall runs before the root
+# filesystem exists and never finds regulatory.db (see the MODULAR WLAN note in the Makefile).
+grep -E "^CONFIG_CFG80211=m$" "$SRC/.config" >/dev/null \
+  && echo "   CONFIG_CFG80211 as a module" \
+  || { echo "ERROR: CONFIG_CFG80211 is not =m" >&2; exit 1; }
 grep -E "^CONFIG_MTK_COMBO_CHIP=" "$SRC/.config" || true
 # objcopy computes the image base from the lowest section address, and an empty
 # but allocatable .plt ends up at address 0, which makes every real section look

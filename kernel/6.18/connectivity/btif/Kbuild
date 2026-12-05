@@ -1,3 +1,4 @@
+ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE -D MTK_WCN_BUILT_IN_DRIVER
 # SPDX-License-Identifier: GPL-2.0
 # Stock MediaTek BTIF driver (AP <-> CONSYS MCU UART + APDMA), MT6771.
 # Flags and objects follow the stock 4.4 build for CONSYS_6771 (Makefile.vendor).

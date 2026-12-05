@@ -1,3 +1,4 @@
+ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE -D MTK_WCN_BUILT_IN_DRIVER
 ifndef AUTOCONF_H
 $(error AUTOCONF_H is not defined)
 endif

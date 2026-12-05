@@ -25,6 +25,12 @@ RemainAfterExit=yes
 TimeoutStartSec=220s
 TimeoutStopSec=20s
 
+# cfg80211 is a module, as it is in the distribution kernel: that is what makes it initialise
+# after the root filesystem is mounted, where /lib/firmware/regulatory.db exists. Loading the
+# WLAN driver pulls it in through depmod's dependency list.
+ExecStartPre=/sbin/modprobe -q cfg80211
+ExecStartPre=/sbin/modprobe -q wlan_drv_gen3
+
 # a3wcn bringup is the userspace half of the stock Android stack:
 #   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
 #   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch

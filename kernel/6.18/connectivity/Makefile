@@ -72,8 +72,16 @@ export AUTOCONF_H := $(abspath $(objtree))/include/generated/autoconf.h
 subdir-ccflags-y += -Wno-missing-prototypes
 # Same class: vendor globals without a prototype in any header.
 subdir-ccflags-y += -Wno-missing-declarations
-subdir-ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE
-subdir-ccflags-y += -D MTK_WCN_BUILT_IN_DRIVER
+# [port 6.18] MODULAR WLAN: the built-in macros below are set per subtree instead of globally.
+#
+# cfg80211 has to be a module for the same reason the distribution builds it that way: a built-in
+# cfg80211 initialises from a late_initcall, which runs before the root filesystem is mounted, so
+# request_firmware() cannot find /lib/firmware/regulatory.db and the regulatory domain stays
+# "world" (every 5 GHz channel passive-scan only). As a module it is loaded by udev/modprobe after
+# the root filesystem is up, which is when the file is there.
+#
+# A module cannot be referenced from built-in code, so the WLAN driver becomes a module too. The
+# rest of the connectivity stack stays built in and keeps the macros it was written against.
 
 obj-y += btif/
 obj-y += wmt_drv/

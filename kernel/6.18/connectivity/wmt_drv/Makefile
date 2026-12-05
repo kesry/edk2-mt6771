@@ -1,3 +1,4 @@
+ccflags-y += -D MTK_WCN_REMOVE_KERNEL_MODULE -D MTK_WCN_BUILT_IN_DRIVER
 ifeq ($(MTK_PLATFORM),)
 ifneq ($(MTK_PLATFORM_WMT),)
 MTK_PLATFORM := $(shell echo $(MTK_PLATFORM_WMT) | tr A-Z a-z)
