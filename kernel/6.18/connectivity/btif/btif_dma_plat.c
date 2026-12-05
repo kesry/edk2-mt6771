@@ -12,6 +12,8 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/dma-mapping.h>
+#include <linux/io.h>
 #include <mtk_lpae.h>
 
 #ifdef DFT_TAG
@@ -21,6 +23,26 @@
 
 #include "btif_dma_priv.h"
 #include "mtk_btif.h"
+
+/*
+ * [port 6.18] Cache maintenance for the DMA buffers.
+ *
+ * The reference driver calls __dma_flush_area() after filling the TX vFIFO and
+ * __dma_unmap_area(..., DMA_FROM_DEVICE) before the CPU reads a received buffer. Those are arm64
+ * internals; the supported equivalents are dma_sync_single_for_device()/_for_cpu() with the buffer's
+ * physical address.
+ *
+ * Without the TX half the DMA engine can read stale lines, and without the RX half the CPU can read
+ * stale lines instead of what the device wrote - which is the shape of the intermittent behaviour seen
+ * here (driver-own succeeded once with count=15, and failed with count=510+ on identical builds).
+ */
+static void btif_dma_sync_for_device(void *p_va, unsigned int len)
+{
+	struct device *p_dev = (struct device *)(g_btif[0].private_data);
+
+	if (p_dev && p_va && len)
+		dma_sync_single_for_device(p_dev, virt_to_phys(p_va), len, DMA_TO_DEVICE);
+}
 
 #define DMA_USER_ID "btif_driver"
 
@@ -848,6 +870,8 @@ int hal_dma_send_data(P_MTK_DMA_INFO_STR p_dma_info,
 /*calculate WPT*/
 		wpt += len_to_send;
 	}
+	/* make the bytes just written visible to the DMA engine before WPT moves */
+	btif_dma_sync_for_device(p_mtk_vfifo->vfifo.p_vir_addr, vff_size);
 	p_mtk_vfifo->wpt = wpt;
 	p_mtk_vfifo->last_wpt_wrap = last_wpt_wrap;
 

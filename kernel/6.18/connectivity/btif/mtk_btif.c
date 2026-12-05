@@ -16,6 +16,8 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
+#include <linux/io.h>
 #include <linux/errno.h>
 #include <linux/platform_device.h>
 #include <linux/fs.h>
@@ -38,6 +40,15 @@
 #include "btif_dma_pub.h"
 #include "mtk_btif_exp.h"
 #include "mtk_btif.h"
+
+/* See the note in btif_dma_plat.c: invalidate before the CPU reads a buffer the DMA engine filled. */
+static void btif_dma_sync_for_cpu(void *p_va, unsigned int len)
+{
+	struct device *p_dev = (struct device *)(g_btif[0].private_data);
+
+	if (p_dev && p_va && len)
+		dma_sync_single_for_cpu(p_dev, virt_to_phys(p_va), len, DMA_FROM_DEVICE);
+}
 
 /*-----------static function declearation----------------*/
 static int mtk_btif_probe(struct platform_device *pdev);
@@ -1077,6 +1088,7 @@ unsigned int btif_dma_rx_data_receiver(P_MTK_DMA_INFO_STR p_dma_info,
 	_btif_dump_memory("<DMA Rx>", p_buf, buf_len);
 #endif
 
+	btif_dma_sync_for_cpu(p_buf, buf_len);
 	btif_bbs_write(&(p_btif->btif_buf), p_buf, buf_len);
 /*save DMA Rx packet here*/
 	if (buf_len > 0)
@@ -1095,6 +1107,7 @@ unsigned int btif_pio_rx_data_receiver(P_MTK_BTIF_INFO_STR p_btif_info,
 #if 0
 	_btif_dump_memory("<PIO Rx>", p_buf, buf_len);
 #endif
+	btif_dma_sync_for_cpu(p_buf, buf_len);
 	btif_bbs_write(&(p_btif->btif_buf), p_buf, buf_len);
 
 /*save PIO Rx packet here*/
