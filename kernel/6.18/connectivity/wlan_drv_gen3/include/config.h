@@ -588,7 +588,23 @@
 /* Vary between projects, already replaced by device tree */
 /* default value is for MT6630 */
 #define CFG_FW_LOAD_ADDRESS                     0x00091400
-#define CFG_OVERRIDE_FW_START_ADDRESS           0
+/*
+ * [port 6.18] Use the firmware start address the device tree provides.
+ *
+ * wlanAdapterStart() reads hardware-values[1] (load address) and [2] (start address) into
+ * prRegInfo->u4StartAddress (wlan_lib.c:568-576) and then, with this switch off, sends the Wi-Fi Start
+ * command as wlanConfigWifiFunc(prAdapter, FALSE, 0) - dropping the address it just read.
+ *
+ * On this board that downloads the firmware and never starts it:
+ *
+ *   [wlan]wlanAdapterStart: FW download end
+ *   [wlan]wlanAdapterStart: Waiting for Ready bit timeout, Device to Host MailBox 0x2
+ *
+ * With this on, the same path sends wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress) and
+ * uses hardware-values[2] from the device tree - which this port already carries (0x000a5800, from the
+ * MT6771 Wi-Fi node the reference tree uses).
+ */
+#define CFG_OVERRIDE_FW_START_ADDRESS           1
 #define CFG_FW_START_ADDRESS                    0x00091400
 
 /*------------------------------------------------------------------------------

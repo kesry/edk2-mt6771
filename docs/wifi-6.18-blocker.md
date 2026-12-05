@@ -946,3 +946,80 @@ if (mtk_wcn_stp_is_ready() && mtk_wcn_stp_is_enable() &&
 
 且其 `consys_hw_wifi_vcn33_ctrl()` 与本文档 20.2 所述一样是 `#if 0`，
 说明**它没有依赖任何额外电源步骤**——差异只能出在 STP/WMT 的状态或 gen3 驱动版本。
+
+---
+
+## 21. 突破：driver-own 通过、固件下载完成（2026-12-05，#805）
+
+### 21.1 关键修复：补上 STP ready 标志
+
+`mtk_wcn_stp_psm_enable()` 要求三条件（`stp_core.c:1667`）：
+
+```
+is_ready() && is_enable() && (btif_fullset / uart_fullset / sdio)
+```
+
+- `is_enable()` 与 full 模式**一直是真的** —— 补丁阶段 545 个分片逐个 ACK 就是证明
+- 唯一为假的是 **`is_ready()`**，而 `mtk_wcn_stp_ready()` 只能经
+  `wmt_ctrl_stp_conf_ex(WMT_STP_CONF_RDY)` 到达，其唯一上游 `_wmt_soc_mode_ctrl()`
+  被 `pda_dl_patch_flag` 挡住（MT6771 永不设置）
+
+**修复**（`98510ba`）：在补丁阶段之后直接发 `WMT_STP_CONF_RDY`（纯主机侧标志，不向芯片发东西）。
+开关 `A3_STP_SET_READY`。
+
+### 21.2 效果：driver-own 通过、固件下载完成
+
+```
+[wlan]nicpmSetDriverOwn: DRIVER OWN, status=1 count=15          ← ✅ 15 次轮询即拿到
+[wlan]nicInitializeAdapter: Chip ID[6771] Version[E1]
+[wlan]nicTxInitialize: Init PID pool mach:64 size:512
+[wlan]kalFirmwareOpen: Open FW image /lib/firmware/WIFI_RAM_CODE_6759 success
+[wlan]wlanAdapterStart: FW download end                        ← ✅ 固件下载完成
+```
+
+对比 #800（同一阶段）：
+
+| 指标 | #800 | #805 |
+|---|---|---|
+| `nicpmSetDriverOwn` | 轮询 510 次失败 | **15 次成功** |
+| 固件下载 | 从未开始 | **完成** |
+
+### 21.3 新卡点：固件下载完成但**不置 READY**，邮箱 0x2
+
+```
+[wlan]wlanAdapterStart: Waiting for Ready bit timeout, Device to Host MailBox 0x2
+[wlan]glResetTrigger: ... FW Ver DEC[0.0] HEX[0.0], Driver Ver[0.0]
+```
+
+`WCIR = 0x1000F004`（READY 位仍未置）。
+
+### 21.4 根因与修复：固件启动地址被丢弃
+
+`wlanAdapterStart()` 从 DT 读取两个地址（`wlan_lib.c:568-576`）：
+
+```c
+of_property_read_u32_index(node, "hardware-values", 1, &u4FwLoadAddr);
+of_property_read_u32_index(node, "hardware-values", 2, &u4FwStartAddr);
+prRegInfo->u4LoadAddress = u4FwLoadAddr;
+prRegInfo->u4StartAddress = u4FwStartAddr;
+```
+
+随后发送 Wi-Fi Start 命令时却是（`wlan_lib.c:619-623`）：
+
+```c
+#if CFG_OVERRIDE_FW_START_ADDRESS
+	wlanConfigWifiFunc(prAdapter, TRUE, prRegInfo->u4StartAddress);
+#else
+	wlanConfigWifiFunc(prAdapter, FALSE, 0);      ← 读到的启动地址被丢弃
+#endif
+```
+
+而 `config.h:591` 里 `CFG_OVERRIDE_FW_START_ADDRESS = 0` → 启动地址恒为 0，固件下载后**从不启动**。
+
+DT 里 `hardware-values` 已经是 `<0x00000788>, <0x000a5800>, <0x000a5800>`
+（HW code、FW 载入地址、**FW 启动地址**，取自 cosmo 的 MT6771 wifi 节点）。
+
+**修复**：`CFG_OVERRIDE_FW_START_ADDRESS = 1`。
+
+> 注：cosmo 文档里 "`WIFI_RAM_CODE_6759` 是给 4.4 host 代码编译的、`MT6631` 会改变固件下载命令布局"
+> 这条警告**已排除**：我们的 `nic_init_cmd_event.h` 与参照树**完全一致**（186 行、内容相同）。
