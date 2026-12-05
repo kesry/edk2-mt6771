@@ -335,6 +335,70 @@ function wireWifiNvram(root) {
   return "/lib/firmware/WIFI_NVRAM";
 }
 
+// The WLAN HIF node needs more than clocks to work: the AHB driver takes two interrupts from it
+// (irq_of_parse_and_map indices 0 and 1), and the firmware load address comes from hardware-values.
+// Cosmo, which runs WiFi on this same SoC, carries exactly this node in its board tree
+// (kernel/delta/.../mt6771-cosmo-communicator.dts):
+//
+//   reg = <0 0x180f0000 0 0x1100>, <0 0x10212180 0 0x006c>,
+//         <0 0x10001000 0 0x1000>, <0 0x180e0000 0 0x0070>;
+//   interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_LOW>, <GIC_SPI 118 IRQ_TYPE_LEVEL_LOW>;
+//   hardware-values = <0x00000788>, <0x000a5800>, <0x000a5800>;
+//
+// Without the interrupts the driver cannot take the HIF or DMA IRQ, so the firmware D2H software
+// interrupts (WHISR bits 9..12) are never serviced and nicpmSetDriverOwn() waits forever on WHLPCR
+// bit 8 - which is exactly the failure seen on the device.
+function wireWifiHif(root) {
+  if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
+  const wifi = findPath(root, ["wifi@180f0000"]);
+  if (!wifi) return "no wifi@180f0000 node";
+
+  // interrupts: GIC_SPI = 0, IRQ_TYPE_LEVEL_LOW = 8, three cells per entry
+  const gic = (function findGic(n) {
+    const c = n.props.find(([k]) => k === "compatible");
+    if (c && c[1].toString("latin1").includes("arm,gic-v3")) return n;
+    for (const child of n.children) {
+      const r = findGic(child);
+      if (r) return r;
+    }
+    return null;
+  })(root);
+  let note = "";
+  if (gic) {
+    const ph = phandleOf(gic);
+    if (ph !== null) {
+      const ints = Buffer.alloc(24);
+      ints.writeUInt32BE(0, 0); ints.writeUInt32BE(290, 4); ints.writeUInt32BE(8, 8);
+      ints.writeUInt32BE(0, 12); ints.writeUInt32BE(118, 16); ints.writeUInt32BE(8, 20);
+      setProp(wifi, "interrupts", ints);
+      const par = Buffer.alloc(4);
+      par.writeUInt32BE(ph, 0);
+      setProp(wifi, "interrupt-parent", par);
+      note = "interrupts 290/118";
+    } else note = "gic has no phandle";
+  } else note = "no arm,gic-v3 node";
+
+  // hardware-values: HW code, FW load address, FW start address
+  const hw = Buffer.alloc(12);
+  hw.writeUInt32BE(0x00000788, 0);
+  hw.writeUInt32BE(0x000a5800, 4);
+  hw.writeUInt32BE(0x000a5800, 8);
+  setProp(wifi, "hardware-values", hw);
+
+  // reg: keep the vendor ranges if the base tree already has them, otherwise install cosmo phy set
+  const reg = wifi.props.find(([k]) => k === "reg");
+  const want = 4 * 4 * 4; // 4 ranges x 4 cells x 4 bytes
+  if (!reg || reg[1].length < want) {
+    const r = Buffer.alloc(want);
+    const rows = [[0, 0x180f0000, 0, 0x1100], [0, 0x10212180, 0, 0x006c],
+                  [0, 0x10001000, 0, 0x1000], [0, 0x180e0000, 0, 0x0070]];
+    rows.forEach((row, i) => row.forEach((v, j) => r.writeUInt32BE(v, (i * 4 + j) * 4)));
+    setProp(wifi, "reg", r);
+    note += ", reg 4 ranges";
+  }
+  return note;
+}
+
 function wireWifiDmaClock(root) {
   if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
 
@@ -421,6 +485,7 @@ function main() {
 
   const wifinvram = wireWifiNvram(ours.root);
   const wifidma = wireWifiDmaClock(ours.root);
+  const wifihif = wireWifiHif(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   fs.writeFileSync(outP, serialize(ours));
@@ -428,6 +493,7 @@ function main() {
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
   console.log(`wifi nvram    : ${wifinvram}`);
   console.log(`wifi dma clk : ${wifidma}`);
+  console.log(`wifi hif      : ${wifihif}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
   return 0;

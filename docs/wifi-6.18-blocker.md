@@ -711,3 +711,96 @@ busybox devmem 0x1000632c 32
 | WHLPCR(0x180f0004) bit8 始终 0 且其它位也全 0 | WLAN 块的时钟/电源没开（需要在 CONSYS 侧补 WLAN 的 power/clock 位）|
 | WHLPCR 有其它位在变但 bit8 不置 | ROM 在跑但 own 握手语义不对（查 MHCR/WFCR 相关位）|
 | WCIR 的 bit 有变化 | WLAN 固件/ROM 状态机在推进 |
+
+---
+
+## 18. 根因定位：wifi 节点缺 `interrupts`（2026-12-05 18:30，对照 cosmo）
+
+### 18.1 对照来源
+
+`/workspace/test/cosmo-linux618`（同 SoC、WiFi 可用的主线移植）的板级 DTS：
+
+`kernel/delta/arch/arm64/boot/dts/mediatek/mt6771-cosmo-communicator.dts`
+
+```dts
+wifi@180f0000 {
+	compatible = "mediatek,wifi";
+	reg = <0 0x180f0000 0 0x1100>,   /* WIFI-HIF */
+	      <0 0x10212180 0 0x006c>,   /* CQDMA */
+	      <0 0x10001000 0 0x1000>,   /* INFRACFG_AO */
+	      <0 0x180e0000 0 0x0070>;   /* CONN remap config */
+	interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_LOW>,
+	             <GIC_SPI 118 IRQ_TYPE_LEVEL_LOW>;
+	clocks = <&infracfg CLK_INFRA_CQ_DMA>;
+	clock-names = "wifi-dma";
+	hardware-values = <0x00000788>, <0x000a5800>, <0x000a5800>;
+};
+```
+
+### 18.2 我们的 DTB 缺什么
+
+`Tools/fdt_merge.js` 本地跑在厂商 blob 上的输出：
+
+```
+wifi nvram    : /lib/firmware/WIFI_NVRAM
+wifi dma clk  : wifi-dma index 78 -> 49 (CLK_IFR_CQ_DMA)
+wifi hif      : interrupts 290/118        ← 本次新增
+consys wiring : vcn18/28/33
+```
+
+- `reg` 已经是 4 段（无需改）
+- **`interrupts` / `interrupt-parent` / `hardware-values` 之前完全缺失**
+
+### 18.3 为什么这就是当前卡点
+
+AHB 驱动从该节点取**两个**中断（`ahb.c`）：
+
+```c
+irq_id     = irq_of_parse_and_map(node, 0);   /* HIF */
+dma_irq_id = irq_of_parse_and_map(node, 1);   /* DMA */
+```
+
+没有 `interrupts` → 取不到 → `request_irq` 失败 → WLAN 中断无人处理。
+
+而设备上的寄存器现场正好对应：
+
+```
+WHISR = 0x1E00  (bits 9..12，全在 WHISR_D2H_SW_INT = BITS(8,31))
+WHIER = 0x1E00  (已使能，但没人服务)
+WHLPCR = 0x00000000  (bit8 WHLPCR_IS_DRIVER_OWN 未置 → 固件仍持有)
+WHCR = 0xA07F0000    (HIF 控制已编程，说明不是没初始化)
+```
+
+固件发来的 D2H 软件中断无人读 → 固件不交还所有权 → `nicpmSetDriverOwn()` 一直等到超时。
+
+### 18.4 修复（`Tools/fdt_merge.js` 新增 `wireWifiHif`）
+
+| 属性 | 值 |
+|---|---|
+| `interrupts` | `GIC_SPI 290 LEVEL_LOW`, `GIC_SPI 118 LEVEL_LOW` |
+| `interrupt-parent` | 从树里找 `arm,gic-v3` 节点的 phandle |
+| `hardware-values` | `0x0788`, `0xa5800`, `0xa5800` |
+| `reg` | 仅当基线不足 4 段时才安装 cosmo 的 4 段 |
+
+保留 `NO_CONSYS_WIRING=1` 的跳过语义（A/B 参考树用）。
+
+### 18.5 只改 DTB，内核不变
+
+这次改动**只影响 `/boot/a3.dtb`**，内核 Image 与上一版相同（`#789` 的代码）。
+所以可以只替换 DTB，不必整包重刷：
+
+```sh
+# 新 bundle 里的 boot/a3.dtb
+cp /boot/a3.dtb /root/a3.dtb.bak
+cp <新包>/boot/a3.dtb /boot/a3.dtb
+sync && reboot
+```
+
+### 18.6 预期
+
+| 观察 | 含义 |
+|---|---|
+| `HifAhbPltmProbe` 之后出现 IRQ 申请成功 / `HifAhbISR` | 中断通了 |
+| `nicpmSetDriverOwn()` 成功（不再报 INIT ERROR）| **driver-own 握手通过** |
+| `request_firmware` / `WIFI_RAM_CODE_6759` | 开始下载 WLAN 固件 |
+| `wlan0` | 目标达成 |
