@@ -247,7 +247,19 @@ function wireConsys(root) {
        *
        * and the WLAN block stays identified but never ready (WCIR 0x00100788, WLAN_READY clear).
        */
-      setProp(node, "regulator-compatible", Buffer.from(mtName + "\0", "latin1"));
+      /*
+       * Only the rail that is a real LDO in this PMIC gets bound here.
+       *
+       * Measured after binding all three:
+       *   a3: vcn33_wifi on=1          <- correctly bound, enable really writes the PMIC
+       *   a3: vcn18 not resolved       <- regression: the consumer phandle no longer resolves,
+       *                                   and VCN18 is MT6358_REG_FIXED in mainline anyway
+       *                                   (fixed rail, no software enable)
+       * vcn28 is not declared by mt6358-regulator at all. So only ldo_vcn33 is rebound; the other two
+       * keep their fixed-rail behaviour, which is what mainline assumes for them.
+       */
+      if (mtName === "ldo_vcn33")
+        setProp(node, "regulator-compatible", Buffer.from(mtName + "\0", "latin1"));
       regs.children.push(node);
     }
     const h = phandleOf(node);
