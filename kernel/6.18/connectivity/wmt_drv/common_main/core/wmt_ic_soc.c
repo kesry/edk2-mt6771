@@ -805,7 +805,7 @@ static struct init_script init_table_3[] = {
 #endif
 };
 
-static struct init_script set_chipid_script[] = {
+static struct init_script set_chipid_script[] __maybe_unused = {
 	INIT_CMD(WMT_SET_CHIP_ID_CMD, WMT_SET_CHIP_ID_EVT, "wmt set chipid"),
 };
 
