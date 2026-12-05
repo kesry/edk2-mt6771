@@ -463,6 +463,14 @@ if [ -d firmware ]; then
       echo "   kept existing /lib/firmware/$b (device-local calibration)"
       continue
     fi
+    # APRDEB_WIFI is the per-device WiFi record: MAC, country code, TX power table and the
+    # 5G capability flag. The copy in this bundle is a fallback taken from one phone, so it
+    # must never overwrite the record of the phone being installed - a wrong image means a
+    # wrong MAC and another unit's calibration. Removing the local file opts back in.
+    if [ "$b" = "APRDEB_WIFI" ] && [ -f "$R/lib/firmware/$b" ]; then
+      echo "   kept existing /lib/firmware/$b (this phone's own WiFi record)"
+      continue
+    fi
     # A3_WMT.conf is the runtime tune file the user edits to test a hypothesis without a
     # rebuild; never overwrite a local one either.
     if [ "$b" = "A3_WMT.conf" ] && [ -f "$R/lib/firmware/$b" ]; then
