@@ -3554,15 +3554,48 @@ static INT32 mtk_wcn_soc_patch_dwn(UINT32 index)
 		pPatchBuf += hdrLen;
 		if (0) {
 #endif
-	patchSize -= sizeof(WMT_PATCH);
-	pPatchBuf += sizeof(WMT_PATCH);
+	/*
+	 * [port 6.18] The P patch must keep its header; the ROM patch must not.
+	 *
+	 * The firmware assert read out of the EMI core dump says exactly what goes wrong:
+	 *
+	 *   <ASSERT> patch/sys_patch_bin_t.c 2371 - H, 0x0, 0x0, 0x0, Dump=50 , rc=*
+	 *
+	 * lr=0x9D954 places that code inside patch 1_0, and sys_patch_bin_t.c is the part of the patch
+	 * image that parses and installs a patch binary. Three fields it reads are zero. The reason is
+	 * here: this download strips 30 bytes from every file, which for patch 1_0 throws away
+	 * u4PatchAddr, u4PatchType and u4CRC[4] - the fields that parser needs.
+	 *
+	 * Patch 1_1 (index 0) is the ROM patch that is executed, and it downloads correctly as it is.
+	 * So only index > 0 keeps its header: 24 bytes, which leaves u4PatchAddr, u4PatchType, u4CRC[4]
+	 * and the 2-byte checksum in front of the body.
+	 */
+#ifndef A3_PPATCH_HDR_LEN
+#define A3_PPATCH_HDR_LEN 24
+#endif
 
-	if (wmt_ic_ops_soc.options & OPT_PATCH_CHECKSUM) {
-		/* remove patch checksum:
-		 * |<-patch checksum: 2Bytes->|<-patch body: X Bytes (X=patchSize)--->|
-		 */
-		pPatchBuf += BCNT_PATCH_BUF_CHECKSUM;
-		patchSize -= BCNT_PATCH_BUF_CHECKSUM;
+	if (index > 0 && A3_PPATCH_HDR_LEN > 0) {
+		if (patchSize <= A3_PPATCH_HDR_LEN) {
+			WMT_ERR_FUNC("patch %u size(%u) too small to keep a %u byte header\n",
+				     index, patchSize, A3_PPATCH_HDR_LEN);
+			iRet = -1;
+			goto done;
+		}
+		WMT_INFO_FUNC("patch %u keeps its header: body from offset %d\n",
+			      index, A3_PPATCH_HDR_LEN);
+		patchSize -= A3_PPATCH_HDR_LEN;
+		pPatchBuf += A3_PPATCH_HDR_LEN;
+	} else {
+		patchSize -= sizeof(WMT_PATCH);
+		pPatchBuf += sizeof(WMT_PATCH);
+
+		if (wmt_ic_ops_soc.options & OPT_PATCH_CHECKSUM) {
+			/* remove patch checksum:
+			 * |<-patch checksum: 2Bytes->|<-patch body: X Bytes (X=patchSize)--->|
+			 */
+			pPatchBuf += BCNT_PATCH_BUF_CHECKSUM;
+			patchSize -= BCNT_PATCH_BUF_CHECKSUM;
+		}
 	}
 #if A3_ROMV4_HDR_LEN
 		}
