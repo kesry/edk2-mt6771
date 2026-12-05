@@ -166,13 +166,14 @@ function wireConsys(root) {
    * SPM drive the A-die rail - the difference between the CONN power ack asserting (it does) and the
    * TOP2/A-die ack asserting (it never does on this port).
    */
-  const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
-  if (pmic) {
-    const ph = phandleOf(pmic);
+  const pmicForConsys = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+  if (pmicForConsys) {
+    const ph = phandleOf(pmicForConsys);
     if (ph !== null) {
       const b = Buffer.alloc(4);
       b.writeUInt32BE(ph, 0);
       setProp(consys, "pmic", b);
+      console.log("consys pmic    : phandle 0x" + ph.toString(16));
     }
   }
   if (!consys) return "no consys node";
