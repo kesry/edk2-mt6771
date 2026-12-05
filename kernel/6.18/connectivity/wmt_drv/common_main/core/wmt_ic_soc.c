@@ -1542,13 +1542,51 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * mtk_wcn_stp_enable() is only ever reached from _wmt_soc_mode_ctrl(), so without this call the link the
  * WLAN driver needs is never established.
  */
-#define A3_STP_ENABLE_FULL_MODE 1
+/*
+ * 0 = do nothing, 1 = the full _wmt_soc_mode_ctrl() sequence, 2 = host-side enable only.
+ *
+ * 1 was tried first and cannot work here: it starts by sending init_table_1_2 to ask the chip for its
+ * STP options, and userspace has already put both sides into BTIF full mode (0x23) before sw_init runs,
+ * so the chip is in no state to answer a MAND-mode query:
+ *
+ *   20:04:57 enabling STP BTIF full mode (pda_flag 0, icId 0x788)
+ *   20:04:57 _wmt_soc_mode_ctrl(1147): init_table_1_2 fail(-1)
+ *   20:04:57 mtk_wcn_soc_sw_init(1559): _wmt_soc_mode_ctrl fail(-2)
+ *
+ * and aborting there tore the whole power-on down (WCIR and cpupcr both 0 afterwards).
+ *
+ * What is actually missing is only the host-side flag: mtk_wcn_stp_enable(1), which
+ * mtk_wcn_stp_is_enable() reports and mtk_wcn_stp_psm_enable() requires. The mode is already correct, so
+ * it is set directly through WMT_CTRL_STP_CONF without talking to the chip.
+ */
+#define A3_STP_ENABLE_FULL_MODE 2
 #endif
 
+#if A3_STP_ENABLE_FULL_MODE == 2
+	/*
+	 * [port 6.18] Host-side STP enable for this chip.
+	 *
+	 * _wmt_soc_mode_ctrl() is the only place in the tree that calls mtk_wcn_stp_enable(), and sw_init only
+	 * reaches it through pda_dl_patch_flag, which MT6771 never sets. Without it the device reports
+	 * "STP Not Ready" right before the Wi-Fi function is turned on, and mtk_wcn_stp_psm_enable()
+	 * (stp_core.c:1667) refuses to run.
+	 *
+	 * The full sequence cannot be used (its first step asks the chip for STP options while both sides
+	 * are already in full mode, and it fails), so only the enable flag is set here. The mode itself was
+	 * already configured by the launcher through WMT_IOCTL_SET_STP_MODE.
+	 */
+	if (pWmtHifConf->hifType == WMT_HIF_BTIF && wmt_ic_ops_soc.icId == 0x0788) {
+		unsigned long ctrlPa1 = WMT_STP_CONF_EN;
+		unsigned long ctrlPa2 = 1;
+
+		iRet = wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+		WMT_INFO_FUNC("STP host enable (icId 0x%x) ret %d\n", wmt_ic_ops_soc.icId, iRet);
+	}
+#else
 	/* PDA mode, enable full mode after patch download */
 	if (pWmtHifConf->hifType == WMT_HIF_BTIF &&
 	    (emiInfo->pda_dl_patch_flag ||
-#if A3_STP_ENABLE_FULL_MODE
+#if A3_STP_ENABLE_FULL_MODE == 1
 	     wmt_ic_ops_soc.icId == 0x0788 ||
 #endif
 	     0)) {
@@ -1560,6 +1598,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 			return iRet;
 		}
 	}
+#endif
 
 	chipid = wmt_plat_get_soc_chipid();
 	WMT_SET_CHIP_ID_CMD[5] = chipid & 0xff;
