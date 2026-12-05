@@ -186,7 +186,7 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
  *   - bit 8 appears late  -> the block needs more time after the patch set
  *   - bit 8 never appears -> the WLAN side is not running at all, and the search moves to why
  */
-#define A3_OWN_WINDOW_MS		1500
+#define A3_OWN_WINDOW_MS		512
 #endif
 #define LP_OWN_BACK_TOTAL_DELAY_MS      A3_OWN_WINDOW_MS
 #define LP_OWN_BACK_CLR_OWN_ITERATION   256	/* exponential of 2 */

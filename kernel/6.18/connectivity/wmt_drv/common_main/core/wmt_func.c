@@ -811,7 +811,7 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
  * firmware needs more time to recognise the last fragment") and answers it with retries and delays.
  * A settle window before the probe is the cheapest way to stop losing that race.
  */
-#define A3_WIFI_PROBE_SETTLE_MS 200
+#define A3_WIFI_PROBE_SETTLE_MS 0
 #endif
 		if (A3_WIFI_PROBE_SETTLE_MS > 0) {
 			WMT_INFO_FUNC("settling %d ms before the wlan probe\n", A3_WIFI_PROBE_SETTLE_MS);
@@ -834,7 +834,7 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
  * The probe already tears itself down on failure (wlanRemove runs), so the cheapest way to stop losing
  * this race is to ask again instead of failing the Wi-Fi function on the first attempt.
  */
-#define A3_WIFI_PROBE_RETRIES 4
+#define A3_WIFI_PROBE_RETRIES 0
 #endif
 		{
 			int a3_try;
@@ -902,7 +902,7 @@ INT32 wmt_func_wifi_on(P_WMT_IC_OPS pOps, P_WMT_GEN_CONF pConf)
  *
  * Two seconds covers the reset plus the ROM patch re-download that follows it (both visible in the log).
  */
-#define A3_RESET_SETTLE_MS 2000
+#define A3_RESET_SETTLE_MS 0
 #endif
 					osal_sleep_ms(A3_RESET_SETTLE_MS);
 				}

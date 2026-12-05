@@ -329,13 +329,38 @@ func servePatch(d *wmt.Device, patches []wmt.Patch) bool {
 // power
 // ---------------------------------------------------------------------------
 
+// doPower switches the WiFi function through /dev/wmtWifi.
+//
+// Powering on is retried here rather than in the driver, and deliberately so. The kernel log shows that
+// when the attempt fails, WMT and the WLAN driver perform their own whole-chip reset and re-initialise the
+// chip afterwards ("whole chip reset end!" ~3 s later, patches re-downloaded, sw_init re-run). That reset
+// only starts once the request has already failed, so retrying inside the kernel simply re-probes the
+// state that just failed - and worse, it holds the WMT worker for the length of the poll window, which is
+// what produces "opId(32) completion timeout" and tears the power-on down mid-flight.
+//
+// Waiting here instead means every retry starts after the chip has genuinely been reset and re-initialised,
+// which is exactly the condition under which a probe succeeds (it was the observation that an attempt made
+// a while after a failure works).
 func doPower(on bool) error {
-	start := time.Now()
-	if err := wmt.WiFiPower(on); err != nil {
-		return fmt.Errorf("%s: %w", devWiFi, err)
+	const attempts = 3
+	const settle = 5 * time.Second
+
+	var lastErr error
+	for i := 1; i <= attempts; i++ {
+		start := time.Now()
+		lastErr = wmt.WiFiPower(on)
+		if lastErr == nil {
+			log.Printf("WiFi function %s, call took %s", onOff(on), time.Since(start).Round(time.Millisecond))
+			return nil
+		}
+		if !on || i == attempts {
+			break
+		}
+		log.Printf("WiFi on failed (%v); waiting %s for the chip reset to complete, then retrying (%d/%d)",
+			lastErr, settle, i+1, attempts)
+		time.Sleep(settle)
 	}
-	log.Printf("WiFi function %s, call took %s", onOff(on), time.Since(start).Round(time.Millisecond))
-	return nil
+	return fmt.Errorf("%s: %w", devWiFi, lastErr)
 }
 
 func onOff(b bool) string {
