@@ -37,15 +37,15 @@
 #include <connectivity_build_in_adapter.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
-#include <linux/io.h>
-
-extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
-		/* ioremap/readl/writel for the CONN bus protect */
+#include <linux/io.h>		/* ioremap/readl/writel for the CONN bus protect */
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
 #include "osal_typedef.h"
 #include "mt6771.h"
 #include "mtk_wcn_consys_hw.h"
+
+/* [port 6.18] PMIC register writer, provided by mtk_wcn_consys_hw.c (see the regmap it stores). */
+extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
 
 #ifdef CONFIG_MTK_EMI
 #include <mt_emi_api.h>
