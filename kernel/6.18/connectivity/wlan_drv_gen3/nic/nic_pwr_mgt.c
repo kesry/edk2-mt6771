@@ -242,6 +242,26 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 						u4PolCnt, au4Cpupcr[u4PolCnt]);
 				}
 #endif
+				/*
+				 * [port 6.18] Dump the whole small register set once, at the moment the handshake
+				 * fails. Earlier dumps were taken from userspace after the failed probe had already
+				 * torn the block down, which is why WHLPCR read 0 and told us nothing.
+				 */
+				{
+					UINT_32 a3_v = 0;
+
+					DBGLOG(NIC, ERROR, "A3 driver-own dump:");
+					HAL_MCR_RD(prAdapter, MCR_WCIR, &a3_v);
+					DBGLOG(NIC, ERROR, "  WCIR  =0x%08x", a3_v);
+					HAL_MCR_RD(prAdapter, MCR_WHLPCR, &a3_v);
+					DBGLOG(NIC, ERROR, "  WHLPCR=0x%08x", a3_v);
+					HAL_MCR_RD(prAdapter, MCR_WHCR, &a3_v);
+					DBGLOG(NIC, ERROR, "  WHCR  =0x%08x", a3_v);
+					HAL_MCR_RD(prAdapter, MCR_WHISR, &a3_v);
+					DBGLOG(NIC, ERROR, "  WHISR =0x%08x", a3_v);
+					HAL_MCR_RD(prAdapter, MCR_WASR, &a3_v);
+					DBGLOG(NIC, ERROR, "  WASR  =0x%08x", a3_v);
+				}
 				wlanPollingCpupcr(4, 5);
 				prAdapter->u4OwnFailedLogCount++;
 				if (prAdapter->u4OwnFailedLogCount > LP_OWN_BACK_FAILED_RESET_CNT) {
