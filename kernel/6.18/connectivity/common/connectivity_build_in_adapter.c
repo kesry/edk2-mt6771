@@ -17,9 +17,6 @@
 #define DFT_TAG "[CONNADP]"
 #include "connectivity_build_in_adapter.h"
 
-/* [port 6.18] PMIC writer from wmt_drv/common_main/platform/mtk_wcn_consys_hw.c (regmap backed). */
-extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
-
 #include <kernel/sched/sched.h>
 #include <linux/sched/debug.h>	/* [port 6.18] show_stack() */
 
@@ -64,6 +61,12 @@ extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val
  * connectivity_export_pmic_* / _upmu_* bridges, so they are local no-ops instead of undefined
  * references. Replace with real PMIC plumbing if a consumer appears.
  */
+/*
+ * [port 6.18] PMIC writer from wmt_drv/common_main/platform/mtk_wcn_consys_hw.c (regmap backed).
+ * Declared with plain C types because INT32/UINT32 are not in scope yet at the top of this file.
+ */
+extern int mtk_wcn_consys_pmic_update_bits(unsigned int reg, unsigned int mask, unsigned int val);
+
 static inline void pmic_config_interface(unsigned int RegNum, unsigned int val,
 					 unsigned int MASK, unsigned int SHIFT)
 {
