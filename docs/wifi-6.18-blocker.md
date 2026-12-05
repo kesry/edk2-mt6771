@@ -455,3 +455,108 @@ Winkmoon 的 android10 内核是**已知能起 WiFi** 的。有任何一条它�
 | C | `file[0]` | 完整文件（需处理 5 字节命令头的缓冲预留）|
 
 实现位置：`mtk_wcn_soc_patch_dwn(index)` 的头部剥离段，按 index 取不同 hdrLen。
+
+---
+
+## 15. 最新状态：固件崩溃已修复，MCU 恢复应答（2026-12-05 17:28，run #782+ 之后）
+
+> **本节取代第 2、13、14 节的"卡点"描述**。第 13/14 节记录的是**已解决**的问题，保留作为依据。
+
+### 15.1 已解决：固件在补丁应用后崩溃
+
+**修复**：`mtk_wcn_soc_patch_dwn(index)` 里对 **P 补丁（index > 0，即 1_0）保留头部**，
+payload 从 `file[24]` 开始（`A3_PPATCH_HDR_LEN = 24`），而 ROM 补丁（index 0，1_1）仍按 30 字节剥离。
+
+**依据**：EMI core dump 里读出的断言
+
+```
+<ASSERT> patch/sys_patch_bin_t.c 2371 - H, 0x0, 0x0, 0x0, Dump=50 , rc=*
+```
+
+`sys_patch_bin_t.c` 是补丁代码里"解析并安装补丁二进制"的模块，`lr=0x9D954` 指向 1_0 区间。
+它需要的 `u4PatchAddr`(24..27) / `u4PatchType`(28..31) / `u4CRC[4]`(32..47) / 校验和(48..49)
+被 30 字节剥离全部丢掉 → 读到 0 → 断言。
+
+**验证（实测对比）**：
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| 固件断言 `sys_patch_bin_t.c:2371` | 有 | **无** |
+| 固件 core dump | 有 | **无** |
+| `mtk_wcn_stp_assert_flow_get()` | 1 | **0** |
+| STP TX 超时次数 | 多次 | **0** |
+| `cpupcr` | `0x1170`（崩溃循环）| `0` |
+| MCU 应答 WMT | **否** | **是** |
+
+修复后的 STP 报文（每条命令都有回执）：
+
+```
+Tx 01 07 01 00 04          → Rx 02 07 01 00 00        WMT reset      ✅
+Tx 01 10 03 00 0d 00 00    → Rx 02 10 01 00 00        osc type       ✅
+Tx 01 02 04 00 10 03 e7 0e → Rx 02 02 01 00 00        set table      ✅
+Tx 01 14 01 00 01          → ...
+```
+
+### 15.2 当前卡点：RF 校准超时
+
+```
+mtk_wcn_soc_do_calibration(4343): do calibration failed (-1)
+mtk_wcn_soc_calibration(4395): calibration_table fail(-1)
+mtk_wcn_soc_sw_init(1674): calibration failed
+→ wmt_core_stp_init fail:-9 → WIFI turn on fail
+```
+
+**已按旧移植先例跳过**：`A3_SKIP_RF_CALIBRATION = 1`（`sw_init` 第 7 步）。
+
+理由：校准需要 RF 前端按原厂方式供电/供时钟，本移植的 PMIC / clkbuf 层是空实现；
+WLAN 固件加载与 probe 不依赖校准值。旧移植同样带这个开关。
+
+### 15.3 当前完整开关表（`wmt_ic_soc.c` / `wmt_core.c`）
+
+| 开关 | 值 | 状态说明 |
+|---|---|---|
+| `A3_PPATCH_HDR_LEN` | **24** | **本次关键修复**：P 补丁保留头部。设 0 回退统一剥离 |
+| `A3_ROMV4_HDR_LEN` | **0** | 已废弃（50 字节结论被推翻，见第 12 节）|
+| `A3_SKIP_MCUCLK_TABLE_4` | 1 | 跳过 `set_mcuclk_table_4` |
+| `A3_SKIP_SET_CHIPID` | 1 | 跳过 `set_chipid_script` |
+| `A3_SKIP_RF_CALIBRATION` | **1** | **本轮新增**：跳过 RF 校准 |
+| `A3_PATCH_SETTLE_MS` | 0 | 自造延时，已关 |
+| `A3_PER_PATCH_RESET` | 0 | 每补丁 reset，**已实测失败，勿开** |
+| `A3_PATCH_BEST_EFFORT` | 0 | 关闭（曾掩盖失败）|
+| `A3_RESET_BEST_EFFORT` | 0 | 关闭 |
+| `A3_STP_RESYNC_AFTER_PATCH` | 0 | 关闭（flush 会打乱 seq）|
+| `A3_HOLD_DOWNLOAD_WINDOW` | 0 | 关闭 |
+| `A3_SKIP_PATCH_DOWNLOAD` | 0 | 仅诊断用，**勿留 1** |
+| `A3_SW_INIT_BEST_EFFORT`（wmt_core.c）| 0 | 关闭 |
+
+### 15.4 接下来的路径（按 `sw_init` 顺序）
+
+```
+✅ patch dwn（1_1 @30 字节 / 1_0 @24 字节头部）
+✅ WMT reset（init_table_3）
+⏭ set_mcuclk_table_4（跳过）
+⏭ set_chipid（跳过）
+✅ 后续 table 命令（已被应答）
+⏭ RF 校准（跳过）
+→ sw_init 返回 0 → WMT_STP_CONF_RDY
+→ WIFI_write("1") → wmt func_on(WIFI)
+→ wlanAdapterStart() → request_firmware("WIFI_RAM_CODE_6759")   ← 目标
+→ wlan0 出现
+```
+
+若跳过校准后仍有步骤失败，它会在 dmesg 里自己报出来（现在 MCU 会应答，失败点都是真实的）。
+
+### 15.5 排查工具（保留）
+
+固件 core dump 读取方法（已验证可用）：
+
+```sh
+# 索引头在 AP 0xbfc80000：+0x14 = 数据所在的 MCU 地址，+0x18 = 长度
+for off in $(seq 0 4 256); do busybox devmem $((0xbfc80000+off)) 32; done
+
+# 数据区 = MCU 0xF0088400 → AP 0xbfc88400（MCU 0xf0000000 ↔ AP 0xbfc00000）
+for off in $(seq 0 4 512); do busybox devmem $((0xbfc88400+off)) 32; done
+```
+
+把 u32 小端解成字节即可看到 `<ASSERT> ...` 全文。
+**注意**：`dd | od -tc | grep -oE '[ -~]{6,}'` 抓不到——`od -tc` 在字节间插空格，应改用 devmem 循环。
