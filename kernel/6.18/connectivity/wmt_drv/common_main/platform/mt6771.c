@@ -498,6 +498,44 @@ static VOID consys_hw_spm_clk_gating_enable(VOID)
 	/*turn on SPM clock gating enable PWRON_CONFG_EN 0x10006000 32'h0b160001 */
 }
 
+/*
+ * [port 6.18] Bring up the rails the WLAN block needs, and keep them up.
+ *
+ * Measured on the device with the whole chain otherwise working:
+ *
+ *   vcn18      state=disabled  type=voltage  uv=1800000
+ *   vcn33_wifi state=disabled  type=voltage  uv=0
+ *   WCIR = 0x00100788   CHIP_ID 0x0788, POR_INDICATOR set, WLAN_READY (bit 21) clear
+ *
+ * so the WLAN block is on a rail-less island: it reports its identity but never becomes ready, and
+ * nicpmSetDriverOwn() polls WHLPCR bit 8 until it times out. Stock does not open these rails through
+ * WMT either - consys_hw_wifi_vcn33_ctrl() is compiled out with #if 0 in the vendor source for this
+ * chip, and consys_hw_vcn18_ctrl() only toggles around its own paths, which is how vcn18 ends up
+ * disabled after power-on. Here both are switched on when CONSYS is powered and left on; the device is
+ * a phone, these rails exist for this block.
+ */
+static VOID a3_wlan_rails_on(VOID)
+{
+#if CONSYS_PMIC_CTRL_ENABLE
+	if (reg_VCN18) {
+		regulator_set_voltage(reg_VCN18, 1800000, 1800000);
+		if (regulator_enable(reg_VCN18))
+			WMT_PLAT_PR_ERR("a3: vcn18 enable failed\n");
+		WMT_PLAT_PR_INFO("a3: vcn18 on=%d\n", regulator_is_enabled(reg_VCN18));
+	} else {
+		WMT_PLAT_PR_ERR("a3: vcn18 not resolved\n");
+	}
+	if (reg_VCN33_WIFI) {
+		regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
+		if (regulator_enable(reg_VCN33_WIFI))
+			WMT_PLAT_PR_ERR("a3: vcn33_wifi enable failed\n");
+		WMT_PLAT_PR_INFO("a3: vcn33_wifi on=%d\n", regulator_is_enabled(reg_VCN33_WIFI));
+	} else {
+		WMT_PLAT_PR_ERR("a3: vcn33_wifi not resolved\n");
+	}
+#endif
+}
+
 static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 {
 #if CONSYS_PWR_ON_OFF_API_AVAILABLE
@@ -508,6 +546,7 @@ static INT32 consys_hw_power_ctrl(MTK_WCN_BOOL enable)
 #endif
 
 	if (enable) {
+		a3_wlan_rails_on();
 #if CONSYS_PWR_ON_OFF_API_AVAILABLE
 		iRet = clk_prepare_enable(clk_scp_conn_main);
 		if (iRet)
