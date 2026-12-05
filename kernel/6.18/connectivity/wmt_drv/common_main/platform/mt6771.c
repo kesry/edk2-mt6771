@@ -37,7 +37,8 @@
 #include <connectivity_build_in_adapter.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
-#include <linux/io.h>		/* ioremap/readl/writel for the CONN bus protect */
+#include <linux/io.h>
+#include <linux/module.h>	/* module_param for the a3_clk_mode experiment */		/* ioremap/readl/writel for the CONN bus protect */
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
 #include "osal_typedef.h"
@@ -540,7 +541,7 @@ static VOID consys_hw_spm_clk_gating_enable(VOID)
 	 * The value is written as the comment states and read back, so the log shows both the state before
 	 * and after instead of only a return code.
 	 */
-#define A3_SPM_PWRON_CONFG 1
+#define A3_SPM_PWRON_CONFG 0
 #if A3_SPM_PWRON_CONFG
 	{
 		void __iomem *spm = ioremap(0x10006000, 0x100);
@@ -574,6 +575,69 @@ static VOID consys_hw_spm_clk_gating_enable(VOID)
  * disabled after power-on. Here both are switched on when CONSYS is powered and left on; the device is
  * a phone, these rails exist for this block.
  */
+/*
+ * [port 6.18] DCXO experiment switch: a test costs a reboot instead of a build.
+ *
+ *   0 = nothing (default)
+ *   1 = DCXO_ENABLE bit 1 only
+ *   2 = rewrite the CW00 XO_EXTBUF2 mode field only
+ *   3 = both (what run 826 did, and CONSYS stopped answering)
+ *
+ * Run 826 is why the split matters: DCXO_ENABLE already read 0x1 before anything was written, so the XO
+ * was on; after setting bit 1 on top of that, hw_check lost the chip id and the STP write went to zero
+ * bytes. That points at the mode field rather than at the enable, but the two have never been tested
+ * apart.
+ *
+ * Set on the kernel command line, e.g. a3_clk_mode=1.
+ */
+static int a3_clk_mode;
+module_param(a3_clk_mode, int, 0644);
+MODULE_PARM_DESC(a3_clk_mode, "A3 DCXO experiment: 0 off, 1 dcxo_en bit1, 2 cw00 mode, 3 both");
+
+#define A3_PWRAP_BASE_ADDR	0x1000d000
+#define A3_PWRAP_DCXO_ENABLE	0x184
+#define A3_DCXO_CONN_BIT	(0x1 << 1)
+#define A3_PMIC_DCXO_CW00	0x788
+#define A3_PMIC_DCXO_CW00_SET	0x78a
+#define A3_PMIC_DCXO_CW00_CLR	0x78c
+#define A3_XO_EXTBUF2_MASK	0x3
+#define A3_XO_EXTBUF2_SHIFT	3
+
+static void a3_dcxo_experiment(void)
+{
+	void __iomem *pwrap;
+	u32 val = 0, cw00 = 0;
+
+	if (!a3_clk_mode)
+		return;
+
+	mtk_wcn_consys_pmic_read(A3_PMIC_DCXO_CW00, &cw00);
+	WMT_PLAT_PR_INFO("a3: dcxo mode=%d cw00=0x%08x\n", a3_clk_mode, cw00);
+
+	if (a3_clk_mode & 2) {
+		mtk_wcn_consys_pmic_update_bits(A3_PMIC_DCXO_CW00_CLR,
+						A3_XO_EXTBUF2_MASK << A3_XO_EXTBUF2_SHIFT,
+						A3_XO_EXTBUF2_MASK << A3_XO_EXTBUF2_SHIFT);
+		mtk_wcn_consys_pmic_update_bits(A3_PMIC_DCXO_CW00_SET,
+						A3_XO_EXTBUF2_MASK << A3_XO_EXTBUF2_SHIFT, 0);
+		mtk_wcn_consys_pmic_read(A3_PMIC_DCXO_CW00, &val);
+		WMT_PLAT_PR_INFO("a3: dcxo cw00 after mode write=0x%08x\n", val);
+	}
+
+	if (a3_clk_mode & 1) {
+		pwrap = ioremap(A3_PWRAP_BASE_ADDR, 0x1000);
+		if (pwrap) {
+			val = readl(pwrap + A3_PWRAP_DCXO_ENABLE);
+			writel(val | A3_DCXO_CONN_BIT, pwrap + A3_PWRAP_DCXO_ENABLE);
+			val = readl(pwrap + A3_PWRAP_DCXO_ENABLE);
+			iounmap(pwrap);
+			WMT_PLAT_PR_INFO("a3: dcxo enable reg=0x%08x\n", val);
+		} else {
+			WMT_PLAT_PR_ERR("a3: dcxo ioremap pwrap failed\n");
+		}
+	}
+}
+
 static VOID a3_wlan_rails_on(VOID)
 {
 #if CONSYS_PMIC_CTRL_ENABLE
@@ -622,11 +686,11 @@ static VOID a3_wlan_rails_on(VOID)
 	 * issued here - which is what actually gives the A-die its 26 MHz.
 	 */
 	{
-		static bool a3_clk_buf_enabled;
+		static bool a3_clk_done;
 
-		if (!a3_clk_buf_enabled) {
-			consys_clock_buffer_ctrl(ENABLE);
-			a3_clk_buf_enabled = true;
+		if (!a3_clk_done) {
+			a3_dcxo_experiment();
+			a3_clk_done = true;
 		}
 	}
 

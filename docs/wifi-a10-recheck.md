@@ -248,3 +248,27 @@ a3: spm pwron_confg before=0x........ after=0x0b160001
 | `TOP2 ack` 消失 | **SPM power-on 配置是缺失环节**，A-die 域起来 → driver-own 应通过 |
 | `TOP2` 仍不 ack | 继续按计划核对 `consys_ic_hw_reset_bit_set` / `ahb_clock_ctrl` 在 mt6771 上的实际实现（基准里这两个钩子有真实代码，逐行比对）|
 | CONSYS 再次失联 | 该值/地址不适用于 MT6771，立即回退并把 `before` 值作为基线记录 |
+
+### 3b.4 SPM 配置也被排除（`#827`）
+
+```
+a3: spm pwron_confg before=0x00000003 after=0x00000001
+```
+
+`before = 0x3` → **bootloader 早已配好**；我们写入 `0x0b160001` 反而把寄存器改成了 `0x1`。
+所以 SPM power-on 配置不是缺失环节，且该写入有害 → **已关闭**（`A3_SPM_PWRON_CONFG 0`）。
+
+### 3b.5 DCXO 实验改为启动参数（免重编译）
+
+把三种变体做成 `module_param`：
+
+| `a3_clk_mode` | 行为 |
+|---|---|
+| `0`（默认）| 什么都不做 |
+| `1` | 仅置 `DCXO_ENABLE` bit1 |
+| `2` | 仅改 `CW00` 的 `XO_EXTBUF2` 模式字段 |
+| `3` | 两者都做（= `#826` 让 CONSYS 失联的组合）|
+
+启动参数形如 `a3_clk_mode=1`。这样**一次构建可以验证多个假设**，每次只需重启。
+
+同时日志会打印 `dcxo mode=N cw00=0x........`（写入前的 CW00 值），这是判断 DCXO 实际模式的关键读数。
