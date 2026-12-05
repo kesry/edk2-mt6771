@@ -227,7 +227,7 @@ elif [ ! -f "$REGDB_DIR/regulatory.db" ]; then
   fi
 fi
 if [ -f "$REGDB_DIR/regulatory.db" ]; then
-  echo "   regulatory.db: $(stat -c%s "$REGDB_DIR/regulatory.db") bytes (embedded in the image)"
+  echo "   regulatory.db: $(stat -c%s "$REGDB_DIR/regulatory.db") bytes (shipped in /lib/firmware, read by the cfg80211 module)"
 else
   echo "   regulatory.db unavailable: the regulatory domain will stay \"world\" (5 GHz passive only)" >&2
 fi
