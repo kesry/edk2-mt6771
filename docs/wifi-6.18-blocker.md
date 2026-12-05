@@ -1119,3 +1119,59 @@ WMT_SOC_19531.cfg      190 B
 
 判断"某文件/配置是否存在"时，要看**原厂分区镜像**（`debugfs -R "ls -l /firmware" <img>`），
 而不是当前运行系统的 `/lib/firmware`。后者是本移植部署的结果，不是原厂事实。
+
+---
+
+## 24. TOP2（A-die 电源域）不 ack：当前唯一未解的核心问题（2026-12-05 夜）
+
+### 24.1 已确认的事实链
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| PMIC 寄存器可写 | ✅ | `a3: vcn33 hw mode (0x418[14]=1) ret 0`（#813/#814）|
+| DT `pmic` phandle | ✅ | 合并输出 `consys pmic : phandle 0x64` |
+| CONN 域上电 ack（SPM+0x180 bit1）| ✅ 置起 | 日志无 `power on ack not set` |
+| **TOP2 ack（SPM+0x32C bit30）** | ❌ **永不置起** | `TOP2 ack did not assert (PWR_CON=0x0000010d)` |
+| WLAN driver-own | ❌ 512 次轮询超时 | 重试 5 次全失败（#814）|
+
+`PWR_CON = 0x10D` = bit0(RST) + bit2(PWR_ON) + bit3(PWR_ON_S) + bit8（非我们写入，硬件/其他路径置位）。
+TOP2 ack 位（bit30）始终为 0。
+
+### 24.2 与参考实现的核对（`mt6771.h` 权威寄存器表）
+
+```
+SPM + 0x32C  TOP1_PWR_CTRL   bit0 RST / bit1 ISO_S / bit2 PWR_ON / bit3 PWR_ON_S / bit4 CLK_CTRL
+                             bit30 = TOP2 ack（TOP2 ack_s 同位置，另一寄存器）
+SPM + 0x180  CONN power ack, bit1
+SPM + 0x184  CONN power ack_s, bit1
+SPM + 0x000  PWRON_CONFG_EN（注释建议值 0x0b160001）
+TOPCKGEN + 0x2a4  TOPAXI_PROT_EN, mask bit13|bit14
+TOPCKGEN + 0xF00  CONSYS_AP2CONN_OSC_EN
+AP_RGU  + 0x018   CPU_SW_RST
+```
+
+参考里这两处 ack 是**无限等待**（`while (value == 0)`），即 stock 硬件上 TOP2 ack **必然置起**
+→ 我们的板子上不置起是**硬件状态差异**，不是代码差异。
+
+另核对：`consys_hw_spm_clk_gating_enable()` 在参考与我们的树里**都只有注释、无实现**（不是差异点）。
+
+### 24.3 当前最强假设：A-die 没有时钟
+
+A-die（MT6631，承载 WLAN/BT/GPS）需要 **XO 时钟**才能启动。而本移植：
+
+- `mtk_clkbuf_hw.c` 的 `CLK_BUF_CONN → XO_WCN → PMIC_RG_SRCLKEN_IN3_EN` 整条路径是**空实现**
+- PMIC 侧没有 clkbuf 驱动（主线没有）
+
+没有 XO → A-die 不启动 → TOP2 不 ack → WLAN 永远"报得出 ID、永远不 ready"。
+这与观测完全一致，也解释了为什么"CONN 域有电但第二级不 ack"。
+
+### 24.4 已加入诊断（`mt6771.c`）
+
+在 `consys_hw_wifi_vcn33_ctrl()` 里读取并打印：
+
+```
+a3: ap2conn_osc=0x........      ← TOPCKGEN+0xF00，A-die 晶振使能
+```
+
+若该值为 0 或缺少 CONN 相关位 → 证实 24.3 的假设，下一步用**已打通的 PMIC 写通路**
+启用 MT6358 的 SRCLKEN_IN3（时钟缓冲），或在 TOPCKGEN 里直接置 AP2CONN_OSC_EN。

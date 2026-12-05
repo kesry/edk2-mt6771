@@ -1008,6 +1008,25 @@ static INT32 consys_hw_wifi_vcn33_ctrl(UINT32 enable)
 
 			WMT_PLAT_PR_INFO("a3: vcn33 hw mode (0x418[14]=1) ret %d\n", a3_ret);
 		}
+		/*
+		 * Read the A-die oscillator enable.
+		 *
+		 * CONSYS_AP2CONN_OSC_EN is TOPCKGEN + 0xF00 (mt6771.h in the reference tree). The A-die
+		 * (MT6631, which hosts WLAN) cannot come up without its XO, and this port has no clock buffer
+		 * driver: the CLK_BUF_CONN path in mtk_clkbuf_hw.c, which ends in the PMIC SRCLKEN_IN3 enable,
+		 * is stubbed. If the A-die never gets its clock then TOP2 cannot ack and the WLAN block stays
+		 * identified but never ready, whatever else gets fixed.
+		 */
+		{
+			void __iomem *tc = ioremap(0x10000000, 0x1000);
+			u32 osc = 0xffffffff;
+
+			if (tc) {
+				osc = readl(tc + 0xf00);
+				iounmap(tc);
+			}
+			WMT_PLAT_PR_INFO("a3: ap2conn_osc=0x%08x\n", osc);
+		}
 	} else {
 		if (reg_VCN33_WIFI) {
 			regulator_disable(reg_VCN33_WIFI);
