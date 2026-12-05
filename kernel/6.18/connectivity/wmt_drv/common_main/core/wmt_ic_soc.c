@@ -4383,7 +4383,7 @@ get_calibration:
 	return 0;
 }
 
-static INT32 mtk_wcn_soc_calibration(void)
+static __maybe_unused INT32 mtk_wcn_soc_calibration(void)
 {
 	INT32 iCalRet = -1;
 	unsigned long ctrlPa1;
