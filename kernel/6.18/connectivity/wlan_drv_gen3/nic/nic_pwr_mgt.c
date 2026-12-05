@@ -143,6 +143,7 @@ VOID nicpmCheckAndTriggerDriverOwn(IN P_ADAPTER_T prAdapter)
 		HAL_MCR_WR(prAdapter, MCR_WHLPCR, WHLPCR_FW_OWN_REQ_SET);
 
 		HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4RegValue);
+
 		if (u4RegValue & WHLPCR_FW_OWN_REQ_SET) {
 			/* Impossible case, H/W will clear WLAN_DRV_OWN bit immediately after
 			 * WHLPCR.FW_OWN_REQ_SET is set
@@ -166,7 +167,22 @@ VOID nicpmCheckAndTriggerDriverOwn(IN P_ADAPTER_T prAdapter)
 /*----------------------------------------------------------------------------*/
 BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 {
-#define LP_OWN_BACK_TOTAL_DELAY_MS      512	/* exponential of 2 */
+#ifndef A3_OWN_WINDOW_MS
+/*
+ * [port 6.18] How long to wait for the WLAN side to hand ownership over.
+ *
+ * The reference uses 512 ms and, on this board, every failed attempt polls ~510 times inside that window
+ * and gives up. Run 805 shows the hardware can grant it almost immediately (count=15) on some boots, so
+ * the question that has never been answered is whether a failing boot is "never" or "later than 512 ms".
+ *
+ * Widened to 5 s, with the register value logged once per second, so the log answers it directly:
+ *   - bit 8 appears late  -> the block just needs more time after the patch set (fix: wait, or reset and
+ *                            retry the power-on)
+ *   - bit 8 never appears -> the WLAN side is not running at all, and the search moves to why
+ */
+#define A3_OWN_WINDOW_MS		5000
+#endif
+#define LP_OWN_BACK_TOTAL_DELAY_MS      A3_OWN_WINDOW_MS
 #define LP_OWN_BACK_CLR_OWN_ITERATION   256	/* exponential of 2 */
 #define LP_OWN_BACK_FAILED_RETRY_CNT    5
 #define LP_OWN_BACK_FAILED_LOG_SKIP_MS  2000
@@ -216,6 +232,15 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 		HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4RegValue);
 
 		fgTimeout = ((kalGetTimeTick() - u4CurrTick) > LP_OWN_BACK_TOTAL_DELAY_MS) ? TRUE : FALSE;
+		{
+			static unsigned int a3_last_sec;
+
+			if ((kalGetTimeTick() - u4CurrTick) / 1000 != a3_last_sec) {
+				a3_last_sec = (kalGetTimeTick() - u4CurrTick) / 1000;
+				DBGLOG(NIC, ERROR, "A3 own wait %us WHLPCR=0x%08x",
+				       a3_last_sec, u4RegValue);
+			}
+		}
 
 		if (u4RegValue & WHLPCR_FW_OWN_REQ_SET) {
 			prAdapter->fgIsFwOwn = FALSE;
