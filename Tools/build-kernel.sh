@@ -204,8 +204,16 @@ make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" a3_defconfig
 # every 5 GHz channel is passive-scan only - iw reg set CN does nothing, and an active 5 GHz scan
 # is refused with EINVAL. Keeping the two files in the image lets the load succeed at that early
 # point, and then the domain from the command line can actually be applied.
+# The two files ship with the bundle (Platform/OPPO/A3Pkg/Firmware), so they are installed into
+# /lib/firmware and can also be embedded in the kernel image. The upstream-signed variant is used:
+# the kernel trusts the wireless-regdb upstream key (certs/ in the kernel source), not Debian's.
 REGDB_DIR="$PWD/.regdb"
-if [ ! -f "$REGDB_DIR/regulatory.db" ]; then
+REGDB_SRC="$SELF_ROOT/Platform/OPPO/A3Pkg/Firmware"
+if [ -f "$REGDB_SRC/regulatory.db" ]; then
+  mkdir -p "$REGDB_DIR"
+  cp -f "$REGDB_SRC/regulatory.db" "$REGDB_SRC/regulatory.db.p7s" "$REGDB_DIR/" 2>/dev/null || true
+elif [ ! -f "$REGDB_DIR/regulatory.db" ]; then
+  # Fallback for a checkout without the staged files: pull the package and keep the upstream pair.
   mkdir -p "$REGDB_DIR"
   if command -v apt-get >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
     ( cd "$REGDB_DIR" && apt-get download wireless-regdb >/dev/null 2>&1 || true )
@@ -213,8 +221,8 @@ if [ ! -f "$REGDB_DIR/regulatory.db" ]; then
       [ -f "$deb" ] || continue
       dpkg-deb -x "$deb" "$REGDB_DIR/extract" >/dev/null 2>&1 || true
     done
-    find "$REGDB_DIR/extract" -name regulatory.db -exec cp {} "$REGDB_DIR/" \; 2>/dev/null || true
-    find "$REGDB_DIR/extract" -name regulatory.db.p7s -exec cp {} "$REGDB_DIR/" \; 2>/dev/null || true
+    find "$REGDB_DIR/extract" -name regulatory.db-upstream -exec cp {} "$REGDB_DIR/regulatory.db" \; 2>/dev/null || true
+    find "$REGDB_DIR/extract" -name regulatory.db.p7s-upstream -exec cp {} "$REGDB_DIR/regulatory.db.p7s" \; 2>/dev/null || true
     rm -rf "$REGDB_DIR/extract" "$REGDB_DIR"/*.deb
   fi
 fi

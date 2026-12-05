@@ -521,9 +521,20 @@ func WiFiPower(on bool) error {
 	return err
 }
 
-// NvramLen is the exact size the driver accepts: wmt_cdev_wifi.c's
-// wlanNvramBufHandler() rejects anything else (length == sizeof(g_aucNvram)).
-const NvramLen = 1026
+// NvramLen is the exact size the driver accepts:
+//
+//
+//   [wlan]wlanNvramBufHandler: nvram image size mismatch: got 1026, driver needs 1024
+//
+// The driver's buffer is CFG_FILE_WIFI_REC_SIZE bytes = sizeof(WIFI_CFG_PARAM_STRUCT), which is
+// EXTEND_NVRAM_SIZE = 1024 when CFG_SUPPORT_PCC is on. The file in the nvdata partition is two bytes
+// longer than that - MTK's APCFG stores the record plus a trailing 2-byte marker - so it is trimmed
+// to the record before the hand-off. Sending it whole is what produced -ENOTSUPP (524) on every
+// bring-up, which left fgNvramAvailable at 0 and the driver on a random MAC with 2.4 GHz only.
+const NvramLen = 1024
+
+// nvramFileLen is the size the record has on disk (record + 2 trailing bytes).
+const nvramFileLen = 1026
 
 // WiFiNvram hands the per-device calibration blob to the WLAN driver.
 //
@@ -537,8 +548,11 @@ const NvramLen = 1026
 // must happen after initWlan() registered the handler and before func_on, which
 // is what doBringup() does.
 func WiFiNvram(buf []byte) error {
-	if len(buf) != NvramLen {
-		return fmt.Errorf("nvram image must be %d bytes, got %d", NvramLen, len(buf))
+	if len(buf) == nvramFileLen {
+		buf = buf[:NvramLen]
+	} else if len(buf) != NvramLen {
+		return fmt.Errorf("nvram image must be %d bytes (or %d on disk), got %d",
+			NvramLen, nvramFileLen, len(buf))
 	}
 	f, err := os.OpenFile("/dev/wmtWifi", os.O_WRONLY, 0)
 	if err != nil {
