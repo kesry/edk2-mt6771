@@ -1183,7 +1183,14 @@ static INT32 opfunc_pwr_on(P_WMT_OP pWmtOp)
 	INT32 iRet;
 	ULONG ctrlPa1;
 	ULONG ctrlPa2;
-	INT32 retry = WMT_PWRON_RTY_DFT;
+	/*
+	 * A3 diagnostic: do not auto-retry a failed power-on. The vendor value
+	 * (2) only matters when the first attempt succeeds, which it does on the
+	 * known-working phone. On this port a failed attempt leaves patch/STP
+	 * state behind; the automatic retries then repeat the same patch download
+	 * two more times in one boot and make the failure harder to attribute.
+	 */
+	INT32 retry = 0;
 
 	if (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_WMT] != DRV_STS_POWER_OFF) {
 		WMT_ERR_FUNC("WMT-CORE: already powered on, WMT DRV_STS_[0x%x]\n",
