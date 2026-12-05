@@ -1559,7 +1559,7 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
  * mtk_wcn_stp_is_enable() reports and mtk_wcn_stp_psm_enable() requires. The mode is already correct, so
  * it is set directly through WMT_CTRL_STP_CONF without talking to the chip.
  */
-#define A3_STP_ENABLE_FULL_MODE 2
+#define A3_STP_ENABLE_FULL_MODE 0
 #endif
 
 #if A3_STP_ENABLE_FULL_MODE == 2
