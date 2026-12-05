@@ -1023,3 +1023,50 @@ DT 里 `hardware-values` 已经是 `<0x00000788>, <0x000a5800>, <0x000a5800>`
 
 > 注：cosmo 文档里 "`WIFI_RAM_CODE_6759` 是给 4.4 host 代码编译的、`MT6631` 会改变固件下载命令布局"
 > 这条警告**已排除**：我们的 `nic_init_cmd_event.h` 与参照树**完全一致**（186 行、内容相同）。
+
+---
+
+## 22. 新卡点：固件启动竞态 + 参考资料核对（2026-12-05 晚）
+
+### 22.1 #805 与 #806：同一份代码，相反结果
+
+| | #805 | #806 |
+|---|---|---|
+| `co-clock enabled` | 36.250 | 36.251 |
+| `wlan func on before wlan probe` | 36.28 | 36.279 |
+| `nicpmSetDriverOwn` | **count=15 → DRIVER OWN，适配器初始化、固件下载完成** | **count=514 → 超时** |
+
+代码相同（`A3_STP_SET_READY=1`、`CFG_OVERRIDE_FW_START_ADDRESS=1`），相隔 30 ms，结果相反
+→ **driver-own 是与 WLAN 侧自身启动的竞态**。
+
+**修复**（`8e03fb9`）：`wmt_func_wifi_on()` 调用 probe 前加 `A3_WIFI_PROBE_SETTLE_MS = 200`
+的稳定窗口，并打印该延时（便于从日志判断这次落在竞态哪一侧）。
+
+### 22.2 参考资料核对：Winkmoon `3f7eaa1..2b9f136`
+
+这批提交只改 2 个文件（+17/−6），实质内容三条，**我们树上均已具备**：
+
+| 内容 | 状态 |
+|---|---|
+| `init_table_3` 移出 per-patch 循环（先下完所有补丁再 reset）| ✅ 已对齐，注释一致 |
+| `consys_get_options()` 增加 `OPT_PATCH_CHECKSUM` | ✅ 已有 |
+| PDA 路径注释 | 文案 |
+
+前一个提交 `3f7eaa1` 的两点：
+
+| 内容 | 我们的情况 |
+|---|---|
+| 加载 `WMT_SOC_<Project>.cfg`（OPPO 按项目号发布），缺失时回退 `WMT_SOC.cfg` | **设备上不存在项目号文件**：`/lib/firmware/WMT_SOC.cfg`（166 B）唯一 → 无需改动 |
+| 末片补丁事件重试（3 × 20 ms，理由"最后一片会让固件写 patch 区，响应可能晚于正常 RX 窗口"）| ✅ 已有 `retry last patch evt` |
+
+### 22.3 已最终排除的清单（累计）
+
+补丁头长/地址/flag、每补丁 reset、STP flush、settle 旧值、`set_mcuclk_table_4`、
+`set_chipid`、RF 校准、AHB HIF 未编译、HIF 中断、VCN33 供电、VCN18（REG_FIXED）、
+CONN bus protect、WiFi PALDO（参照树同为 `#if 0`）、A-die chip id（参照平台同样无钩子）、
+固件下载命令布局（`nic_init_cmd_event.h` 两树一致）、项目号 WMT 配置（设备无该项目文件）。
+
+### 22.4 当前唯一未验证项
+
+`8e03fb9` 的 200 ms 稳定窗口是否足以让 driver-own 稳定成功。若仍偶发失败，下一步是把
+`nicpmSetDriverOwn` 的失败改成**重试整个探测**（而不是单次 516 ms 轮询）。
