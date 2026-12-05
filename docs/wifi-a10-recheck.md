@@ -1,0 +1,147 @@
+# 以 android10 为基准的 WiFi 移植复查（2026-12-05 起）
+
+## 基准声明
+
+**行为基准 = `Winkmoon/android_kernel_xinran_oppo_mt6771`，分支 `android10`**
+
+| 项 | 值 |
+|---|---|
+| 参考 SHA | `8a55af5f08539d93f355c31961c91780675d35b9` |
+| 本地稀疏检出 | `/workspace/test/ref-a10`（54 MB，仅 connectivity / btif / clkbuf_v1 / mt-plat/mt6771 / pmic）|
+| 分支关系 | android10 比 android11 **领先 76 个提交**（GitHub 仓库页）|
+
+**规则**：本移植与基准的差异分三类，必须写入下表并附证据。
+
+| 类别 | 含义 | 处理 |
+|---|---|---|
+| A | 主线 6.18 API 适配 | 保留（只改 API，不改行为）|
+| B | 有实测日志证据的修复 | 保留，证据必须引在本文件 |
+| C | 其余行为改动（猜测 / 历史遗留） | **回退为基准代码** |
+
+## 工具
+
+```sh
+Tools/ref_diff.sh                 # 全部子树：文件清单 + 归一化 diffstat
+Tools/ref_diff.sh wmt_drv         # 单个子树
+Tools/ref_diff.sh --ids btif      # 标识符级差异：只看真正的 API/寄存器差异
+```
+
+`--ids` 是必需手段：本移植对若干文件做过整体重排/重缩进，纯行数差异会淹没真实差异。
+
+## 阶段 0/1 结果：结构对照
+
+| 子树 | 文件数（我们 / 基准）| 仅我们有 | 仅基准有 |
+|---|---|---|---|
+| `wmt_drv` | 114 / 114 | 无 | 无 |
+| `wlan_drv_gen3` | 198 / 196 | `os/linux/gl_cfg80211_compat.c`、`include/gl_cfg80211_compat.h` | 无 |
+| `common`（适配层）| 4 / 4 | 无 | 无 |
+| `btif` | 12 / 12 | `Kbuild` | `Makefile` |
+| `clkbuf_v1/mt6771` | 无（空桩）| — | `mtk_clkbuf_hw.c`（完整驱动）|
+
+**结构结论**：目录布局与 android10 一致（都用 `connectivity/wmt_drv/`）；
+差异只在 (a) 我们新增的 2 个 cfg80211 兼容文件，(b) 我们的 `btif/` 是**重写版**，
+(c) 我们完全没有 clkbuf 驱动（用空桩替代）。
+
+## 阶段 2 已定位的实质差异
+
+### 2.1 BTIF：**DMA cache 维护整段丢失**（高优先级，疑为抖动真因）
+
+基准 `btif_dma_plat.c` 的 TX 路径（约 895–925 行）在把数据 memcpy 进 vFIFO 后：
+
+```c
+/*make sure all data write to memory area tx vfifo locates*/
+mb();
+#ifdef CONFIG_ARM64
+__dma_flush_area((void *)p_buf, buf_len);
+#endif
+```
+
+RX 路径在 `mtk_btif.c:1150`：
+
+```c
+__dma_unmap_area((void *)p_buf, buf_len, DMA_FROM_DEVICE);
+```
+
+**我们两处都没有**：全树搜不到 `__dma_flush_area` / `__dma_unmap_area` / `dma_sync_single_*` /
+`dma_map_single`。也就是 BTIF DMA 的 TX 不清 cache、RX 不失效 cache。
+
+后果与本项目症状吻合：
+- 补丁下载主要靠 TX + 少量 ACK，短时间窗口内 cache 尚未被挤出 → 能跑通；
+- 固件握手 / driver-own 依赖 RX 读到 DMA 写入的真实数据 → **命中旧 cache 行则读不到**，
+  表现为「同一份代码有时成功、有时失败」（#805 成功 / #806、#807 失败）。
+
+**待实施修复（类别 A，6.18 等价写法）**：
+
+```c
+/* TX: 让设备看到刚写入的内存 */
+dma_sync_single_for_device(btif_dev, virt_to_phys(p_buf), buf_len, DMA_TO_DEVICE);
+/* RX: 让 CPU 看到设备写入的内存 */
+dma_sync_single_for_cpu(btif_dev, virt_to_phys(p_buf), buf_len, DMA_FROM_DEVICE);
+```
+
+需先确认 vFIFO 的物理地址与 `virt_to_phys()` 的一致性（若走 `dma_alloc_coherent` 则无需维护，
+但当前代码未见 coherent 分配，按需要维护处理）。
+
+### 2.2 wlan_drv_gen3：若干文件存在行为差异（待逐项判定）
+
+归一化后差异最大的文件：
+
+```
+92  os/linux/gl_proc.c          (多半是 proc 接口 API 适配，待确认)
+50  os/linux/gl_cfg80211.c
+49  os/linux/gl_kal.c
+47  os/linux/gl_init.c
+36  os/linux/hif/ahb_sdioLike/ahb_pdma.c
+36  os/linux/hif/ahb_sdioLike/ahb_cqdma.c
+31  os/linux/gl_p2p.c
+26  os/linux/hif/ahb_sdioLike/ahb.c
+19  nic/nic_pwr_mgt.c            (我们加的寄存器 dump)
+18  include/config.h             (开关差异，需逐项对照)
+```
+
+`include/config.h` 已知与基准不同的一项：`CFG_OVERRIDE_FW_START_ADDRESS`
+（基准 `0`，我们改成了 `1`）。该改动属类别 C，需重新证明或回退。
+
+### 2.3 wmt_drv：我们的自造开关（全部属类别 C，待逐项判定）
+
+`wmt_ic_soc.c` 481 行、`mt6771.c` 356 行、`mtk_wcn_consys_hw.c` 79 行差异几乎全部来自这些开关：
+
+```
+A3_ROMV4_HDR_LEN / A3_HOLD_DOWNLOAD_WINDOW / A3_PER_PATCH_RESET / A3_PATCH_SETTLE_MS
+A3_STP_RESYNC_AFTER_PATCH / A3_PATCH_BEST_EFFORT / A3_RESET_BEST_EFFORT
+A3_SKIP_PATCH_DOWNLOAD / A3_SKIP_MCUCLK_TABLE_4 / A3_SKIP_SET_CHIPID
+A3_SKIP_RF_CALIBRATION / A3_PPATCH_HDR_LEN / A3_STP_ENABLE_FULL_MODE / A3_STP_SET_READY
+A3_SW_INIT_BEST_EFFORT / A3_WIFI_PROBE_SETTLE_MS / A3_WIFI_PROBE_RETRIES
+a3_wlan_rails_on / a3_conn_bus_protect_release / PMIC writer / TOP2 有界等待
+```
+
+其中**有证据的仅两项**（类别 B，保留）：
+
+| 开关 | 证据 |
+|---|---|
+| `A3_PPATCH_HDR_LEN`（P 补丁保留头部）| 固件断言 `patch/sys_patch_bin_t.c:2371` 消失，固件不再 core dump |
+| `A3_STP_SET_READY` | 加入后 `nicpmSetDriverOwn` 首次成功（count=15），此前恒为 510+ 失败 |
+
+其余按计划逐个回退/重新证明。
+
+### 2.4 clkbuf：基准有完整驱动，我们只有空桩（类别 C）
+
+`clkbuf_v1/mt6771/mtk_clkbuf_hw.c` 在基准中负责 `CLK_BUF_CONN → XO_WCN`。
+我们 `include/mtk_clkbuf_ctl.h` 里 `clk_buf_ctrl()` 是空 inline，且**调用点被 `co_clock_type` 挡住**
+（基准也是 `return 0`，说明基准靠驱动 probe 时的默认状态）。
+
+## 下一步（按计划顺序）
+
+1. **修 2.1（BTIF DMA cache）** — 类别 A，最可能解释抖动，且不改变行为设计。
+2. 逐项处理 2.3 的类别 C 开关，恢复基准行为；保留两个类别 B 开关。
+3. 回退 `CFG_OVERRIDE_FW_START_ADDRESS` 到基准值，重新验证 FW 启动。
+4. 处理 clkbuf（2.4）：优先移植基准驱动的最小必要部分，而不是继续自己写寄存器。
+5. 每步走「构建 → 刷机 → 单次 bringup → 阶段标记核对」，结果追加到本文件。
+
+## 阶段标记（验收表）
+
+```
+CONSYS power on → ROM patch dwn（两片 ok）→ init_table_3 ok → sw_init 完成
+→ STP ready → DRIVER OWN → nicInitializeAdapter → FW download end
+→ Ready bit asserted → wlan0 → iw dev wlan0 scan
+```
