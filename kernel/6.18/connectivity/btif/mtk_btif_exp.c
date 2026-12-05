@@ -21,22 +21,24 @@
 
 /*---------------------------------Function----------------------------------*/
 
-p_mtk_btif btif_exp_srh_id(unsigned long u_id)
+struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id)
 {
 	int index = 0;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 	struct list_head *p_list = NULL;
 	struct list_head *tmp = NULL;
-	p_mtk_btif_user p_user = NULL;
+	struct _mtk_btif_user_ *p_user = NULL;
 
 	for (index = 0; (index < BTIF_PORT_NR) && (p_btif == NULL); index++) {
 		p_list = &(g_btif[index].user_list);
 		list_for_each(tmp, p_list) {
-			p_user = container_of(tmp, mtk_btif_user, entry);
+			p_user = container_of(tmp,
+					      struct _mtk_btif_user_,
+					      entry);
 			if (u_id == p_user->u_id) {
 				p_btif = p_user->p_btif;
 				BTIF_DBG_FUNC
-				    ("BTIF's user id(0x%p), p_btif(0x%p)\n",
+				    ("BTIF's user id(%lu), p_btif(0x%p)\n",
 				     p_user->u_id, p_btif);
 				break;
 			}
@@ -53,30 +55,32 @@ p_mtk_btif btif_exp_srh_id(unsigned long u_id)
 /*-----Normal Mode API declearation-------*/
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_open
-* DESCRIPTION
-*  open BTIF interface, will do BTIF module HW and SW initialization
-* PARAMETERS
-*  p_owner      [IN] pointer to owner who call this API,
-*                    currently there are 2 owner ("stp" or "btif_tester")
-*                    may use this module
-*  for "stp", BTIF will call rx callback function to route rx data to STP module
-*  for "stp_tester", BTIF will save rx data and wait for native process to access
-*  p_id            [IN] BTIF's user id will be put to this address
-* RETURNS
-*  int  0 = BTIF module initialization fail; negative = BTIF module initialization success
-*       if open success, value p_id will be the only identifier
-*       for user to access BTIF's other operations
-*       including read/write/dpidle_ctrl/rx_cb_retister
-*       this user id is only an identifier used for owner identification
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_open
+ * DESCRIPTION
+ *  open BTIF interface, will do BTIF module HW and SW initialization
+ * PARAMETERS
+ *  p_owner      [IN] pointer to owner who call this API,
+ *                    currently there are 2 owner ("stp" or "btif_tester")
+ *                    may use this module
+ *  for "stp", BTIF will call rx callback function to route rx data to STP
+ *  for "stp_tester", BTIF will save rx data and wait for native process
+ *                    to access
+ *  p_id            [IN] BTIF's user id will be put to this address
+ * RETURNS
+ *  int  0 = BTIF module initialization fail;
+ *       negative = BTIF module initialization success
+ *       if open success, value p_id will be the only identifier
+ *       for user to access BTIF's other operations
+ *       including read/write/dpidle_ctrl/rx_cb_retister
+ *       this user id is only an identifier used for owner identification
+ *****************************************************************************/
 int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 {
 	int i_ret = -1;
 	unsigned int index = 0;
-	p_mtk_btif_user p_new_user = NULL;
-	p_mtk_btif p_btif = &g_btif[index];
+	struct _mtk_btif_user_ *p_new_user = NULL;
+	struct _mtk_btif_ *p_btif = &g_btif[index];
 	struct list_head *p_user_list = &(p_btif->user_list);
 
 	BTIF_DBG_FUNC("++");
@@ -97,12 +101,14 @@ int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 
 /*check if btif is already opened or not, if yes, just return fail*/
 	if (!list_empty(p_user_list)) {
-		struct list_head *pos;
-		p_mtk_btif_user p_user;
+		struct list_head *pos = NULL;
+		struct _mtk_btif_user_ *p_user = NULL;
 
 		BTIF_ERR_FUNC("BTIF's user list is not empty\n");
 		list_for_each(pos, p_user_list) {
-			p_user = container_of(pos, mtk_btif_user, entry);
+			p_user = container_of(pos,
+					      struct _mtk_btif_user_,
+					      entry);
 			BTIF_INFO_FUNC("BTIF's user id(0x%lx), name(%s)\n",
 				       p_user->u_id, p_user->u_name);
 		}
@@ -110,14 +116,15 @@ int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 		BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
 		return E_BTIF_ALREADY_OPEN;
 	}
-	p_new_user = vmalloc(sizeof(mtk_btif_user));
+	p_new_user = vmalloc(sizeof(struct _mtk_btif_user_));
 
 	if (p_new_user != NULL) {
 		INIT_LIST_HEAD(&(p_new_user->entry));
 		p_new_user->enable = false;
 		p_new_user->p_btif = p_btif;
 		p_new_user->u_id = (unsigned long)p_new_user;
-		strncpy(p_new_user->u_name, p_owner, sizeof(p_new_user->u_name) - 1);
+		strncpy(p_new_user->u_name, p_owner,
+				sizeof(p_new_user->u_name) - 1);
 		p_new_user->u_name[sizeof(p_new_user->u_name) - 1] = '\0';
 		BTIF_DBG_FUNC("owner name:%s, recorded name:%s\n",
 			       p_owner, p_new_user->u_name);
@@ -140,7 +147,7 @@ int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 	} else {
 		*p_id = 0;
 		i_ret = -ENOMEM;
-		BTIF_ERR_FUNC("allocate memory for mtk_btif_user failed\n");
+		BTIF_ERR_FUNC("alloc memory struct _mtk_btif_user_ failed\n");
 	}
 	BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
 	BTIF_DBG_FUNC("--");
@@ -149,22 +156,22 @@ int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 EXPORT_SYMBOL(mtk_wcn_btif_open);
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_close
-* DESCRIPTION
-*  close BTIF interface, will do BTIF module HW and SW de-initialization
-*  once this API is called, p_btif should never be used by BTIF's user again
-* PARAMETERS
-*  u_id        [IN] BTIF's user id
-* RETURNS
-*  int     0 = succeed;
-*          others = fail,
-*          for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_close
+ * DESCRIPTION
+ *  close BTIF interface, will do BTIF module HW and SW de-initialization
+ *  once this API is called, p_btif should never be used by BTIF's user again
+ * PARAMETERS
+ *  u_id        [IN] BTIF's user id
+ * RETURNS
+ *  int     0 = succeed;
+ *          others = fail,
+ *          for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
 int mtk_wcn_btif_close(unsigned long u_id)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 	struct list_head *pos = NULL;
 	struct list_head *p_user_list = NULL;
 
@@ -180,8 +187,8 @@ int mtk_wcn_btif_close(unsigned long u_id)
 	}
 	p_user_list = &(p_btif->user_list);
 	list_for_each(pos, p_user_list) {
-		p_mtk_btif_user p_user =
-		    container_of(pos, mtk_btif_user, entry);
+		struct _mtk_btif_user_ *p_user =
+		    container_of(pos, struct _mtk_btif_user_, entry);
 
 		if (p_user->u_id == u_id) {
 			BTIF_INFO_FUNC
@@ -203,44 +210,44 @@ EXPORT_SYMBOL(mtk_wcn_btif_close);
 
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_write
-* DESCRIPTION
-*  send data throuth BTIF module
-*  there's no internal buffer to cache STP data in BTIF driver,
-*  if in DMA mode
-*  btif driver will check if there's enough space in vFIFO for data to send in DMA mode
-*    if yes, put data to vFIFO and return corresponding data length to caller
-*    if no, corresponding error code will be returned to called
-* PARAMETERS
-*  p_btif      [IN] pointer returned by mtk_wcn_btif_open
-*  p_buf       [IN] pointer to target data to send
-*  len         [IN] data length (should be less than 2014 bytes per STP package)
-*
-*  if in non-DMA mode, BTIF driver will try to write to THR of BTIF controller
-*  if btif driver detected that no space is available in Tx FIFO,
-*  will return E_BTIF_NO_SPACE, mostly something is wrong with BTIF or
-*  consys when this return value is returned
-* RETURNS
-*  int  positive: data length send through BTIF;
-*       negative: please see ENUM_BTIF_OP_ERROR_CODE
-*       E_BTIF_AGAIN (0) will be returned to caller
-*       if btif does not have enough vFIFO to send data,
-*       when caller get 0, he should wait for a moment
-*       (5~10ms maybe) and try a few times (maybe 10~20)
-*        if still get E_BTIF_AGAIN,
-*        should call BTIF's debug API and dump BTIF driver
-*        and BTIF/DMA register information to kernel log for debug
-*        E_BTIF_BAD_POINTER will be returned to caller
-*        if btif is not opened successfully before call this API
-*        E_BTIF_INVAL_PARAM will be returned if parameter is not valid
-
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_write
+ * DESCRIPTION
+ *  send data throuth BTIF module
+ *  there's no internal buffer to cache STP data in BTIF driver,
+ *  if in DMA mode
+ *  btif driver will check if there's enough space in vFIFO for data to send
+ *  in DMA mode
+ *    if yes, put data to vFIFO and return corresponding data length to caller
+ *    if no, corresponding error code will be returned to called
+ * PARAMETERS
+ *  p_btif      [IN] pointer returned by mtk_wcn_btif_open
+ *  p_buf       [IN] pointer to target data to send
+ *  len         [IN] data length (less than 2014 bytes per STP package)
+ *
+ *  if in non-DMA mode, BTIF driver will try to write to THR of BTIF controller
+ *  if btif driver detected that no space is available in Tx FIFO,
+ *  will return E_BTIF_NO_SPACE, mostly something is wrong with BTIF or
+ *  consys when this return value is returned
+ * RETURNS
+ *  int  positive: data length send through BTIF;
+ *       negative: please see ENUM_BTIF_OP_ERROR_CODE
+ *       E_BTIF_AGAIN (0) will be returned to caller
+ *       if btif does not have enough vFIFO to send data,
+ *       when caller get 0, he should wait for a moment
+ *       (5~10ms maybe) and try a few times (maybe 10~20)
+ *        if still get E_BTIF_AGAIN,
+ *        should call BTIF's debug API and dump BTIF driver
+ *        and BTIF/DMA register information to kernel log for debug
+ *        E_BTIF_BAD_POINTER will be returned to caller
+ *        if btif is not opened successfully before call this API
+ *        E_BTIF_INVAL_PARAM will be returned if parameter is not valid
+ *****************************************************************************/
 int mtk_wcn_btif_write(unsigned long u_id,
 		       const unsigned char *p_buf, unsigned int len)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	BTIF_DBG_FUNC("++");
 	p_btif = btif_exp_srh_id(u_id);
@@ -264,18 +271,18 @@ EXPORT_SYMBOL(mtk_wcn_btif_write);
 
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_read
-* DESCRIPTION
-*  read data from BTIF module
-* PARAMETERS
-*  p_btif     [IN] pointer returned by mtk_wcn_btif_open
-*  p_buf      [IN/OUT] pointer to buffer where rx data will be put
-*  max_len    [IN] max buffer length
-* RETURNS
-*  int   positive: data length read from BTIF;
-*        negative: please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_read
+ * DESCRIPTION
+ *  read data from BTIF module
+ * PARAMETERS
+ *  p_btif     [IN] pointer returned by mtk_wcn_btif_open
+ *  p_buf      [IN/OUT] pointer to buffer where rx data will be put
+ *  max_len    [IN] max buffer length
+ * RETURNS
+ *  int   positive: data length read from BTIF;
+ *        negative: please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
 int mtk_wcn_btif_read(unsigned long u_id,
 		      unsigned char *p_buf, unsigned int max_len)
 {
@@ -283,20 +290,21 @@ int mtk_wcn_btif_read(unsigned long u_id,
 }
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_dpidle_ctrl
-* DESCRIPTION
-*  control if BTIF module allow system enter deepidle state or not
-* PARAMETERS
-*  p_btif      [IN] pointer returned by mtk_wcn_btif_open
-*  en_flag    [IN] one of ENUM_BTIF_DPIDLE_CTRL
-* RETURNS
-*  int          always return 0
-*****************************************************************************/
-int mtk_wcn_btif_dpidle_ctrl(unsigned long u_id, ENUM_BTIF_DPIDLE_CTRL en_flag)
+ * FUNCTION
+ *  mtk_wcn_btif_dpidle_ctrl
+ * DESCRIPTION
+ *  control if BTIF module allow system enter deepidle state or not
+ * PARAMETERS
+ *  p_btif      [IN] pointer returned by mtk_wcn_btif_open
+ *  en_flag     [IN] one of enum _ENUM_BTIF_DPIDLE_
+ * RETURNS
+ *  int          always return 0
+ *****************************************************************************/
+int mtk_wcn_btif_dpidle_ctrl(unsigned long u_id,
+			     enum _ENUM_BTIF_DPIDLE_ en_flag)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -314,23 +322,23 @@ EXPORT_SYMBOL(mtk_wcn_btif_dpidle_ctrl);
 
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_rx_cb_register
-* DESCRIPTION
-*  register rx callback function to BTIF module by btif user
-* PARAMETERS
-*  p_btif  [IN] pointer returned by mtk_wcn_btif_open
-*  rx_cb  [IN] pointer to stp rx handler callback function,
-*            should be comply with MTK_WCN_BTIF_RX_CB
-* RETURNS
-*  int      0 = succeed;
-*           others = fail, for detailed information,
-*           please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_rx_cb_register
+ * DESCRIPTION
+ *  register rx callback function to BTIF module by btif user
+ * PARAMETERS
+ *  p_btif  [IN] pointer returned by mtk_wcn_btif_open
+ *  rx_cb   [IN] pointer to stp rx handler callback function,
+ *               should be comply with MTK_WCN_BTIF_RX_CB
+ * RETURNS
+ *  int      0 = succeed;
+ *           others = fail, for detailed information,
+ *           please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
 int mtk_wcn_btif_rx_cb_register(unsigned long u_id, MTK_WCN_BTIF_RX_CB rx_cb)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -344,21 +352,22 @@ int mtk_wcn_btif_rx_cb_register(unsigned long u_id, MTK_WCN_BTIF_RX_CB rx_cb)
 EXPORT_SYMBOL(mtk_wcn_btif_rx_cb_register);
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_wakeup_consys
-* DESCRIPTION
-*  once sleep command is sent to con sys,
-*  should call this API before send wakeup command
-*  to make con sys aware host want to send data to consys
-* PARAMETERS
-*  p_btif      [IN] pointer returned by mtk_wcn_btif_open
-* RETURNS
-*  int          0 = succeed; others = fail, for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
+ * FUNCTION
+ *  mtk_wcn_btif_wakeup_consys
+ * DESCRIPTION
+ *  once sleep command is sent to con sys,
+ *  should call this API before send wakeup command
+ *  to make con sys aware host want to send data to consys
+ * PARAMETERS
+ *  p_btif      [IN] pointer returned by mtk_wcn_btif_open
+ * RETURNS
+ *  int          0 = succeed; others = fail, for detailed information,
+ *                                           please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
 int mtk_wcn_btif_wakeup_consys(unsigned long u_id)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -378,25 +387,26 @@ EXPORT_SYMBOL(mtk_wcn_btif_wakeup_consys);
 /***************Debug Purpose API declearation**********/
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_loopback_ctrl
-* DESCRIPTION
-*  enable/disable BTIF internal loopback function,
-*  when this function is enabled data send to btif
-*  will be received by btif itself
-*  only for debug purpose, should never use this function in normal mode
-* PARAMETERS
-*  p_btif      [IN] pointer returned by mtk_wcn_btif_open
-*  enable     [IN] loopback mode control flag, enable or disable,
-*  shou be one of ENUM_BTIF_LPBK_MODE
-* RETURNS
-*  int          0 = succeed;
-*  others = fail, for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
-int mtk_wcn_btif_loopback_ctrl(unsigned long u_id, ENUM_BTIF_LPBK_MODE enable)
+ * FUNCTION
+ *  mtk_wcn_btif_loopback_ctrl
+ * DESCRIPTION
+ *  enable/disable BTIF internal loopback function,
+ *  when this function is enabled data send to btif
+ *  will be received by btif itself
+ *  only for debug purpose, should never use this function in normal mode
+ * PARAMETERS
+ *  p_btif      [IN] pointer returned by mtk_wcn_btif_open
+ *  enable      [IN] loopback mode control flag, enable or disable,
+ *  shou be one of enum _ENUM_BTIF_LPBK_MODE_
+ * RETURNS
+ *  int          0 = succeed;
+ *  others = fail, for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
+int mtk_wcn_btif_loopback_ctrl(unsigned long u_id,
+			       enum _ENUM_BTIF_LPBK_MODE_ enable)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -410,26 +420,27 @@ int mtk_wcn_btif_loopback_ctrl(unsigned long u_id, ENUM_BTIF_LPBK_MODE enable)
 EXPORT_SYMBOL(mtk_wcn_btif_loopback_ctrl);
 
 /*****************************************************************************
-* FUNCTION
-*  mtk_wcn_btif_logger_ctrl
-* DESCRIPTION
-*  control BTIF logger function's behavior
-* PARAMETERS
-*  p_btif      [IN] pointer returned by mtk_wcn_btif_open
-*  flag         [IN] should be one of ENUM_BTIF_DBG_ID
-*                      BTIF_DISABLE_LOGGER  - disable btif logger
-*                      BTIF_ENABLE_LOGGER   - enable btif logger
-*                      BTIF_DUMP_LOG           - dump log logged by btif
-*                      BTIF_CLR_LOG             - clear btif log buffer
-*                      BTIF_DUMP_BTIF_REG   - dump btif controller's register
-*                      BTIF_DUMP_DMA_REG   - dump DMA controller's register
-* RETURNS
-*  int          0 = succeed; others = fail, for detailed information, please see ENUM_BTIF_OP_ERROR_CODE
-*****************************************************************************/
-int mtk_wcn_btif_dbg_ctrl(unsigned long u_id, ENUM_BTIF_DBG_ID flag)
+ * FUNCTION
+ *  mtk_wcn_btif_logger_ctrl
+ * DESCRIPTION
+ *  control BTIF logger function's behavior
+ * PARAMETERS
+ *  p_btif      [IN] pointer returned by mtk_wcn_btif_open
+ *  flag        [IN] should be one of enum _ENUM_BTIF_DBG_ID_
+ *                      BTIF_DISABLE_LOGGER  - disable btif logger
+ *                      BTIF_ENABLE_LOGGER   - enable btif logger
+ *                      BTIF_DUMP_LOG           - dump log logged by btif
+ *                      BTIF_CLR_LOG             - clear btif log buffer
+ *                      BTIF_DUMP_BTIF_REG   - dump btif controller's register
+ *                      BTIF_DUMP_DMA_REG   - dump DMA controller's register
+ * RETURNS
+ *  int          0 = succeed; others = fail, for detailed information,
+ *                                           please see ENUM_BTIF_OP_ERROR_CODE
+ *****************************************************************************/
+int mtk_wcn_btif_dbg_ctrl(unsigned long u_id, enum _ENUM_BTIF_DBG_ID_ flag)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -497,7 +508,7 @@ bool mtk_wcn_btif_parser_wmt_evt(unsigned long u_id,
 	const char *sub_str, unsigned int str_len)
 {
 	bool b_ret = false;
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
@@ -515,7 +526,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_parser_wmt_evt);
 int btif_open_no_id(void)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = btif_open(p_btif);
 
@@ -530,7 +541,7 @@ int btif_open_no_id(void)
 int btif_close_no_id(void)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = btif_close(p_btif);
 
@@ -544,7 +555,7 @@ int btif_close_no_id(void)
 int btif_write_no_id(const unsigned char *p_buf, unsigned int len)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	BTIF_DBG_FUNC("++");
 
@@ -562,10 +573,10 @@ int btif_write_no_id(const unsigned char *p_buf, unsigned int len)
 	return i_ret;
 }
 
-int btif_dpidle_ctrl_no_id(ENUM_BTIF_DPIDLE_CTRL en_flag)
+int btif_dpidle_ctrl_no_id(enum _ENUM_BTIF_DPIDLE_ en_flag)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	if (en_flag == BTIF_DPIDLE_DISABLE)
 		i_ret = btif_exit_dpidle(p_btif);
@@ -578,7 +589,7 @@ int btif_dpidle_ctrl_no_id(ENUM_BTIF_DPIDLE_CTRL en_flag)
 int btif_wakeup_consys_no_id(void)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 /*i_ret = hal_btif_raise_wak_sig(p_btif->p_btif_info);*/
 	i_ret = btif_raise_wak_signal(p_btif);
@@ -586,10 +597,10 @@ int btif_wakeup_consys_no_id(void)
 	return i_ret;
 }
 
-int btif_loopback_ctrl_no_id(ENUM_BTIF_LPBK_MODE enable)
+int btif_loopback_ctrl_no_id(enum _ENUM_BTIF_LPBK_MODE_ enable)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret =
 	    btif_lpbk_ctrl(p_btif, enable == BTIF_LPBK_ENABLE ? true : false);
@@ -597,10 +608,10 @@ int btif_loopback_ctrl_no_id(ENUM_BTIF_LPBK_MODE enable)
 	return i_ret;
 }
 
-int btif_dbg_ctrl_no_id(ENUM_BTIF_DBG_ID flag)
+int btif_dbg_ctrl_no_id(enum _ENUM_BTIF_DBG_ID_ flag)
 {
 	int i_ret = -1;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = 0;
 	switch (flag) {
@@ -718,9 +729,8 @@ int mtk_btif_exp_write_stress_test(unsigned int length, unsigned int max_loop)
 		BTIF_INFO_FUNC("mtk_wcn_btif_write left loop:%d, i_ret:%d\n",
 				   loop, i_ret);
 		if (i_ret != buf_len) {
-			BTIF_INFO_FUNC
-				("mtk_wcn_btif_write failed, target len %d, sent len: %d\n",
-				 buf_len, i_ret);
+			BTIF_INFO_FUNC("target len %d, sent len: %d\n",
+					buf_len, i_ret);
 			break;
 		}
 		buf_len--;
@@ -734,7 +744,7 @@ int mtk_btif_exp_write_stress_test(unsigned int length, unsigned int max_loop)
 int mtk_btif_exp_suspend_test(void)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = _btif_suspend(p_btif);
 	return i_ret;
@@ -743,7 +753,7 @@ int mtk_btif_exp_suspend_test(void)
 int mtk_btif_exp_restore_noirq_test(void)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = _btif_restore_noirq(p_btif);
 	return i_ret;
@@ -752,7 +762,7 @@ int mtk_btif_exp_restore_noirq_test(void)
 int mtk_btif_exp_clock_ctrl(int en)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = btif_clock_ctrl(p_btif, en);
 	return i_ret;
@@ -761,7 +771,7 @@ int mtk_btif_exp_clock_ctrl(int en)
 int mtk_btif_exp_resume_test(void)
 {
 	int i_ret = 0;
-	p_mtk_btif p_btif = &g_btif[0];
+	struct _mtk_btif_ *p_btif = &g_btif[0];
 
 	i_ret = _btif_resume(p_btif);
 	return i_ret;
@@ -792,7 +802,7 @@ void mtk_btif_read_cpu_sw_rst_debug_exp(void)
 
 int mtk_btif_exp_rx_has_pending_data(unsigned long u_id)
 {
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 	int has_pending_data = 0;
 
 	p_btif = btif_exp_srh_id(u_id);
@@ -802,9 +812,12 @@ int mtk_btif_exp_rx_has_pending_data(unsigned long u_id)
 	}
 
 	/* Lock the data path to ensure that the current data path is
-	 * not processing data
+	 * not processing data. If fail to get lock, it means rx data
+	 * path is busy and we assume there has pending data to avoid
+	 * thread is blocked here.
 	 */
-	btif_rx_data_path_lock(p_btif);
+	if (btif_rx_data_path_lock(p_btif))
+		return 1;
 
 	has_pending_data = btif_rx_buf_has_pending_data(p_btif);
 	if (has_pending_data == 0)
@@ -817,7 +830,7 @@ EXPORT_SYMBOL(mtk_btif_exp_rx_has_pending_data);
 
 int mtk_btif_exp_tx_has_pending_data(unsigned long u_id)
 {
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 	if (p_btif == NULL) {
@@ -831,7 +844,7 @@ EXPORT_SYMBOL(mtk_btif_exp_tx_has_pending_data);
 
 struct task_struct *mtk_btif_exp_rx_thread_get(unsigned long u_id)
 {
-	p_mtk_btif p_btif = NULL;
+	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 	if (p_btif == NULL) {
