@@ -37,7 +37,10 @@
 #include <connectivity_build_in_adapter.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
-#include <linux/io.h>		/* ioremap/readl/writel for the CONN bus protect */
+#include <linux/io.h>
+
+extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
+		/* ioremap/readl/writel for the CONN bus protect */
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
 #include "osal_typedef.h"
@@ -533,6 +536,19 @@ static VOID a3_wlan_rails_on(VOID)
 		WMT_PLAT_PR_INFO("a3: vcn33_wifi on=%d\n", regulator_is_enabled(reg_VCN33_WIFI));
 	} else {
 		WMT_PLAT_PR_ERR("a3: vcn33_wifi not resolved\n");
+	}
+	/*
+	 * Switch the VCN33 LDO to hardware mode so SPM can turn the A-die rail on by itself.
+	 *
+	 * Vendor comment for this exact step: "switch WIFI PALDO control from SW mode to HW mode:
+	 * 0x418[14] --> 0x1", followed by RG_LDO_VCN33_HW0_OP_CFG = 0. Without it the LDO only follows the
+	 * regulator framework's software enable, the A-die rail is never driven by SPM, the TOP2 ack never
+	 * asserts and the WLAN side never becomes ready.
+	 */
+	{
+		INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x418, (1 << 14), (1 << 14));
+
+		WMT_PLAT_PR_INFO("a3: vcn33 hw mode (0x418[14]=1) ret %d\n", a3_ret);
 	}
 #endif
 }

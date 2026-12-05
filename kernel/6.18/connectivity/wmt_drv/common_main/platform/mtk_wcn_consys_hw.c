@@ -267,6 +267,24 @@ static VOID mtk_wcn_get_regmap(struct platform_device *pdev)
 		WMT_PLAT_PR_INFO("get regmap fail\n");
 	}
 }
+
+/*
+ * [port 6.18] Write a PMIC register through the regmap obtained above.
+ *
+ * The vendor's KERNEL_pmic_set_register_value() bottoms out in a no-op stub in this port
+ * (common/connectivity_build_in_adapter.c), so every PMIC register write in this driver is silently
+ * dropped. The one that matters for Wi-Fi is the VCN33 hardware-mode switch, which is what allows SPM to
+ * drive the A-die rail on its own: with the LDO left in software mode the CONN power ack asserts but the
+ * TOP2/A-die ack never does, the WLAN block reports its chip id and POR yet never becomes ready, and
+ * nicpmSetDriverOwn() fails.
+ */
+INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val)
+{
+	if (!g_regmap)
+		return -1;
+	return regmap_update_bits(g_regmap, reg, mask, val);
+}
+EXPORT_SYMBOL(mtk_wcn_consys_pmic_update_bits);
 #endif
 
 static INT32 wmt_allocate_connsys_emi(struct platform_device *pdev)

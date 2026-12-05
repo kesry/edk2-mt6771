@@ -156,6 +156,25 @@ function wireConsys(root) {
   // byte-for-byte copy of what the 6.12 kernel boots with.
   if (process.env.NO_CONSYS_WIRING === "1") return "skipped (NO_CONSYS_WIRING=1)";
   const consys = findPath(root, ["consys@18070000"]);
+  /*
+   * Point consys at the PMIC so WMT can reach its registers.
+   *
+   * mtk_wcn_get_regmap() looks up of_parse_phandle(dev->of_node, "pmic", 0) and stores that device's
+   * regmap; without the property it prints "get pmic_node fail" and every PMIC register write in this
+   * driver silently does nothing. That includes the VCN33 hardware-mode switch the vendor comment
+   * describes ("switch WIFI PALDO control from SW mode to HW mode: 0x418[14] -> 1"), which is what lets
+   * SPM drive the A-die rail - the difference between the CONN power ack asserting (it does) and the
+   * TOP2/A-die ack asserting (it never does on this port).
+   */
+  const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+  if (pmic) {
+    const ph = phandleOf(pmic);
+    if (ph !== null) {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(ph, 0);
+      setProp(consys, "pmic", b);
+    }
+  }
   if (!consys) return "no consys node";
 
   // The LK tree carries the PMIC regulators the way the vendor driver wanted
