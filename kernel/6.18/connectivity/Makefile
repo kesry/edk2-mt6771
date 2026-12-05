@@ -35,7 +35,9 @@ obj-y += $(MODULE_NAME).o
 $(MODULE_NAME)-objs += common/connectivity_build_in_adapter.o
 $(MODULE_NAME)-objs += common/wmt_build_in_adapter.o
 
-export CONFIG_WLAN_DRV_BUILD_IN=y
+# [port 6.18] The WLAN driver is built as a module (see the MODULAR WLAN note further down), so
+# this is no longer forced on globally. The built-in parts that still test it set it themselves;
+# leaving it unset for wlan_drv_gen3 makes its Makefile take the obj-m branch.
 # [port 6.18] Pin the chip explicitly.
 #
 # wlan_drv_gen3/Makefile picks the WiFi HIF directory with

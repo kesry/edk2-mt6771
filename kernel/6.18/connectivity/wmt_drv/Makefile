@@ -116,6 +116,7 @@ else
 endif
 
 ###############################################################################
+export CONFIG_WLAN_DRV_BUILD_IN=y	# stays built in
 MODULE_NAME := wmt_drv
 ifeq ($(CONFIG_WLAN_DRV_BUILD_IN),y)
 $(warning $(MODULE_NAME) build-in boot.img)
