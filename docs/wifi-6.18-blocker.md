@@ -652,3 +652,62 @@ HifAhbPltmProbe                      ← 回调注册
 如果 `HifAhbPltmProbe` 仍不出现，下一处要查的是 `platform_driver_register(&MtkAhbPltmDriver)`
 是否执行（它在 `glRegisterBus()` 里，`ahb.c:219`）、以及 DT 的 `wifi@180f0000`
 （`compatible = "mediatek,wifi"`，已确认与 `apwifi_of_ids` 匹配）。
+
+---
+
+## 17. 进展续：`wlanAdapterStart` 已执行，WLAN HIF 活了（2026-12-05 18:00，run #789）
+
+### 17.1 修好 AHB HIF 之后的变化
+
+| 指标 | #787（SDIO HIF）| #789（AHB HIF）|
+|---|---|---|
+| `HifAhbPltmProbe` | 无 | 有（AHB 平台驱动绑定）|
+| `null pointer mtk_wcn_wlan_probe` | 有 | **消失** |
+| `wlanAdapterStart` | 从未执行 | **执行** |
+| `MCR_WCIR`(0x180f0000) | `0x00000000` | **`0x10000804`**（WLAN 块活了）|
+| `wlan0` | 无 | 无（还差最后一步）|
+
+**构建层证据**：`#789` 的 kernel 日志编了
+`hif/ahb_sdioLike/{arm,ahb,sdio_bus_driver,ahb_cqdma}.o`，`hif/sdio` 为 0。
+
+### 17.2 当前卡点：ROM 的 driver-own 握手
+
+```
+[wlan] wlanAdapterStart:(INIT ERROR) nicpmSetDriverOwn() failed!
+```
+
+`nicpmSetDriverOwn()`（`nic/nic_pwr_mgt.c:167`）的实现：
+
+```c
+#define MCR_WHLPCR              0x0004      /* AP 0x180f0004 */
+#define WHLPCR_FW_OWN_REQ_SET   BIT(8)
+...
+while (1) {
+    HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4RegValue);
+    if (u4RegValue & WHLPCR_FW_OWN_REQ_SET) { ... break; }   /* 拿到 driver own */
+    else if (超时/总线错误/NoAck)  { 失败 }
+}
+```
+
+寄存器偏移与头文件一致（gen3 系列统一用 `include/nic/mt6630_reg.h`，原厂同样如此），
+所以不是偏移写错，而是 **WHLPCR 的 own 位没有按预期变化**。
+
+### 17.3 需要的现场数据
+
+```sh
+# WLAN HIF 寄存器窗口
+for off in 0 4 8 c 10 14 18 1c 20 24; do
+  printf "0x180f00%02x = " $off; busybox devmem $((0x180f0000+off)) 32
+done
+# CONSYS 侧
+busybox devmem 0x18070000 32
+busybox devmem 0x1000632c 32
+```
+
+判读：
+
+| 观察 | 含义 |
+|---|---|
+| WHLPCR(0x180f0004) bit8 始终 0 且其它位也全 0 | WLAN 块的时钟/电源没开（需要在 CONSYS 侧补 WLAN 的 power/clock 位）|
+| WHLPCR 有其它位在变但 bit8 不置 | ROM 在跑但 own 握手语义不对（查 MHCR/WFCR 相关位）|
+| WCIR 的 bit 有变化 | WLAN 固件/ROM 状态机在推进 |
