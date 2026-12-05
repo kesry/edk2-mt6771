@@ -59,6 +59,12 @@ static void btif_dma_unmap_area(void *p_va, unsigned int len, int dir)
 /*-----------static function declearation----------------*/
 static int mtk_btif_probe(struct platform_device *pdev);
 static int mtk_btif_remove(struct platform_device *pdev);
+
+/* [port 6.18] platform_driver.remove returns void since 6.11. */
+static void mtk_btif_remove_void(struct platform_device *pdev)
+{
+	mtk_btif_remove(pdev);
+}
 static int mtk_btif_suspend(struct platform_device *pdev, pm_message_t state);
 static int mtk_btif_resume(struct platform_device *pdev);
 static int mtk_btif_drv_resume(struct device *dev);
@@ -243,7 +249,7 @@ const struct dev_pm_ops mtk_btif_drv_pm_ops = {
 
 struct platform_driver mtk_btif_dev_drv = {
 	.probe = mtk_btif_probe,
-	.remove = mtk_btif_remove,
+	.remove = mtk_btif_remove_void,
 #ifdef CONFIG_PM
 	.suspend = mtk_btif_suspend,
 	.resume = mtk_btif_resume,
@@ -535,7 +541,7 @@ static int btif_chrdev_init(void)
 	}
 	BTIF_INFO_FUNC("add btif dev to kernel succeed\n");
 
-	p_btif_class = class_create(THIS_MODULE, p_btif_dev_name);
+	p_btif_class = class_create(p_btif_dev_name);
 	if (IS_ERR(p_btif_class)) {
 		BTIF_ERR_FUNC("error happened when doing class_create\n");
 		unregister_chrdev_region(btif_dev, 1);
