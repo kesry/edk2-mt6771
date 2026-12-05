@@ -39,8 +39,14 @@ STAGING=0
 SERVICE=a3-wifi.service
 BIN_DST="${ROOT}usr/sbin/a3wcn"
 UNIT_DST="${ROOT}etc/systemd/system/$SERVICE"
-WANTS_DIR="${ROOT}etc/systemd/system/sysinit.target.wants"
+# The unit is WantedBy=multi-user.target: a WiFi power-on takes tens of seconds, so it waits
+# until the system is up instead of blocking sysinit, and NetworkManager simply sees wlan0
+# appear a moment later.
+WANTS_DIR="${ROOT}etc/systemd/system/multi-user.target.wants"
 WANTS_LINK="$WANTS_DIR/$SERVICE"
+# Earlier releases enabled the unit from sysinit.target.wants; that symlink has to go, or the
+# old ordering keeps running on systems that upgrade in place.
+LEGACY_WANTS_LINK="${ROOT}etc/systemd/system/sysinit.target.wants/$SERVICE"
 FW_CHECK="${ROOT}lib/firmware/WMT_SOC.cfg"
 
 START=1
@@ -82,7 +88,7 @@ if [ "$ACTION" = uninstall ]; then
     systemctl stop "$SERVICE" 2>/dev/null || true
     systemctl disable "$SERVICE" 2>/dev/null || true
   fi
-  rm -f "$WANTS_LINK" "$UNIT_DST" "$BIN_DST"
+  rm -f "$WANTS_LINK" "$LEGACY_WANTS_LINK" "$UNIT_DST" "$BIN_DST"
   if have_systemd; then systemctl daemon-reload || true; fi
   say "removed $BIN_DST, $UNIT_DST and the enable symlink"
   say "firmware under /lib/firmware belongs to the kernel bundle and was left alone"
@@ -146,6 +152,7 @@ fi
 # systemd wiring: enable is idempotent, the symlink is recreated only if wrong
 # ---------------------------------------------------------------------------
 if have_systemd; then
+  rm -f "$LEGACY_WANTS_LINK"
   mkdir -p "$WANTS_DIR"
   if [ -L "$WANTS_LINK" ]; then
     current=$(readlink "$WANTS_LINK" || true)

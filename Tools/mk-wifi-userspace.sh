@@ -113,7 +113,7 @@ service is stopped before the files it uses are replaced.
 | path | purpose |
 |---|---|
 | /usr/sbin/a3wcn | loader + launcher + power switch (static aarch64, no cgo) |
-| /etc/systemd/system/a3-wifi.service | runs `a3wcn bringup` before sysinit |
+| /etc/systemd/system/a3-wifi.service | runs `a3wcn bringup` at multi-user |
 
 ## Requirements
 

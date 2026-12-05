@@ -1719,8 +1719,21 @@ static const struct net_device_ops wlan_netdev_ops = {
 static UINT_8 wlanNvramBufHandler(PVOID ctx, const CHAR *buf, UINT_16 length)
 {
 	DBGLOG(INIT, INFO, "buf = %p, length = %u\n", buf, length);
-	if (buf == NULL || length <= 0 || length != sizeof(g_aucNvram))
+	if (buf == NULL || length <= 0)
 		return -EINVAL;
+	if (length != sizeof(g_aucNvram)) {
+		/*
+		 * [port 6.18] Say so instead of failing silently.
+		 *
+		 * This image is the per-device calibration record: MAC, country code, TX power table and the
+		 * 5G capability flag. The driver accepts it only at exactly sizeof(g_aucNvram) bytes, and a
+		 * silent -EINVAL here is indistinguishable in the log from "no NVRAM at all":
+		 * fgNvramAvailable stays 0, the driver falls back to a random MAC and 2.4 GHz only.
+		 */
+		DBGLOG(INIT, ERROR, "nvram image size mismatch: got %u, driver needs %zu\n",
+		       length, sizeof(g_aucNvram));
+		return -EINVAL;
+	}
 
 	if (copy_from_user(g_aucNvram, buf, length)) {
 		DBGLOG(INIT, ERROR, "copy nvram fail\n");
