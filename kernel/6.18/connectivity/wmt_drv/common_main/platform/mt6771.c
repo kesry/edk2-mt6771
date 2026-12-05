@@ -38,7 +38,9 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/io.h>
-#include <linux/module.h>	/* module_param for the a3_clk_mode experiment */		/* ioremap/readl/writel for the CONN bus protect */
+#include <linux/module.h>
+#include <linux/proc_fs.h>
+#include <linux/uaccess.h>	/* module_param for the a3_clk_mode experiment */		/* ioremap/readl/writel for the CONN bus protect */
 #include <linux/memblock.h>
 #include <linux/platform_device.h>
 #include "osal_typedef.h"
@@ -603,6 +605,66 @@ MODULE_PARM_DESC(a3_clk_mode, "A3 DCXO experiment: 0 off, 1 dcxo_en bit1, 2 cw00
 #define A3_XO_EXTBUF2_MASK	0x3
 #define A3_XO_EXTBUF2_SHIFT	3
 
+/*
+ * [port 6.18] /proc/a3_wcn_dbg - set the DCXO experiment at runtime.
+ *
+ * Changing a kernel command line means rebuilding and reflashing the ESP on this device, and every
+ * a3wcn bringup powers CONSYS on again anyway. So the mode is a runtime value: write it, run one
+ * bringup, and the experiment applies on that power-on.
+ *
+ *   echo 0 > /proc/a3_wcn_dbg     nothing
+ *   echo 1 > /proc/a3_wcn_dbg     DCXO_ENABLE bit 1 only
+ *   echo 2 > /proc/a3_wcn_dbg     CW00 XO_EXTBUF2 mode field only
+ *   echo 3 > /proc/a3_wcn_dbg     both
+ *   cat /proc/a3_wcn_dbg          current value
+ */
+static ssize_t a3_wcn_dbg_read(struct file *file, char __user *ubuf,
+			       size_t len, loff_t *off)
+{
+	char buf[32];
+	int n;
+
+	if (*off)
+		return 0;
+	n = scnprintf(buf, sizeof(buf), "mode=%d\n", a3_clk_mode);
+	if (n > len)
+		return -EINVAL;
+	if (copy_to_user(ubuf, buf, n))
+		return -EFAULT;
+	*off += n;
+	return n;
+}
+
+static ssize_t a3_wcn_dbg_write(struct file *file, const char __user *ubuf,
+				size_t len, loff_t *off)
+{
+	char buf[16];
+	int val;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+	a3_clk_mode = val;
+	WMT_PLAT_PR_INFO("a3: dcxo mode set to %d (applies on the next power-on)\n", val);
+	return len;
+}
+
+static const struct proc_ops a3_wcn_dbg_fops = {
+	.proc_read = a3_wcn_dbg_read,
+	.proc_write = a3_wcn_dbg_write,
+};
+
+static int __init a3_wcn_dbg_init(void)
+{
+	proc_create("a3_wcn_dbg", 0644, NULL, &a3_wcn_dbg_fops);
+	return 0;
+}
+late_initcall(a3_wcn_dbg_init);
+
 static void a3_dcxo_experiment(void)
 {
 	void __iomem *pwrap;
@@ -685,14 +747,7 @@ static VOID a3_wlan_rails_on(VOID)
 	 * applied its boot defaults, and that driver does not exist in mainline. So the same three writes are
 	 * issued here - which is what actually gives the A-die its 26 MHz.
 	 */
-	{
-		static bool a3_clk_done;
-
-		if (!a3_clk_done) {
-			a3_dcxo_experiment();
-			a3_clk_done = true;
-		}
-	}
+	a3_dcxo_experiment();
 
 	/*
 	 * [port 6.18] Put the VCN33 LDO in hardware mode, the way the vendor does.
