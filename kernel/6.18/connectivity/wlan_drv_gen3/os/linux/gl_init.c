@@ -39,6 +39,8 @@
 #include "gl_wext.h"
 #include "gl_cfg80211.h"
 #include "precomp.h"
+#include <linux/proc_fs.h>
+#include <linux/uaccess.h>
 #if CFG_SUPPORT_AGPS_ASSIST
 #include "gl_kal.h"
 #endif
@@ -781,6 +783,85 @@ static int wlanSetMacAddress(struct net_device *ndev, void *addr)
 * \return (none)
 */
 /*----------------------------------------------------------------------------*/
+/*
+ * [port 6.18] Force the 5 GHz capability flags while the NVRAM record is investigated.
+ *
+ * 5 GHz is gated by two bytes inside the per-device NVRAM record:
+ *
+ *   if (prRegInfo->ucEnable5GBand) {
+ *           if (prAdapter->fgIsHw5GBandDisabled || prRegInfo->ucSupport5GBand == 0)
+ *                   prAdapter->fgEnable5GBand = FALSE;
+ *           else
+ *                   prAdapter->fgEnable5GBand = TRUE;
+ *   } else
+ *           prAdapter->fgEnable5GBand = FALSE;
+ *
+ * The image this board has carries a zero country code, and without a valid record the driver
+ * falls back to a random MAC and 2.4 GHz only. Rather than guess the byte offsets inside a packed
+ * 1026-byte structure, the flags are forced here at the point where they are consumed: if the sticky
+ * decision is right, 5 GHz works and the record can be fixed afterwards; if it is not, nothing about
+ * 2.4 GHz changes.
+ *
+ *   cat /proc/a3_force5g      force=1 (default)
+ *   echo 0 > /proc/a3_force5g disable it for the next bringup
+ */
+static int a3_force5g = 1;
+
+static void a3_apply_5g_override(P_REG_INFO_T prRegInfo)
+{
+	if (!a3_force5g || !prRegInfo)
+		return;
+	DBGLOG(INIT, WARN, "a3_force5g: ucEnable5GBand %u->1, ucSupport5GBand %u->1\n",
+	       prRegInfo->ucEnable5GBand, prRegInfo->ucSupport5GBand);
+	prRegInfo->ucEnable5GBand = 1;
+	prRegInfo->ucSupport5GBand = 1;
+}
+
+static ssize_t a3_force5g_read(struct file *file, char __user *ubuf, size_t len, loff_t *off)
+{
+	char buf[24];
+	int n;
+
+	if (*off)
+		return 0;
+	n = scnprintf(buf, sizeof(buf), "force=%d\n", a3_force5g);
+	if (n > len)
+		return -EINVAL;
+	if (copy_to_user(ubuf, buf, n))
+		return -EFAULT;
+	*off += n;
+	return n;
+}
+
+static ssize_t a3_force5g_write(struct file *file, const char __user *ubuf,
+				size_t len, loff_t *off)
+{
+	char buf[16];
+	int val;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (kstrtoint(buf, 0, &val))
+		return -EINVAL;
+	a3_force5g = val;
+	DBGLOG(INIT, WARN, "a3_force5g set to %d (next bringup)\n", val);
+	return len;
+}
+
+static const struct proc_ops a3_force5g_fops = {
+	.proc_read = a3_force5g_read,
+	.proc_write = a3_force5g_write,
+};
+
+static int __init a3_force5g_init(void)
+{
+	proc_create("a3_force5g", 0644, NULL, &a3_force5g_fops);
+	return 0;
+}
+late_initcall(a3_force5g_init);
 static void glLoadNvram(IN P_GLUE_INFO_T prGlueInfo, OUT P_REG_INFO_T prRegInfo)
 {
 	UINT_32 i, j;
@@ -797,6 +878,7 @@ static void glLoadNvram(IN P_GLUE_INFO_T prGlueInfo, OUT P_REG_INFO_T prRegInfo)
 	prGlueInfo->fgNvramAvailable = fgNvramAvailable;
 	if (!prGlueInfo->fgNvramAvailable) {
 		DBGLOG(INIT, WARN, "Nvram not available\n");
+		a3_apply_5g_override(prRegInfo);
 		return;
 	}
 
@@ -907,6 +989,8 @@ static void glLoadNvram(IN P_GLUE_INFO_T prGlueInfo, OUT P_REG_INFO_T prRegInfo)
 		prRegInfo->prNvramSettings = (P_WIFI_CFG_PARAM_STRUCT)&prRegInfo->aucNvram;
 #endif
 	} while (FALSE);
+
+	a3_apply_5g_override(prRegInfo);
 
 }
 

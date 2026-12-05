@@ -32,7 +32,7 @@ TimeoutStopSec=20s
 #   write("1") to /dev/wmtWifi - power on, patch, probe
 # The srh_patch answerer has to be running first: the driver asks for the patch list
 # synchronously inside that blocking write and stalls without a listener.
-ExecStart=/usr/bin/timeout 200 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150
+ExecStart=/usr/bin/timeout 200 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150s
 # Power the function down on stop so a restart starts from a known state. The leading '-'
 # keeps a failed power-off from failing the unit.
 ExecStop=-/usr/sbin/a3wcn off
