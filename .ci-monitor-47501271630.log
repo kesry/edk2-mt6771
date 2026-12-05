@@ -1,0 +1,13 @@
+2026-12-05 16:53:23 +0800 poll=1 status=in_progress conclusion=
+2026-12-05 16:54:54 +0800 poll=2 status=in_progress conclusion=
+2026-12-05 16:56:25 +0800 poll=3 status=in_progress conclusion=
+2026-12-05 16:57:56 +0800 poll=4 status=in_progress conclusion=
+2026-12-05 16:59:27 +0800 poll=5 status=in_progress conclusion=
+2026-12-05 17:00:58 +0800 poll=6 status=in_progress conclusion=
+2026-12-05 17:02:28 +0800 poll=7 status=in_progress conclusion=
+2026-12-05 17:03:59 +0800 poll=8 status=completed conclusion=success
+build: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47501271630/job/145615612247
+kernel: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47501271630/job/145615612402
+wifi-userspace: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47501271630/job/145615612446
+esp: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47501271630/job/145615612495
+rootfs: completed success https://github.com/kesry/edk2-mt6771/actions/runs/47501271630/job/145616496976

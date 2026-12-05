@@ -298,3 +298,33 @@ Winkmoon 的 android10 内核是**已知能起 WiFi** 的。有任何一条它�
 
 - 继续调补丁地址/头长/flag（第 4 节已全部覆盖）
 - 试图绕过补丁直接驱动 WLAN（WLAN 固件加载同样需要 MCU 应答，用户已确认不可行）
+
+---
+
+## 12. 更正：50 字节头长的结论应被推翻（2026-12-05 补记）
+
+本文第 2、5 节把 `A3_ROMV4_HDR_LEN=1`（50 字节头长）记为"已验证正确"。复核后这个结论**站不住**，
+应以 `docs/WIFI_COMPLETE_SEQUENCE_AND_FIX.md` 的 stock 对齐结论为准（30 字节）。
+
+理由：
+
+1. 当时引用的旧移植记录**只引了他早期 `strip=50` 的段落**，而那段代码的**最终结论同样是 30**：
+
+   ```
+   [A3] 28 + 2 = 30 for 0x0788 - three sources agree, byte for byte.
+   ... with 30 our payload starts
+       00 00 00 00 00 00 00 00 3a 6f a8 bc 54 80 00 ff 50 04 7f ff  then 96 00 50 60
+   which is exactly what the reference port read back from the MCU at 0xf0078000
+   (+00 = 0, +04 = 0, +08 = 0xbca86f3a, +0c = 0xff008054, +10 = 0xff7f0450, +14 = 0x60500096)
+   ```
+
+2. stock android10 的 `mt6771.c` 同时设了 `OPT_NORMAL_PATCH_DWN_2` 和 `OPT_PATCH_CHECKSUM`，
+   对应 `sizeof(WMT_PATCH) + BCNT_PATCH_BUF_CHECKSUM` = **30**，与参考移植读回的数据一致。
+
+3. 实测也不支持"50 才能下完"：当前 `A3_ROMV4_HDR_LEN=0`（30 字节）的构建里，
+   两片补丁同样都能下完（`frag(315, 92)` + `frag(230, 304)` 均 ok）。
+
+**结论**：头长 30。本文第 4 节表格里"头长 50 = 正确"一行作废；
+`A3_ROMV4_HDR_LEN` 应保持 **0**。
+
+> 教训：引用旧记录时要看它的**最终结论**，不能只取与自己假设一致的段落。
