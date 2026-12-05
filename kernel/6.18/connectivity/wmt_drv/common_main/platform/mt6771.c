@@ -46,6 +46,7 @@
 
 /* [port 6.18] PMIC register writer, provided by mtk_wcn_consys_hw.c (see the regmap it stores). */
 extern INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val);
+extern INT32 mtk_wcn_consys_pmic_read(UINT32 reg, UINT32 *val);
 
 #ifdef CONFIG_MTK_EMI
 #include <mt_emi_api.h>
@@ -582,6 +583,35 @@ static VOID a3_wlan_rails_on(VOID)
 	 * which is exactly what pmic_clk_buf_ctrl_wcn() writes.
 	 */
 #define A3_XO_IN_RAILS 1
+
+	/*
+	 * [port 6.18] Put the VCN33 LDO in hardware mode, the way the vendor does.
+	 *
+	 * The source comment for this step says "switch WIFI PALDO control from SW mode to HW mode:
+	 * 0x418[14] --> 1", but the vendor PMIC header carries the real fields
+	 * (mt-plat/mt6771/include/mach/upmu_hw.h):
+	 *
+	 *   MT6358_LDO_VCN33_OP_EN  = 0x1d1e,  PMIC_RG_LDO_VCN33_HW0_OP_EN  = bit 1
+	 *   MT6358_LDO_VCN33_OP_CFG = 0x1d24,  PMIC_RG_LDO_VCN33_HW0_OP_CFG = bit 1
+	 *
+	 * and the vendor sequence sets OP_EN = 1, OP_CFG = 0. In software mode the LDO only follows the
+	 * regulator framework; in hardware mode SPM drives it together with the CONN power domain, which
+	 * is what the TOP2 ack (SPM+0x32C bit30) waits for. Both registers are read back so the log shows
+	 * the resulting state rather than just the return code.
+	 */
+#define A3_VCN33_HW_MODE 1
+#if A3_VCN33_HW_MODE
+	{
+		INT32 r1 = mtk_wcn_consys_pmic_update_bits(0x1d1e, (1 << 1), (1 << 1));
+		INT32 r2 = mtk_wcn_consys_pmic_update_bits(0x1d24, (1 << 1), 0);
+		UINT32 v1 = 0, v2 = 0;
+
+		mtk_wcn_consys_pmic_read(0x1d1e, &v1);
+		mtk_wcn_consys_pmic_read(0x1d24, &v2);
+		WMT_PLAT_PR_INFO("a3: vcn33 hw mode op_en ret %d=0x%08x op_cfg ret %d=0x%08x\n",
+				 r1, v1, r2, v2);
+	}
+#endif
 #if A3_XO_IN_RAILS
 	{
 		INT32 a3_ret = mtk_wcn_consys_pmic_update_bits(0x44e, 0x1, 0x1);

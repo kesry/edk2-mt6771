@@ -285,6 +285,14 @@ INT32 mtk_wcn_consys_pmic_update_bits(UINT32 reg, UINT32 mask, UINT32 val)
 	return regmap_update_bits(g_regmap, reg, mask, val);
 }
 EXPORT_SYMBOL(mtk_wcn_consys_pmic_update_bits);
+
+INT32 mtk_wcn_consys_pmic_read(UINT32 reg, UINT32 *val)
+{
+	if (!g_regmap || !val)
+		return -1;
+	return regmap_read(g_regmap, reg, val);
+}
+EXPORT_SYMBOL(mtk_wcn_consys_pmic_read);
 #endif
 
 static INT32 wmt_allocate_connsys_emi(struct platform_device *pdev)
