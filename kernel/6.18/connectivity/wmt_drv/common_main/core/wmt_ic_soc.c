@@ -1562,6 +1562,42 @@ static INT32 mtk_wcn_soc_sw_init(P_WMT_HIF_CONF pWmtHifConf)
 #define A3_STP_ENABLE_FULL_MODE 0
 #endif
 
+#ifndef A3_STP_SET_READY
+/*
+ * [port 6.18] Mark STP ready once the link is up.
+ *
+ * mtk_wcn_stp_psm_enable()/disable() (stp_core.c:1667,1688) require
+ *
+ *   mtk_wcn_stp_is_ready() && mtk_wcn_stp_is_enable() && (fullset mode ...)
+ *
+ * and the device reports the failure of the first of those, twice, right before the Wi-Fi function is
+ * turned on:
+ *
+ *   20:22:33 [STP] mtk_wcn_stp_psm_disable: STP Not Ready, Dont do Sleep/Wakeup
+ *   20:22:38 [STP] mtk_wcn_stp_psm_enable:  STP Not Ready, Dont do Sleep/Wakeup
+ *
+ * Enable and the BTIF full mode cannot be the missing ones: the patch download before this point pushes
+ * 545 fragments and every one is acknowledged, which only happens with STP enabled and framing in full
+ * mode. mtk_wcn_stp_ready() is the flag left over, and like mtk_wcn_stp_enable() it is only reachable
+ * through wmt_ctrl_stp_conf_ex(), whose sole caller is _wmt_soc_mode_ctrl() - and that one is gated on
+ * pda_dl_patch_flag, which this chip never sets.
+ *
+ * WMT_STP_CONF_RDY is therefore issued directly here: it only flips the host-side flag
+ * (STP_SET_READY) and sends nothing to the chip, so it cannot disturb a link that is already working.
+ */
+#define A3_STP_SET_READY 1
+#endif
+
+#if A3_STP_SET_READY
+	if (pWmtHifConf->hifType == WMT_HIF_BTIF && wmt_ic_ops_soc.icId == 0x0788) {
+		unsigned long ctrlPa1 = WMT_STP_CONF_RDY;
+		unsigned long ctrlPa2 = 1;
+
+		iRet = wmt_core_ctrl(WMT_CTRL_STP_CONF, &ctrlPa1, &ctrlPa2);
+		WMT_INFO_FUNC("STP ready flag (icId 0x%x) ret %d\n", wmt_ic_ops_soc.icId, iRet);
+	}
+#endif
+
 #if A3_STP_ENABLE_FULL_MODE == 2
 	/*
 	 * [port 6.18] Host-side STP enable for this chip.
