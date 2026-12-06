@@ -11,6 +11,7 @@
 #define A3_BitmapTest(b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Protocol/MtkGpio.h>
@@ -228,6 +229,56 @@ EFIAPI
 // thing left that touches the pads. The mode/direction pair is repeated (measured display-safe); the
 // IOCFG pull and input-enable writes are not, since those are the black-screen suspect.
 //
+//
+// [port] Raw sampling trace, so the pads can be checked without a serial console.
+//
+// The firmware is RELEASE: DEBUG() does not exist, and the only way to tell whether a key is
+// being seen - and with which polarity - is to record what was read and leave it where Linux can
+// read it back. Three bytes, rewritten about once a second while the driver polls:
+//
+//   od -An -t x1 /sys/firmware/efi/efivars/A3KeypadRaw-<guid>
+//
+//   byte 0  last raw level seen on GPIO 20 (volume up)
+//   byte 1  last raw level seen on GPIO 94 (volume down)
+//   byte 2  bit0: power button ever seen pressed, bit1: GPIO read failed
+//
+STATIC CONST EFI_GUID mA3KeypadVarGuid = {
+  0x2b7d5c11, 0x9e42, 0x4b83, { 0xa1, 0x57, 0x3c, 0x0e, 0x96, 0x24, 0x5f, 0x8a }
+};
+
+STATIC UINT8  mA3RawVolUp;
+STATIC UINT8  mA3RawVolDown;
+STATIC UINT8  mA3RawPower;
+STATIC UINT32 mA3PollCount;
+// Latch bits: which pads have ever been seen low, so a press is not lost between samples.
+//   bit1 = GPIO 20 ever low, bit2 = GPIO 94 ever low
+STATIC UINT8  mA3Seen;
+
+STATIC
+VOID
+A3RecordRawState (
+  IN UINT8  VolUp,
+  IN UINT8  VolDown
+  )
+{
+  UINT8  Buffer[3];
+
+  mA3RawVolUp   = VolUp;
+  mA3RawVolDown = VolDown;
+
+  if ((mA3PollCount++ % 100) != 0) {
+    return;
+  }
+
+  Buffer[0] = mA3RawVolUp;
+  Buffer[1] = mA3RawVolDown;
+  Buffer[2] = (UINT8)(mA3RawPower | mA3Seen);
+  gRT->SetVariable (L"A3KeypadRaw", (EFI_GUID *)&mA3KeypadVarGuid,
+                    EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                    EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+                    sizeof (Buffer), Buffer);
+}
+
 #define A3_KEY_PIN_VOLUP    20
 #define A3_KEY_PIN_VOLDOWN  94
 
@@ -331,6 +382,21 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     // get status
     if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
       MtkGpio->Get (Context->Gpio, &GpioStatus);
+      //
+      // Keep the raw level, not just the debounced verdict: the status variable then shows
+      // whether the pad is sampled at all and which way it idles.
+      //
+      if (Context->Gpio == A3_KEY_PIN_VOLUP) {
+        mA3RawVolUp = GpioStatus ? 1 : 0;
+        if (!GpioStatus) {
+          mA3Seen |= 0x02;
+        }
+      } else if (Context->Gpio == A3_KEY_PIN_VOLDOWN) {
+        mA3RawVolDown = GpioStatus ? 1 : 0;
+        if (!GpioStatus) {
+          mA3Seen |= 0x04;
+        }
+      }
       if ((!GpioStatus && Context->ActiveLow) ||
           (GpioStatus   && !Context->ActiveLow)) {
         IsPressed = TRUE;
@@ -340,6 +406,9 @@ EFI_STATUS KeypadDeviceImplGetKeys(
         MtkPmic->HomeButtonDebounce (&IsPressed);
       } else if (Context->Button == 1) {
         MtkPmic->PowerButtonDebounce (&IsPressed);
+        if (IsPressed) {
+          mA3RawPower |= 0x01;
+        }
       } else {
         continue;
       }
@@ -350,6 +419,8 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     LibKeyUpdateKeyStatus(
         &Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
+
+  A3RecordRawState (mA3RawVolUp, mA3RawVolDown);
 
   return EFI_SUCCESS;
 }
