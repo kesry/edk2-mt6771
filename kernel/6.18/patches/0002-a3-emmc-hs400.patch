@@ -412,7 +412,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2924,329 @@
+@@ -2624,66 +2924,332 @@
  	return 0;
  }
  
@@ -432,9 +432,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +#define A3_TOP_EMMC50_PAD_CTL0	0x08
 +#define A3_TOP_PAD_DAT_TUNE(n)	(0x10 + (n) * 4)
 +#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
-+#define A3_PROBE_EDGE		20	/* vendor AUTOK_CMD_TIMES */
-+#define A3_PROBE_DLY		10
++/* Vendor thresholds: AUTOK_CMD_TIMES = 20 attempts per tap, AUTOK_MERGE_MIN_WIN = 10 taps. */
++#define A3_PROBE_EDGE		20
++#define A3_PROBE_DLY		20
 +#define A3_PROBE_FINAL		20
++#define A3_MIN_WINDOW		10
 +#define A3_TX_DLY_DATCLK	(0x1fu << 10)
 +#define A3_TX_DLY_CMD		(0x1fu << 12)
 +
@@ -634,8 +636,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
 +		v |= (dly << 1) | (dly ? BIT(0) : 0);
 +		writel(v, host->base + PAD_CMD_TUNE);
-+		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
-+		    A3_PROBE_DLY / 2 + 1)
++		if (msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) == A3_PROBE_DLY)
 +			map |= BIT(dly);
 +	}
 +	ret = msdc_a3_window(map, &lane, &dly);
@@ -701,9 +702,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			for (dly = 0; dly < 32; dly++) {
 +				writel(d3 | (dly << 10),
 +				       host->top_base + EMMC50_PAD_DS_TUNE);
-+				if ((unsigned int)msdc_a3_probe(host, mmc, card,
-+								A3_PROBE_DLY) >=
-+				    A3_PROBE_DLY / 2 + 1)
++				if (msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) ==
++				    A3_PROBE_DLY)
 +					m2 |= BIT(dly);
 +			}
 +			c2 = msdc_a3_window(m2, &lo2, &len2);
@@ -724,17 +724,21 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		host->a3_ds_tune = best_d3 | (best_centre << 10);
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
 +		dev_err(host->dev,
-+			"A3: HS400 DS dly3=%u dly1=%d window %u..%u run=%u\n",
++			"A3: HS400 DS dly3=%u dly1=%d window %u..%u run=%u (vendor min %u)\n",
 +			best_d3, best_centre, host->a3_ds_lo,
-+			host->a3_ds_lo + host->a3_ds_len - 1, host->a3_ds_len);
++			host->a3_ds_lo + host->a3_ds_len - 1, host->a3_ds_len,
++			A3_MIN_WINDOW);
++		if (best_run < A3_MIN_WINDOW)
++			dev_err(host->dev,
++				"A3: DS window narrower than the vendor's minimum, continuing anyway\n");
 +	}
-+
+ 
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	/* 5. TX delays: common sweep, then per lane */
 +	map = 0;
 +	for (tx = 0; tx < 32; tx++) {
 +		msdc_a3_set_tx_delay(host, tx);
-+		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
-+		    A3_PROBE_DLY / 2 + 1)
++		if (msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) == A3_PROBE_DLY)
 +			map |= BIT(tx);
 +	}
 +	centre = msdc_a3_window(map, &lane, &tx);
@@ -761,12 +765,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		msdc_a3_set_lane_tx(host, lane, best_v);
 +	}
  
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (msdc_a3_probe(host, mmc, card, A3_PROBE_FINAL) < A3_PROBE_FINAL) {
 +		dev_err(host->dev, "A3: HS400 settings did not survive final check\n");
 +		return -EIO;
 +	}
- 
++
 +	host->a3_ds_found = true;
 +	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", mmc->ios.clock);
  	return 0;
@@ -788,7 +791,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3677,30 @@
+@@ -3114,6 +3680,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
