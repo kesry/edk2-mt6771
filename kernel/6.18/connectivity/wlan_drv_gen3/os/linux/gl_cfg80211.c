@@ -908,10 +908,25 @@ int mtk_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev, struct cf
 	 * servered).
 	 * Beacaus driver disconnected is done, but cfg80211 is disconnecting.
 	 * Reject this request.Supplicant will issue the connecting request again.
+	 *
+	 * [port 6.18] The transition this guards is real, but nothing ever
+	 * cleared it: cfg80211 kept its connected address while the driver
+	 * reported DISCONNECTED (supplicant killed mid-connection, a failed
+	 * activation, interface brought down under a live link). Every later
+	 * connect was then rejected with -EALREADY for good, which is what
+	 * makes NetworkManager report "The Wi-Fi network could not be found"
+	 * until the module is reloaded.
+	 *
+	 * So report the disconnect that cfg80211 never heard about before
+	 * rejecting: the event is queued and processed asynchronously, and the
+	 * supplicant's retry then finds a clean state. The current request is
+	 * still answered with -EALREADY, which is what this branch was for.
 	 */
 	if (mtk_wdev_is_connected(wdev) &&
 		kalGetMediaStateIndicated(prGlueInfo) == PARAM_MEDIA_STATE_DISCONNECTED) {
-		DBGLOG(REQ, WARN, "Reject this connecting request\n");
+		DBGLOG(REQ, WARN, "stale connected state, reporting disconnect to cfg80211\n");
+		cfg80211_disconnected(prGlueInfo->prDevHandler, 3 /* DEAUTH_LEAVING */,
+				      NULL, 0, true, GFP_KERNEL);
 		return -EALREADY;
 	}
 
