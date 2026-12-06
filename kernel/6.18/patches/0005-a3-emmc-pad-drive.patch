@@ -1,0 +1,98 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: set the eMMC pad drive strength on MT6771 the way the vendor does
+
+HS200 tunes down to a single valid phase and HS400 has no window at all, because the
+eMMC pads are left exactly as the bootloader set them: this port has no pinctrl provider
+for them, and mainline's msdc_init_hw() takes def_tune_para from the live registers.
+
+The vendor kernel programs them from pinctrl - cust_mt6771_msdc.dtsi asks for
+drive-strength 4 on msdc0_pins_default. The pads are GPIO122..GPIO133 (MSDC0 CMD, DAT0-7,
+CLK, DSL, RSTB) and the vendor pin specification puts their drive fields in IOCFG bank 8
+(0x11f30000) at offset 0x0a0, three bits each.
+
+So this writes that one field for those twelve pads at init, on MT6771 only. Everything
+else stays as it was: same tuning path, same capability list.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -1897,6 +1897,67 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * eMMC pad drive strength for MT6771.
++ *
++ * The vendor kernel does this through pinctrl: cust_mt6771_msdc.dtsi declares
++ * drive-strength 4 on msdc0_pins_default, and their pinctrl driver writes it into the
++ * IOCFG bank. This port has no pinctrl provider for those pads, so mainline inherits
++ * whatever the bootloader left - which is why HS200 tunes to a single phase and HS400
++ * finds no window at all.
++ *
++ * The pads and their fields come from the vendor specification:
++ *
++ *   pinctrl-mtk-mt6771.h:  MTK_FUNCTION(1, "MSDC0_CMD") -> GPIO122, DAT0 123, CLK 124,
++ *                          DAT2 125, DAT4 126, DAT6 127, DAT1 128, DAT5 129, DAT7 130,
++ *                          DSL 131, DAT3 132, RSTB 133
++ *   pinctrl-mt6771.c:      mt6771_pin_drv_range, bank 8 (0x11f30000), offset 0x0a0, 3 bits
++ *
++ * Pins 125..130 are one PINS_FIELD_BASE range, so their bits step by three.
++ */
++static void msdc_a3_emmc_pads(void)
++{
++	static const struct {
++		u8  first;
++		u8  last;
++		u16 off;
++		u8  bit;
++		u8  width;
++	} tbl[] = {
++		{ 122, 122, 0x0a0,  0, 3 },
++		{ 123, 123, 0x0a0,  4, 3 },
++		{ 124, 124, 0x0a0,  8, 3 },
++		{ 125, 130, 0x0a0,  4, 3 },
++		{ 131, 131, 0x0a0, 12, 3 },
++		{ 132, 132, 0x0a0,  4, 3 },
++		{ 133, 133, 0x0a0, 16, 3 },
++	};
++	static void __iomem *bank8;
++	const u32 drv = 4;
++	unsigned int i;
++	u32 pin;
++
++	if (!bank8)
++		bank8 = ioremap(0x11f30000, 0x1000);
++	if (!bank8)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(tbl); i++) {
++		void __iomem *reg = bank8 + tbl[i].off;
++
++		for (pin = tbl[i].first; pin <= tbl[i].last; pin++) {
++			u32 bit = tbl[i].bit + (pin - tbl[i].first) * tbl[i].width;
++			u32 mask = ((1u << tbl[i].width) - 1) << bit;
++			u32 val = readl(reg);
++
++			val = (val & ~mask) | (drv << bit);
++			writel(val, reg);
++		}
++	}
++
++	pr_info("mtk-sd: A3 eMMC pad drive strength set to %u\n", drv);
++}
++
+ static void msdc_init_hw(struct msdc_host *host)
+ {
+ 	u32 val, pb1_val, pb2_val;
+@@ -2175,7 +2236,10 @@
+ 	switch (ios->power_mode) {
+ 	case MMC_POWER_UP:
+ 		if (!IS_ERR(mmc->supply.vmmc)) {
+-			msdc_init_hw(host);
++			if (host->dev_comp == &mt6771_compat)
++		msdc_a3_emmc_pads();
++
++	msdc_init_hw(host);
+ 			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
+ 					ios->vdd);
+ 			if (ret) {
