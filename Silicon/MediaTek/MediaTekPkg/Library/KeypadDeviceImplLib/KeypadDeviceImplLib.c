@@ -296,9 +296,40 @@ A3RecordRawState (
 // down does nothing. The full IOCFG block (IES + pull-enable + pull-select + R1R0) is what blacked
 // the panel earlier, so only this single bit is written and nothing else in the register changes.
 //
+//
+// Direct level read, plus the input-enable bits for both pads.
+//
+// Measured on the device from Linux (debugfs "pins": pin mode dir ien ie io):
+//
+//   pin 20   mode 0   ie 0   io 0 always        <- input buffer off, reads a constant
+//   pin 94   mode 1   ie 1   io 1 -> 0 on press <- works
+//
+// So volume down is GPIO 94 and it is sampled in mode 1, not mode 0; volume up is GPIO 20 and its
+// input buffer has to be switched on before it can be read at all. The level is taken straight from
+// the DIN register instead of going through the GPIO protocol's Get(), which decides between DIN and
+// DOUT from the direction bit - one wrong direction bit is enough to read a constant and look like a
+// key that is never pressed.
+//
+#define A3_GPIO_BASE        0x10005000u   /* 1000b000.pinctrl in the vendor tree is the EINT block */
+#define A3_GPIO_DIN_OFFSET  0x200u
+#define A3_IOCFG_IP2_BASE   0x11E80000u   /* iocfg_1, pin 20's bank */
+
+STATIC
+BOOLEAN
+A3ReadDin (
+  IN UINT32  Pin
+  )
+{
+  UINT32  Value;
+
+  Value = MmioRead32 (A3_GPIO_BASE + A3_GPIO_DIN_OFFSET + (Pin / 32) * 0x10);
+  return (BOOLEAN)((Value >> (Pin % 32)) & 1u);
+}
+
 #define A3_IOCFG_IP6_BASE   0x11D20000u   /* iocfg_5, pin 94's bank (vendor LK device tree) */
 #define A3_IES_OFFSET       0x000u
 #define A3_KEY_VOLDN_IES    2u            /* a3_pin_tables.h: ies_bit[94] = 2 */
+#define A3_KEY_VOLUP_IES    3u            /* a3_pin_tables.h: ies_bit[20] = 3 */
 
 #define A3_KEY_PIN_VOLUP    20
 #define A3_KEY_PIN_VOLDOWN  94
@@ -342,10 +373,15 @@ KeypadDeviceImplConstructor(VOID)
     //
     MtkGpio->SetMode (A3_KEY_PIN_VOLUP, GPIO_MODE_MAIN_FUNCTION);
     MtkGpio->SetDir  (A3_KEY_PIN_VOLUP, TRUE);
-    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_MAIN_FUNCTION);
+    //
+    // Volume down sits in mode 1 on this board (that is the state Linux samples it in), while the
+    // vendor pinctrl entry says function 0 - the entry is what LK was given, the silicon disagrees.
+    //
+    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_SPECIAL_FUNCTION_1);
     MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
 
-    // Enable the input buffer for volume down; see the note next to A3_IOCFG_IP6_BASE.
+    // Input buffers on for both pads; the IES bit is per pad and per bank.
+    MmioOr32 (A3_IOCFG_IP2_BASE + A3_IES_OFFSET,  (UINT32)(1u << A3_KEY_VOLUP_IES));
     MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
     // Volume Down - GPIO 94
     StaticContext              = KeypadKeyCodeToKeyContext(114);
@@ -416,7 +452,7 @@ EFI_STATUS KeypadDeviceImplGetKeys(
 
     // get status
     if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
-      MtkGpio->Get (Context->Gpio, &GpioStatus);
+      GpioStatus = A3ReadDin (Context->Gpio);
       //
       // Keep the raw level, not just the debounced verdict: the status variable then shows
       // whether the pad is sampled at all and which way it idles.
