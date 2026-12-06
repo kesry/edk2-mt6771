@@ -679,6 +679,7 @@ late_initcall(a3_wcn_dbg_init);
 #define A3_SPM_BASE_ADDR	0x10006000
 #define A3_TOP_BASE_ADDR	0x10000000
 
+#if A3_CONN_VERBOSE
 static void a3_dump_pmic(const char *what, u32 reg)
 {
 	u32 val = 0;
@@ -686,6 +687,7 @@ static void a3_dump_pmic(const char *what, u32 reg)
 	if (!mtk_wcn_consys_pmic_read(reg, &val))
 		WMT_PLAT_PR_ERR("    pmic %-14s 0x%04x = 0x%08x", what, reg, val);
 }
+#endif
 
 void mtk_wcn_soc_a3_dump(void)
 {
