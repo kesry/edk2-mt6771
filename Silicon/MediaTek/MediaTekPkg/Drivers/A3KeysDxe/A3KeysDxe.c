@@ -322,6 +322,38 @@ STATIC A3_KEYS_DEVICE_PATH  mDevicePath = {
 //
 STATIC CONST CHAR16  mConInBackupName[] = L"A3KeysConInBackup";
 
+//
+// The firmware is built RELEASE, so every DEBUG() in here is compiled out and there is no way
+// to see from Linux whether the driver ran, which mode it read, or whether the console
+// registration and the ConIn update succeeded. This variable answers exactly that:
+//
+//   od -An -t x1 /sys/firmware/efi/efivars/A3KeysStatus-9c2f1b64-3a7d-4e51-a81f-6b0d2477c318
+//
+//   byte 0  mode that was read        (0 = the driver did nothing, by design)
+//   byte 1  protocol install result   (0 = ok)
+//   byte 2  ConIn update result       (0 = ok, 1 = skipped, 0xff = disabled)
+//
+STATIC CONST CHAR16  mStatusName[] = L"A3KeysStatus";
+
+STATIC
+VOID
+A3KeysSetStatus (
+  IN UINT8  Mode,
+  IN UINT8  InstallOk,
+  IN UINT8  ConInOk
+  )
+{
+  UINT8  Buffer[3];
+
+  Buffer[0] = Mode;
+  Buffer[1] = InstallOk;
+  Buffer[2] = ConInOk;
+  gRT->SetVariable ((CHAR16 *)mStatusName, (EFI_GUID *)&mA3KeysVarGuid,
+                    EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                    EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+                    sizeof (Buffer), Buffer);
+}
+
 STATIC
 EFI_STATUS
 A3KeysBackupConIn (
@@ -905,6 +937,8 @@ A3KeysInitialize (
   }
 
   A3KeysReadMode ();
+  // 0xff in the status means "did not get that far".
+  A3KeysSetStatus (mMode, 0xff, 0xff);
   if ((mMode & A3_KEYS_MODE_CONINRESTORE) != 0) {
     //
     // Recovery path: put the console-in list back the way it was and do nothing else,
@@ -996,12 +1030,16 @@ A3KeysInitialize (
                     NULL);
   }
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "A3Keys: protocol install failed: %r\n", Status));
+    A3KeysSetStatus (mMode, (UINT8)(Status & 0xff), 0xff);
     return Status;
   }
+  A3KeysSetStatus (mMode, 0, 1);
 
   if ((mMode & A3_KEYS_MODE_CONINVAR) != 0) {
-    A3KeysAddToConIn ();
+    EFI_STATUS  ConInStatus;
+
+    ConInStatus = A3KeysAddToConIn ();
+    A3KeysSetStatus (mMode, 0, (UINT8)(EFI_ERROR (ConInStatus) ? (ConInStatus & 0xff) : 0));
   }
 
 
