@@ -90,7 +90,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -1860,6 +1896,59 @@
+@@ -1860,6 +1896,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -145,12 +145,49 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
 +	pr_info("mtk-sd: A3 eMMC pad drive strength set to 4 (0x%08x -> 0x%08x)\n",
 +		before, val);
++
++	/*
++	 * And select the MSDC function for the twelve pads.
++	 *
++	 * This is the part that matters for HS400 specifically: HS400 samples the data lines
++	 * against the DS (data strobe) pad, so pin 131 has to be in its MSDC0_DSL function.
++	 * HS200 does not use DS at all, which is why HS200 worked from the bootloader's
++	 * configuration while HS400 found no window in any delay/sampler combination.
++	 *
++	 * MODE fields from the vendor pin specification (pinctrl-mtk-mt6771.h):
++	 *   122..127 at 0x3f0 bit  8,12,16,20,24,28
++	 *   128..133 at 0x400 bit  0, 4, 8,12,16,20
++	 *   value 1 = the MSDC alternate function, 0 = GPIO
++	 */
++	{
++		static const struct { u16 off; u8 bit; u8 pin; } mode[] = {
++			{ 0x3f0,  8, 122 }, { 0x3f0, 12, 123 }, { 0x3f0, 16, 124 },
++			{ 0x3f0, 20, 125 }, { 0x3f0, 24, 126 }, { 0x3f0, 28, 127 },
++			{ 0x400,  0, 128 }, { 0x400,  4, 129 }, { 0x400,  8, 130 },
++			{ 0x400, 12, 131 }, { 0x400, 16, 132 }, { 0x400, 20, 133 },
++		};
++		static void __iomem *gpio;
++
++		if (!gpio)
++			gpio = ioremap(0x10005000, 0x1000);
++		if (gpio) {
++			for (i = 0; i < ARRAY_SIZE(mode); i++) {
++				void __iomem *mreg = gpio + mode[i].off;
++				u32 mval = readl(mreg);
++
++				mval &= ~(0x7u << mode[i].bit);
++				mval |= (1u << mode[i].bit);
++				writel(mval, mreg);
++			}
++			pr_info("mtk-sd: A3 eMMC pads selected as MSDC function (incl. DS on pin 131)\n");
++		}
++	}
 +}
 +
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2227,10 @@
+@@ -2138,7 +2264,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -162,7 +199,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2602,7 +2694,23 @@
+@@ -2602,7 +2731,23 @@
  
  	host->hs400_mode = true;
  
@@ -187,7 +224,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  		if (host->hs400_ds_dly3)
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
-@@ -2627,42 +2735,124 @@
+@@ -2627,42 +2772,124 @@
  static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
  {
  	struct msdc_host *host = mmc_priv(mmc);
