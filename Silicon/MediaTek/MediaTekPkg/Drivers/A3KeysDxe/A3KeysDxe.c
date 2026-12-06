@@ -165,6 +165,24 @@
 #define A3_KEYS_MODE_CONINVAR 0x08u
 #define A3_KEYS_MODE_CONINRESTORE 0x10u
 
+//
+// Mode used when the A3KeysMode variable is absent.
+//
+// 0x0d = pads + console registration + ConIn update, and no IOCFG writes:
+//
+//   bit0 (1)  claim the pads through the MTK GPIO protocol      measured: display stays on
+//   bit2 (4)  install gEfiConsoleInDeviceGuid                   measured: display stays on
+//   bit3 (8)  append the device path to ConIn                   what GRUB needs to see keys
+//   bit1 (2)  left out on purpose - the IOCFG read-modify-writes are the remaining
+//             suspect for the black screen, and the pads are already keys from LK
+//
+// Setting the variable still overrides this, so a test image does not have to be rebuilt:
+//   A3KeysMode = 0 disables the driver again.
+//
+#ifndef A3_KEYS_MODE_DEFAULT
+#define A3_KEYS_MODE_DEFAULT  0x0du
+#endif
+
 STATIC CONST EFI_GUID  mA3KeysVarGuid = {
   0x9c2f1b64, 0x3a7d, 0x4e51, { 0xa8, 0x1f, 0x6b, 0x0d, 0x24, 0x77, 0xc3, 0x18 }
 };
@@ -185,6 +203,9 @@ A3KeysReadMode (
   UINT8   Value;
   UINTN   Size = sizeof (Value);
   EFI_STATUS  Status;
+
+  // Start from the build-time default so an absent variable no longer means "do nothing".
+  mMode = (UINT8)(A3_KEYS_MODE_DEFAULT & 0x1fu);
 
   Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
                              NULL, &Size, &Value);

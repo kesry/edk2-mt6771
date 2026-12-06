@@ -140,8 +140,8 @@ READ_LOCK_STATUS   = TRUE
   # The pin numbers themselves are right - the vendor LK DTB puts VOLUME_UP on GPIO 20
   # and VOLUME_DOWN on GPIO 94, exactly what the driver uses.
   #
-  # The driver is therefore in the firmware but inert by default: it reads the UEFI
-  # variable A3KeysMode and does nothing unless told otherwise, so a build with it is
+  # The driver defaults to 0x0D - pads, console registration and the ConIn update, no IOCFG
+  # writes - and still honours A3KeysMode for a build that should stay inert:
   # identical to one without it until the switch is thrown from Linux:
   #
   #   efivarfs: /sys/firmware/efi/efivars/A3KeysMode-9c2f1b64-3a7d-4e51-a81f-6b0d2477c318
