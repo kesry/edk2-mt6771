@@ -388,6 +388,21 @@ function wireMmcTiming(root) {
     setProp(n, name, Buffer.alloc(0));   // boolean property: length 0
     added.push(name);
   }
+  //
+  // HS400 needs the DS delay that the SoC was tuned with. Mainline boards carry it as
+  // "hs400-ds-delay": MT8183 uses 0x12814, MT8173 0x14015, MT7986 0x14014. This port had
+  // no such property at all, so the delay the driver programmed was zero.
+  //
+  // 0x12814 is copied from mt8183-kukui.dtsi - same MSDC generation - and the boot-time
+  // scan still refines DLY1 from there.
+  //
+  if (!n.props.some(([p]) => p === "hs400-ds-delay")) {
+    const v = Buffer.alloc(4);
+    v.writeUInt32BE(0x12814, 0);
+    setProp(n, "hs400-ds-delay", v);
+    added.push("hs400-ds-delay=0x12814");
+  }
+
   return added.length ? added.join(" ") : "already present";
 }
 
