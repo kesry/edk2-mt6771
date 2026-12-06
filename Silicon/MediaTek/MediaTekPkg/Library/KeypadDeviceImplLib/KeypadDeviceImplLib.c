@@ -350,15 +350,26 @@ KeypadDeviceImplConstructor(VOID)
     // Volume Down - GPIO 94
     StaticContext              = KeypadKeyCodeToKeyContext(114);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
+    //
+    // [port] ActiveLow, matching the vendor driver (android10
+    // drivers/input/keyboard/mediatek/kpd.c):
+    //
+    //   vol_key_info.vol_up_val = gpio_get_value (vol_key_info.vol_up_gpio);
+    //   input_report_key (kpd_input_dev, KEY_VOLUMEUP, !vol_key_info.vol_up_val);
+    //
+    // Both pads idle high through their pull-ups and a press pulls them low. With ActiveLow =
+    // FALSE the idle level counted as pressed, so the menu received SCAN_UP continuously and could
+    // not move - the "first line flashes" that was seen - while a pad reading low was never seen
+    // as pressed at all.
     StaticContext->Gpio        = 94;
-    StaticContext->ActiveLow   = FALSE;
+    StaticContext->ActiveLow   = TRUE;
     StaticContext->IsValid     = TRUE;
 
     // Volume Up - GPIO 20
     StaticContext              = KeypadKeyCodeToKeyContext(115);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
     StaticContext->Gpio        = 20;
-    StaticContext->ActiveLow   = FALSE;
+    StaticContext->ActiveLow   = TRUE;
     StaticContext->IsValid     = TRUE;
   }
 
