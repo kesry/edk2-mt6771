@@ -472,3 +472,24 @@ dd if=/dev/mmcblk0p44 of=/dev/null bs=1M count=400 iflag=direct
 这不是遗漏：回退路径的唯一目的是"远程升级把 boot 弄坏时还能开机"，速度无关，**保持原样**
 可以少一个可能影响该路径的变量。要提速请走正常路径（根分区 `/boot`，其 DTB 来自内核包，
 已由 `patch-bundle-dtb.sh` 合并过）。
+
+## 13. HS400 尝试失败（run 898），已回退
+
+加上 `mmc-hs400-1_8v` 后设备**无法开机，eMMC 报 I/O 错误**——并没有像预期那样"tuning 失败自动退回 HS200"。
+说明这条路径在本平台上不可用，已从 `fdt_merge.js` 中撤掉，恢复到经过验证的 HS200。
+
+回退后的能力表（当前有效配置）：
+
+```js
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
+```
+
+HS400 若要再试，必须先补齐两件事，缺一不可：
+
+1. **pad/采样设置**：厂商 `msdc0_register_setting_default` 的 `cmd_edge / rdata_edge / wdata_edge = RISING`
+   与各 pad `drive-strength = 4`。主线 `mtk-sd` 在我们这条路径上没有 pinctrl 提供这些，需显式写进
+   `MSDC_PAD_TUNE0`（`msdc_set_pad_tune()` / `msdc_set_driving()`）。
+2. **HS400 tuning**：`mt6779_compat` 的 `hs400_tune = false`，而 HS400 需要专门的 tuning 序列
+   （`msdc_hs400_tune` 之类）；不补这段，卡会在 200 MHz DDR 下直接出错。
+
+结论：**HS200（90 MB/s，2.08×）是当前的安全上限**；HS400 属于"需要移植 vendor tuning 代码"的独立任务。

@@ -340,12 +340,12 @@ function find(node, name) {
 // finds nothing to drive and returns 0 (mtk-sd.c), so the core is free to move the
 // card to HS200 timing without any regulator call.
 //
-// HS400 is listed as well. It is 200 MHz DDR, twice HS200 at the same clock, and the
-// vendor enables it on this board. mtk-sd runs its own HS400 tuning and the core falls
-// back to HS200 if that fails, so the cost of listing it is a slower negotiation, not
-// a card that will not mount.
-const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v",
-                          "mmc-hs400-1_8v"];
+// HS400 is deliberately NOT listed. Run 898 listed it and the machine did not boot: the
+// card failed with I/O errors instead of falling back. HS200 works (200 MHz, 1.8 V,
+// 90 MB/s measured), so HS400 needs the vendor's pad/sampling settings and a tuning
+// path that mainline mtk-sd does not provide for mt6779_compat (hs400_tune = false)
+// before it can be listed again. Do not re-add it without those.
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
 
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
