@@ -361,8 +361,19 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     }
   }
     BOOLEAN GpioStatus;
-    BOOLEAN IsPressed = FALSE;
+    BOOLEAN IsPressed;
     UINTN Index;
+    //
+    // A GPIO key may only report a press once it has been seen released at least once.
+    //
+    // Two things made that necessary. The loop below used to share one IsPressed across keys, so a
+    // key judged pressed left the following keys looking pressed in the same pass. And a pad whose
+    // level reads 0 for reasons that have nothing to do with the user - no bias, input buffer off,
+    // a mux that is not GPIO yet - reports a press forever, which in a boot menu means the
+    // selection walks down on its own. Requiring one released sample makes that case harmless and
+    // costs nothing in normal use: the level is high whenever nobody is touching the pad.
+    //
+    static BOOLEAN A3KeyArmed = FALSE;
 
     for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
         KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
@@ -371,11 +382,20 @@ EFI_STATUS KeypadDeviceImplGetKeys(
         if (Context->IsValid == FALSE)
             continue;
 
+        IsPressed = FALSE;
+
         // get status
         if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
             MtkGpio->Get (Context->Gpio, &GpioStatus);
-            if ((!GpioStatus && Context->ActiveLow) ||
-               (GpioStatus   && !Context->ActiveLow)) {
+            //
+            // For an active-low pad the released level is 1; seeing it once arms the key.
+            //
+            if (GpioStatus) {
+                A3KeyArmed = TRUE;
+            }
+            if (A3KeyArmed &&
+                ((!GpioStatus && Context->ActiveLow) ||
+                 (GpioStatus   && !Context->ActiveLow))) {
               IsPressed = TRUE;
             }
         } else if (Context->DeviceType == KEY_DEVICE_TYPE_PMIC) {
