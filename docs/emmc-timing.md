@@ -331,3 +331,47 @@ DDR52 约翻倍到 104 MB/s 理论。
 cat /sys/kernel/debug/mmc1/ios      # timing spec 应为 8 (DDR52) 或 2 (HS)，clock 52000000
 dd if=/dev/mmcblk1p1 of=/dev/null bs=1M count=200 iflag=direct
 ```
+
+---
+
+## 7. 实测基线（2026-12-06，设备上 mmc0）
+
+```
+# cat /sys/kernel/debug/mmc0/ios
+clock:          52000000 Hz
+actual clock:   50000000 Hz
+vdd:            21 (3.3 ~ 3.4 V)
+bus width:      3 (8 bits)
+timing spec:    1 (mmc high-speed)
+signal voltage: 0 (3.30 V)
+driver type:    0 (driver type B)
+
+# cat /sys/block/mmcblk0/device/name
+DV6DMB
+
+# dd if=/dev/mmcblk0p43 of=/dev/null bs=1M count=200 iflag=direct
+209715200 bytes copied, 4.84454 s, 43.3 MB/s
+```
+
+**订正**：本文前面"legacy 26 MHz / 21.5 MB/s"是 2026-12-02 的早期状态。现在这台设备已经是
+**high-speed 50 MHz、43.3 MB/s**（运行中的内核所带 DTB 已含 high-speed 能力）。
+
+43.3 MB/s ≈ 50 MHz × 8 bit × 87%，正是 HS SDR 的实际上限，说明这条链路本身是健康的。
+
+注意设备是 **mmc0 / mmcblk0**，不是早期文档写的 mmc1 / mmcblk1；根分区位于 `mmcblk0p43`。
+
+## 8. 加速路线与预期
+
+| 模式 | 时钟 | 理论带宽 | 预期实测 | 前提 |
+|---|---|---|---|---|
+| HS（现状）| 50 MHz SDR | 50 MB/s | 43.3 MB/s ✔ | 3.3 V |
+| **DDR52** | 50 MHz 双沿 | 100 MB/s | ~85 MB/s | 3.3 V，`mmc-ddr-3_3v` |
+| HS200 | 200 MHz SDR | 200 MB/s | ~160 MB/s | **1.8 V 信令** + tuning |
+| HS400 | 200 MHz DDR | 400 MB/s | ~300 MB/s | 1.8 V + HS400 tuning + 8 bit DDR |
+
+`0002-a3-emmc-speed-caps.patch` 提供前两档。HS200/HS400 需要：
+① 可切 1.8 V 的 `vqmmc-supply`（板上 `vmc` 1.8–2.9 V、`vaux18` 固定 1.8 V 都是候选），
+② `mmc-hs200-1_8v` / `mmc-hs400-1_8v`，
+③ 控制器 tuning（`mt6779_compat` 已有 `data_tune = true`、`pad_tune_reg = MSDC_PAD_TUNE0`）。
+
+在确认 eMMC 的 I/O 供电确实是 1.8 V 之前不要打开，否则得到的是信号电平不匹配的 I/O 错误。
