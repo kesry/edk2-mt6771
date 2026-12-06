@@ -345,7 +345,8 @@ function find(node, name) {
 // 90 MB/s measured), so HS400 needs the vendor's pad/sampling settings and a tuning
 // path that mainline mtk-sd does not provide for mt6779_compat (hs400_tune = false)
 // before it can be listed again. Do not re-add it without those.
-const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v",
+                          "mmc-hs400-1_8v"];
 
 //
 // HS400 tuning needs the MSDC0 top block: PAD_DS_TUNE lives at 0x11f50000 and carries

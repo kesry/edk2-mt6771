@@ -588,3 +588,28 @@ HS400 只是把它彻底压垮。
 也会变宽（对稳定性同样有益）。
 
 **当前结论：HS200（90 MB/s，2.08×）为稳定上限**；top 块与 `mt6771_compat` 的基础设施保留，供后续调优直接使用。
+
+## 16. 与 Android 10 驱动对比后找到的真正差异（run 902 起）
+
+把 `Winkmoon/android_kernel_xinran_oppo_mt6771`（android10）的 `drivers/mmc/host/mtk-sd.c` 拉下来对比，
+发现关键区别：
+
+| 能力 | 厂商驱动（android10 / MTK 原厂）| 主线 `mtk-sd` |
+|---|---|---|
+| `prepare_hs400_tuning` | ✅ 有，按 DTS `mediatek,hs400-ds-delay` 写 `EMMC50_PAD_DS_TUNE` | ✅ 有（同逻辑）|
+| `execute_hs400_tuning`（DLY1 0..15 扫描）| ❌ **没有** | ✅ 有（主线新增）|
+
+`Failed to get DLY1 delay!` 就是主线这个**新增的扫描函数**的失败路径：它逐档改 DLY1 再读 EXT_CSD，
+16 档全失败就放弃并**直接丢掉卡**（不退 HS200）。而厂商在这颗芯片上根本不做扫描，
+只把固定延迟写进去，让后续常规调优收敛。
+
+因此 `0004-a3-emmc-hs400-vendor-path.patch` 的做法是：给 `mtk_mmc_compatible` 增加
+`skip_hs400_dly_scan` 标志，MT6771 置真，`msdc_execute_hs400_tuning()` 里提前返回 0 ——
+**按厂商路径走，不扫 DLY1**，同时恢复 `mmc-hs400-1_8v` 能力。
+
+| 文件 | 改动 |
+|---|---|
+| `kernel/6.18/patches/0004-a3-emmc-hs400-vendor-path.patch` | `skip_hs400_dly_scan` 字段 + MT6771 置真 + 调优函数提前返回 |
+| `Tools/fdt_merge.js` | 能力表恢复 `mmc-hs400-1_8v` |
+
+这是"照抄厂商行为"而不是自行发明：差异点是从两份源码里对比出来的，且每一步都能单独回退。
