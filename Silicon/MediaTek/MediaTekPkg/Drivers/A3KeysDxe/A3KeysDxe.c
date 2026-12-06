@@ -169,11 +169,21 @@
 //
 // Mode used when the A3KeysMode variable is absent.
 //
-// 0x25 = pads + console registration + console takeover:
+// 0x21 = pads + console takeover, and deliberately NOT registered with ConSplitter:
 //
 //   bit0 (1)   claim the pads through the MTK GPIO protocol   measured: display stays on
-//   bit2 (4)   install gEfiConsoleInDeviceGuid                measured: display stays on
 //   bit5 (0x20) point gST->ConIn / ConsoleInHandle here       GRUB reads exactly that handle
+//
+// bit2 is off now, and the previous measurements are what says so:
+//
+//   0x05  pads + console registration                        display ok
+//   0x25  the above + takeover                               display black
+//   0x0d  pads + console registration + ConIn variable write  display black
+//
+// Registration alone is harmless and takeover alone has not been tried, but registration followed by a
+// takeover of gST->ConIn/ConsoleInHandle blacks the panel - which reads like ConSplitter rebuilding the
+// console handle around a half-registered device and losing the output side with it. Leaving ConSplitter
+// out of it entirely keeps the firmware's console as it was: only the pointer GRUB reads is changed.
 //
 // Two bits are deliberately off:
 //
@@ -194,7 +204,7 @@
 // A3KeysMode still overrides this (0 = inert), and A3KeysStatus records what happened.
 //
 #ifndef A3_KEYS_MODE_DEFAULT
-#define A3_KEYS_MODE_DEFAULT  0x25u
+#define A3_KEYS_MODE_DEFAULT  0x21u
 #endif
 
 STATIC CONST EFI_GUID  mA3KeysVarGuid = {
