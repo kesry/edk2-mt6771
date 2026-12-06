@@ -1,17 +1,15 @@
 #include <Uefi.h>
 #include <Library/BaseMemoryLib.h>
 //
-// [port] This tree's EDK2 does not carry BaseBitmapLib, so the three operations this file needs
-// are done locally. They are one-liners on a UINT64 array, which is exactly what the
-// library's BITMAP_NUM_WORDS/BitmapSet/BitmapClear/BitmapTest expand to.
+// This EDK2 tree has no BaseBitmapLib; the three operations used here are one-liners on a
+// UINT64 array, which is what the library's macros expand to anyway.
 //
 #define A3_BITMAP_NUM_WORDS(x)  (((x) + 63) / 64)
-#define A3_BitmapSet(b, v)      ((b)[(v) / 64] |= (1ULL << ((v) % 64)))
-#define A3_BitmapClear(b, v)    ((b)[(v) / 64] &= ~(1ULL << ((v) % 64)))
-#define A3_BitmapTest(b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
+#define A3_A3_BitmapSet (b, v)      ((b)[(v) / 64] |= (1ULL << ((v) % 64)))
+#define A3_A3_BitmapClear (b, v)    ((b)[(v) / 64] &= ~(1ULL << ((v) % 64)))
+#define A3_A3_BitmapTest (b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
-#include <Library/UefiBootServicesTableLib.h>
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Protocol/MtkGpio.h>
@@ -60,28 +58,28 @@ KeySetState(UINT16 ScanCode, CHAR16 UnicodeChar, BOOLEAN Value)
 {
   if (ScanCode && ScanCode < 0x18) {
     if (Value)
-      A3_BitmapSet(gBitmapScanCodes, ScanCode);
+      A3_BitmapSet (gBitmapScanCodes, ScanCode);
     else
-      A3_BitmapClear(gBitmapScanCodes, ScanCode);
+      A3_BitmapClear (gBitmapScanCodes, ScanCode);
   }
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
     if (Value)
-      A3_BitmapSet(gBitmapUnicodeChars, ScanCode);
+      A3_BitmapSet (gBitmapUnicodeChars, ScanCode);
     else
-      A3_BitmapClear(gBitmapUnicodeChars, ScanCode);
+      A3_BitmapClear (gBitmapUnicodeChars, ScanCode);
   }
 }
 
 STATIC inline BOOLEAN KeyGetState(UINT16 ScanCode, CHAR16 UnicodeChar)
 {
   if (ScanCode && ScanCode < 0x18) {
-    if (!A3_BitmapTest(gBitmapScanCodes, ScanCode))
+    if (!A3_BitmapTest (gBitmapScanCodes, ScanCode))
       return FALSE;
   }
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
-    if (!A3_BitmapTest(gBitmapUnicodeChars, ScanCode))
+    if (!A3_BitmapTest (gBitmapUnicodeChars, ScanCode))
       return FALSE;
   }
 
@@ -221,24 +219,6 @@ KEY_CONTEXT_PRIVATE *KeypadKeyCodeToKeyContext(UINT32 KeyCode)
     return NULL;
 }
 
-//
-// [port] Pads for the two volume keys, from the vendor LK device tree.
-// A3KeysDxe used to configure them; that driver is out of the image now, so this library is the only
-// thing left that touches the pads. The mode/direction pair is repeated (measured display-safe); the
-// IOCFG pull and input-enable writes are not, since those are the black-screen suspect.
-//
-
-//
-// Input buffer enable for volume down.
-//
-// Pin 94 sits in the iocfg_5 bank, whose IES register is one bit per pad. Without that bit the pad
-// is not sampled and DIN reads a constant - which is what the menu shows: volume up works, volume
-// down does nothing. The full IOCFG block (IES + pull-enable + pull-select + R1R0) is what blacked
-// the panel earlier, so only this single bit is written and nothing else in the register changes.
-//
-#define A3_KEY_PIN_VOLUP    20
-#define A3_KEY_PIN_VOLDOWN  94
-
 RETURN_STATUS
 EFIAPI
 KeypadDeviceImplConstructor(VOID)
@@ -265,52 +245,34 @@ KeypadDeviceImplConstructor(VOID)
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
 
-  //
-  // [port] MT6771 / OPPO A3 pin assignment, taken from the vendor LK device tree:
-  //
-  //   odm/kpd_volume_up    compatible "mediatek, VOLUME_UP-eint"    interrupts <0x14 ...>  -> GPIO 20
-  //   odm/kpd_volume_down  compatible "mediatek, VOLUME_DOWN-eint"  interrupts <0x5e ...>  -> GPIO 94
-  //
-  // Both volume keys are GPIO lines; only the power key goes through the PMIC. MT6765 read volume up
-  // from the PMIC and volume down from GPIO 93, which is why this block differs.
-  //
+  // GPIO Keys
   if (!GpioFail) {
+    // Volume Down
     //
-    // Volume down, GPIO 94. Only the GPIO protocol is used here - the same calls MTK's own
-    // implementations make - because a direct IOCFG write in this constructor is what stopped
-    // the machine from booting: that peripheral block is not something this DXE environment
-    // reaches the same way the GPIO block is, and a fault there happens before the console
-    // exists, so the result is a black screen with no boot at all.
+    // [port] Two changes from the MT8183 implementation this was ported from, both from the
+    // vendor source (android10):
     //
-    //   mode 0   - vendor pinctrl state volume_down_as_int: pinmux = 0x5e00
-    //   input    - the pad is only ever read
-    //   active-low - kpd.c reports the press as !gpio_get_value()
+    //   pin 94 instead of 93   keypad node: keypad,volume-down = <&pio 94 0>
+    //   active-low             kpd.c: input_report_key (..., !vol_key_info.vol_down_val)
     //
-    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_MAIN_FUNCTION);
-    MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
-
-    // Volume Down - GPIO 94
+    // Volume up stays on the PMIC home key and power on the PMIC power key, exactly as below:
+    // on this board kpd_sw_rstkey is KEY_VOLUMEUP, which is the homekey_as_vol_up arrangement
+    // and means the vendor does not configure a GPIO for volume up at all.
+    //
     StaticContext              = KeypadKeyCodeToKeyContext(114);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
-    StaticContext->Gpio        = A3_KEY_PIN_VOLDOWN;
+    StaticContext->Gpio        = 94;
     StaticContext->ActiveLow   = TRUE;
     StaticContext->IsValid     = TRUE;
   }
 
   // PMIC Keys
-  //
-  // [port] Volume up is the PMIC home button here, not a GPIO. That is the homekey_as_vol_up
-  // arrangement the vendor driver has, and it is also why the MT8183 instance - the one the build
-  // was actually using until now - answered volume up and nothing else: it reads Button 0 for
-  // volume up, Button 1 for power, and GPIO 93 for volume down.
-  //
   if (!PmicFail) {
-    // Volume Up
+    // Volume up
     StaticContext              = KeypadKeyCodeToKeyContext(115);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_PMIC;
     StaticContext->Button      = 0;
     StaticContext->IsValid     = TRUE;
-
     // Power
     StaticContext              = KeypadKeyCodeToKeyContext(116);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_PMIC;
@@ -320,7 +282,6 @@ KeypadDeviceImplConstructor(VOID)
 
   return RETURN_SUCCESS;
 }
-
 
 EFI_STATUS EFIAPI KeypadDeviceImplReset(KEYPAD_DEVICE_PROTOCOL *This)
 {
@@ -340,39 +301,39 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     KEYPAD_DEVICE_PROTOCOL *This, KEYPAD_RETURN_API *KeypadReturnApi,
     UINT64 Delta)
 {
-  BOOLEAN GpioStatus;
-  BOOLEAN IsPressed = FALSE;
-  UINTN Index;
+    BOOLEAN GpioStatus;
+    BOOLEAN IsPressed = FALSE;
+    UINTN Index;
 
-  for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
-    KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
+    for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
+        KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
 
-    // check if this is a valid key
-    if (Context->IsValid == FALSE)
-      continue;
+        // check if this is a valid key
+        if (Context->IsValid == FALSE)
+            continue;
 
-    // get status
-    if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
-      MtkGpio->Get (Context->Gpio, &GpioStatus);
-      if ((!GpioStatus && Context->ActiveLow) ||
-          (GpioStatus   && !Context->ActiveLow)) {
-        IsPressed = TRUE;
-      }
-    } else if (Context->DeviceType == KEY_DEVICE_TYPE_PMIC) {
-      if (Context->Button == 0) {
-        MtkPmic->HomeButtonDebounce (&IsPressed);
-      } else if (Context->Button == 1) {
-        MtkPmic->PowerButtonDebounce (&IsPressed);
-      } else {
-        continue;
-      }
-    } else {
-      continue;
+        // get status
+        if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
+            MtkGpio->Get (Context->Gpio, &GpioStatus);
+            if ((!GpioStatus && Context->ActiveLow) ||
+               (GpioStatus   && !Context->ActiveLow)) {
+              IsPressed = TRUE;
+            }
+        } else if (Context->DeviceType == KEY_DEVICE_TYPE_PMIC) {
+          if (Context->Button == 0) {
+            MtkPmic->HomeButtonDebounce (&IsPressed);
+          } else if (Context->Button == 1) {
+            MtkPmic->PowerButtonDebounce (&IsPressed);
+          } else {
+            continue;
+          }
+        } else {
+          continue;
+        }
+
+        LibKeyUpdateKeyStatus(
+            &Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
     }
 
-    LibKeyUpdateKeyStatus(
-        &Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
-  }
-
-  return EFI_SUCCESS;
+    return EFI_SUCCESS;
 }
