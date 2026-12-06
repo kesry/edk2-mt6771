@@ -110,14 +110,40 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
 }
 
 # ---------------------------------------------------------------------------
-# A2) The kernel that was in /boot before the last install.
+# B) Whatever the ESP partition says.
+#
+# The ESP is the one device this menu cannot be rebuilt without, and it is also where the kernel and
+# device tree already live. This entry loads a config file from it, so extra entries can be dropped in
+# by copying a file onto the ESP - no image rebuild, no reflash. The first of these that exists wins:
+#
+#   /a3-menu.cfg      /grub/a3-menu.cfg      /EFI/BOOT/a3-menu.cfg
+#
+# $root is still the ESP here: entry A is the one that runs 'search', and it runs later.
+# ---------------------------------------------------------------------------
+menuentry "B) Entries stored on the ESP partition" {
+    insmod part_gpt
+    insmod fat
+    insmod configfile
+    set a3sub=$root
+    for a3cfg in /a3-menu.cfg /grub/a3-menu.cfg /EFI/BOOT/a3-menu.cfg ; do
+        if [ -f ($a3sub)$a3cfg ]; then
+            echo "A3: loading $a3cfg from the ESP"
+            configfile ($a3sub)$a3cfg
+        fi
+    done
+    echo "A3: no a3-menu.cfg on the ESP - copy one there to fill this entry"
+    sleep 3
+}
+
+# ---------------------------------------------------------------------------
+# C) The kernel that was in /boot before the last install.
 #
 # Installing a kernel never deletes the previous one: install.sh moves it to
 # /boot/Image.prev (and /boot/a3.dtb.prev). Picking this entry boots that one, so a
 # kernel that loads and then panics - the case GRUB cannot detect, because "linux"
 # already succeeded - costs one reboot instead of a reflash.
 # ---------------------------------------------------------------------------
-menuentry "A2) Previous kernel from rootfs /boot/Image.prev" {
+menuentry "C) Previous kernel from rootfs /boot/Image.prev" {
     insmod part_gpt
     insmod ext2
     insmod fat
@@ -142,7 +168,7 @@ menuentry "A2) Previous kernel from rootfs /boot/Image.prev" {
 # B) Debian installer straight off the eMMC: the DVD ISO sits on a partition of the
 #    internal storage, so no USB media is needed.
 # ---------------------------------------------------------------------------
-menuentry "B) Install from a Debian DVD ISO on the eMMC" {
+menuentry "D) Install from a Debian DVD ISO on the eMMC" {
     insmod part_gpt
     insmod fat
     insmod ext2
@@ -161,9 +187,9 @@ menuentry "B) Install from a Debian DVD ISO on the eMMC" {
 }
 
 # ---------------------------------------------------------------------------
-# C) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
+# E) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
 # ---------------------------------------------------------------------------
-menuentry "C) UEFI Shell" {
+menuentry "E) UEFI Shell" {
     exit
 }
 GRUBCFG
@@ -203,9 +229,37 @@ mmd -i "$OUT" ::/EFI ::/EFI/BOOT ::/EFI/debian ::/boot ::/boot/grub
 mcopy -i "$OUT" "$WORK/BOOTAA64.EFI" ::/EFI/BOOT/BOOTAA64.EFI
 # Debian builds GRUB with a prefix of /EFI/debian, so put the config where it
 # will be found regardless of which prefix the binary was built with.
+#
+# Template for menu entry B) "Entries stored on the ESP partition". It is shipped under a
+# name the entry does not look for, so it never shadows anything:
+#
+#   mcopy -o -i esp.img a3-menu.cfg ::/a3-menu.cfg      (or just copy it onto the ESP)
+#
+# Anything a grub.cfg can hold works there - extra kernels, ISO images, a chainloaded
+# bootloader - and it can be changed without rebuilding or reflashing this image.
+#
+cat > "$WORK/a3-menu.cfg.example" <<'A3MENU'
+# Entries for this ESP. Copy this file to /a3-menu.cfg on the ESP to activate menu entry B.
+#
+# Example: boot another kernel that is also stored on the ESP.
+#
+# menuentry "Some other kernel on the ESP" {
+#     insmod fat
+#     devicetree ($root)/a3.dtb
+#     linux ($root)/Image.other a3_kernel=prod root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait loglevel=4 console=tty0
+# }
+#
+# Example: chainload another EFI application.
+#
+# menuentry "Chainload something" {
+#     insmod chain
+#     chainloader ($root)/EFI/other/bootaa64.efi
+# }
+A3MENU
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/boot/grub/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/EFI/debian/grub.cfg
 mcopy -i "$OUT" "$WORK/grub.cfg"     ::/grub.cfg
+mcopy -i "$OUT" "$WORK/a3-menu.cfg.example" ::/a3-menu.cfg.example
 mcopy -i "$OUT" "$DTB"               ::/a3.dtb
 if [ -n "$RAMOOPSDTB" ] && [ -f "$RAMOOPSDTB" ]; then
   mcopy -i "$OUT" "$RAMOOPSDTB"      ::/a3-rmem.dtb

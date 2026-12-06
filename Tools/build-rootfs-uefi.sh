@@ -255,7 +255,7 @@ echo "== persistent journal: /var/log/journal + Storage=persistent"
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
-# Keep whatever fnOS shipped as /boot/Image.prev, so GRUB entry "A2) Previous
+# Keep whatever fnOS shipped as /boot/Image.prev, so GRUB entry "C) Previous
 # kernel" can boot it when the new kernel loads but panics (GRUB cannot detect
 # that case - "linux" already returned success). Must be copied before the rm.
 PREV_IMG=""
@@ -271,7 +271,7 @@ if [ -n "$PREV_IMG" ]; then
   cp "$PREV_IMG" "$ROOT/boot/Image.prev"
   [ -n "$PREV_DTB" ] && cp "$PREV_DTB" "$ROOT/boot/a3.dtb.prev"
   rm -f "$PREV_IMG" "$PREV_DTB"
-  echo "== kept the fnOS kernel as /boot/Image.prev (GRUB entry A2)"
+  echo "== kept the fnOS kernel as /boot/Image.prev (GRUB entry C)"
 fi
 cp "$KB/boot/Image" "$ROOT/boot/Image"
 cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"

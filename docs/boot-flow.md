@@ -252,7 +252,7 @@ GRUB 只能发现"内核加载失败"（`linux` 返回错误），**发现不了
 
 1. 正常装（`install.sh` 或刷 rootfs）——旧内核自动变成 `/boot/Image.prev`
 2. 开机；如果新内核 panic/黑屏，**重启后按方向键停在 GRUB 菜单**，选
-   `A2) Previous kernel from rootfs /boot/Image.prev`
+   `C) Previous kernel from rootfs /boot/Image.prev`
 3. 代价是一次重启，**不需要刷机、不需要拆机**
 
 另外 CI 在打包前会用 QEMU virt 跑一次冒烟测试（`build.yml` 的
@@ -351,3 +351,25 @@ EDK2 的 eMMC 块设备驱动**不支持写**，所以 GRUB 的 `save_env` 永�
    交给 DRM，互不干扰。
 
 第 3 条最干净，也最符合"不要在固件里堆功能"这个教训。
+
+### GRUB 菜单条目（当前顺序）
+
+| 条目 | 作用 |
+|---|---|
+| `A)` | 从根文件系统 `/boot/Image` 启动主力内核；`/boot` 里没有或加载失败时自动退回 ESP 里的 `a3-Image`（同一次启动内重试，不写盘）|
+| `B)` | **从 ESP 分区读取自定义条目**：加载 `/a3-menu.cfg`（或 `/grub/a3-menu.cfg`、`/EFI/BOOT/a3-menu.cfg`）。把文件放到 ESP 上即可增删条目，**无需重刷镜像**；镜像里自带 `a3-menu.cfg.example` 作为模板 |
+| `C)` | 上一版内核 `/boot/Image.prev`（安装新内核时自动保留）|
+| `D)` | 从 eMMC 上的 Debian DVD ISO 安装 |
+| `E)` | UEFI Shell（`exit` 回到固件菜单）|
+
+`B)` 的用法：
+
+```sh
+# 挂载 ESP 后放文件（宿主机或设备上均可）
+cp a3-menu.cfg /boot/a3-menu.cfg            # 设备上，若 ESP 挂在 /boot
+# 或者刷镜像时：
+mcopy -o -i esp.img a3-menu.cfg ::/a3-menu.cfg
+```
+
+`a3-menu.cfg` 里写的是普通 grub.cfg 片段（`menuentry { ... }`），支持启动 ESP 上的其它内核、
+loopback 挂 ISO、或 `chainloader` 其它 EFI 程序。

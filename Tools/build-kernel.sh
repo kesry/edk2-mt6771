@@ -476,7 +476,7 @@ VER=$(ls -d lib/modules/*/ | head -1 | xargs basename)
 echo "kernel release: $VER"
 [ -d "$R/lib/modules/$VER" ] && mv "$R/lib/modules/$VER" "$R/lib/modules/$VER.bak.$(date +%s)" || true
 # Never delete the kernel that is already there: keep it as *.prev so GRUB entry
-# "A2) Previous kernel from rootfs /boot/Image.prev" can boot it. A kernel that
+# "C) Previous kernel from rootfs /boot/Image.prev" can boot it. A kernel that
 # loads and then panics is invisible to GRUB ("linux" already succeeded), so this
 # is the only fallback that costs a reboot instead of a reflash.
 if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
