@@ -115,7 +115,43 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1860,6 +1905,96 @@
+@@ -1288,12 +1333,33 @@
+ 	if (host->error &&
+ 	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
+ 	     cmd->error == -ETIMEDOUT))
+-		dev_warn(host->dev, "%s: cmd=%d arg=%08X; host->error=0x%08X\n",
+-			 __func__, cmd->opcode, cmd->arg, host->error);
++		dev_err(host->dev, "%s: cmd=%d arg=%08X; host->error=0x%08X\n",
++			__func__, cmd->opcode, cmd->arg, host->error);
++}
++
++/*
++ * Why the details matter: dev_warn() did not survive loglevel=4, so every earlier round saw only
++ * "I/O error" from the block layer and nothing about the actual failure. host->error carries the
++ * controller's own view - CRC16 on read data, CRC7 on the response, timeouts, end-bit errors - and
++ * each of those points at a different part of the HS400 path.
++ */
++static void msdc_report_error(struct msdc_host *host, struct mmc_request *mrq)
++{
++	if (mrq->cmd && mrq->cmd->error)
++		dev_err(host->dev,
++			"A3: cmd %u failed: err=%d host_error=0x%08x\n",
++			mrq->cmd->opcode, mrq->cmd->error, host->error);
++	if (mrq->data && mrq->data->error)
++		dev_err(host->dev,
++			"A3: data op=%u failed: err=%d blks=%u blk_addr=%#x host_error=0x%08x\n",
++			mrq->data->flags, mrq->data->error, mrq->data->blocks,
++			mrq->data->blk_addr, host->error);
+ }
+ 
+ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
+ {
++	msdc_report_error(host, mrq);
++
+ 	struct mmc_host *mmc = mmc_from_priv(host);
+ 	unsigned long flags;
+ 	bool hsq_req_done;
+@@ -1860,6 +1926,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -212,7 +248,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2273,10 @@
+@@ -2138,7 +2294,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -224,7 +260,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2734,128 @@
+@@ -2596,14 +2755,128 @@
  	return ret;
  }
  
@@ -355,7 +391,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2876,344 @@
+@@ -2624,66 +2897,344 @@
  	return 0;
  }
  
@@ -598,9 +634,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -629,7 +663,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: HS400 cmd edge: rspl=%u (%u/8)\n",
 +			best_edge, best_edge_score);
 +	}
-+
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +	/*
 +	 * CMD receive delay - the vendor's autok_paddly_update(CMD_PAD_RDLY, ...) step, applied to
 +	 * PAD_CMD_TUNE: RXDLY3 in bits 5..1 and its selector in bit 0, with the selector set only
@@ -747,7 +783,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3644,30 @@
+@@ -3114,6 +3665,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
