@@ -39,7 +39,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	u32 pad_tune_reg;
  	bool async_fifo;
  	bool data_tune;
-@@ -522,6 +530,11 @@
+@@ -522,6 +530,15 @@
  	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
  	struct cqhci_host *cq_host;
  	u32 cq_ssc1_time;
@@ -48,10 +48,14 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	u32 a3_tx_delay;
 +	bool a3_ds_found;
 +	bool a3_path_logged;
++	/* DS window found by the scan, used by the retry-time nudger */
++	unsigned int a3_ds_lo;
++	unsigned int a3_ds_len;
++	unsigned int a3_ds_cursor;
  };
  
  static const struct mtk_mmc_compatible mt2701_compat = {
-@@ -551,6 +564,34 @@
+@@ -551,6 +568,34 @@
  	.support_64g = true,
  };
  
@@ -86,7 +90,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static const struct mtk_mmc_compatible mt6779_compat = {
  	.clk_div_bits = 12,
  	.recheck_sdio_irq = false,
-@@ -696,13 +737,13 @@
+@@ -696,13 +741,13 @@
  	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
  	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
  	 * verify on hardware before relying on it. */
@@ -102,7 +106,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -993,8 +1034,12 @@
+@@ -993,8 +1038,12 @@
  	writel(val, host->top_base + LOOP_TEST_CONTROL);
  }
  
@@ -115,7 +119,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1288,12 +1333,52 @@
+@@ -1288,12 +1337,82 @@
  	if (host->error &&
  	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
  	     cmd->error == -ETIMEDOUT))
@@ -140,6 +144,36 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
 +	if (!cmd_err && !data_err)
 +		return;
++
++	/*
++	 * Adaptive nudge, 200 MHz and no downgrade.
++	 *
++	 * The problem with the sweeps is that their probes always pass: a single EXT_CSD read or a
++	 * CMD13 round trip on a quiet bus succeeds even at taps that fail under real traffic. The
++	 * failing request itself is the feedback that was missing. On a data or command CRC error,
++	 * step the DS delay one tap along the window the scan found and let the block layer retry;
++	 * a tap that survives real traffic keeps being used, because the last value written stays.
++	 */
++	if (host->dev_comp == &mt6771_compat && host->a3_ds_len && host->top_base &&
++	    (host->error & (REQ_DAT_ERR | REQ_CMD_EIO))) {
++		unsigned int tap;
++		u32 nv;
++
++		host->a3_ds_cursor++;
++		if (host->a3_ds_cursor >= host->a3_ds_len)
++			host->a3_ds_cursor = 0;
++		tap = host->a3_ds_lo + host->a3_ds_cursor;
++
++		nv = readl(host->top_base + EMMC50_PAD_DS_TUNE);
++		nv &= ~(0x1fu << 10);
++		nv |= (tap & 0x1f) << 10;
++		writel(nv, host->top_base + EMMC50_PAD_DS_TUNE);
++
++		if (!(host->a3_ds_cursor % 8))
++			dev_err(host->dev,
++				"A3: DS tap nudged to dly1=%u (window %u..%u)\n",
++				tap, host->a3_ds_lo, host->a3_ds_lo + host->a3_ds_len - 1);
++	}
 +
 +	mask = host->error & (MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR |
 +			      MSDC_INT_DATTMO | MSDC_INT_DATCRCERR);
@@ -170,7 +204,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	unsigned long flags;
  	bool hsq_req_done;
-@@ -1860,6 +1945,96 @@
+@@ -1860,6 +1979,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -267,7 +301,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2313,10 @@
+@@ -2138,7 +2347,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -279,7 +313,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2774,128 @@
+@@ -2596,14 +2808,128 @@
  	return ret;
  }
  
@@ -410,7 +444,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2916,344 @@
+@@ -2624,66 +2950,348 @@
  	return 0;
  }
  
@@ -625,7 +659,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +			if (!map)
 +				continue;
-+
+ 
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +			for (n = 0, run = 0; n < 32; n++) {
 +				if (map & BIT(n)) {
 +					run++;
@@ -647,13 +682,18 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		}
 +	}
  
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
+-	return 0;
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
++		host->a3_ds_lo = (best_dly1 > best_run / 2) ?
++			(best_dly1 - best_run / 2) : 0;
++		host->a3_ds_len = best_run;
++		host->a3_ds_cursor = 0;
  
--	return 0;
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -682,9 +722,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: HS400 cmd edge: rspl=%u (%u/8)\n",
 +			best_edge, best_edge_score);
 +	}
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
 +	/*
 +	 * CMD receive delay - the vendor's autok_paddly_update(CMD_PAD_RDLY, ...) step, applied to
 +	 * PAD_CMD_TUNE: RXDLY3 in bits 5..1 and its selector in bit 0, with the selector set only
@@ -802,7 +840,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3684,30 @@
+@@ -3114,6 +3722,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
