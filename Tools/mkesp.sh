@@ -120,19 +120,33 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
 #
 # $root is still the ESP here: entry A is the one that runs 'search', and it runs later.
 # ---------------------------------------------------------------------------
-menuentry "B) Entries stored on the ESP partition" {
+menuentry "B) Boot what the ESP partition has: its a3-Image, or entries in a3-menu.cfg" {
     insmod part_gpt
     insmod fat
     insmod configfile
     set a3sub=$root
+    #
+    # Extra entries first, if somebody put them there. configfile does not return when the
+    # file provides a menu, so this only falls through when no such file exists.
+    #
     for a3cfg in /a3-menu.cfg /grub/a3-menu.cfg /EFI/BOOT/a3-menu.cfg ; do
         if [ -f ($a3sub)$a3cfg ]; then
             echo "A3: loading $a3cfg from the ESP"
             configfile ($a3sub)$a3cfg
         fi
     done
-    echo "A3: no a3-menu.cfg on the ESP - copy one there to fill this entry"
-    sleep 3
+    #
+    # Otherwise boot the kernel that lives on the ESP, exactly the way entry A's fallback
+    # branch does: same kernel, same device tree, same command line.
+    #
+    if [ -f ($a3sub)/a3-Image ]; then
+        echo "A3: booting the ESP kernel ($a3sub)/a3-Image"
+        devicetree ($a3sub)/a3.dtb
+        linux ($a3sub)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off
+    else
+        echo "A3: no /a3-Image on the ESP and no a3-menu.cfg - nothing to boot from here"
+        sleep 5
+    fi
 }
 
 

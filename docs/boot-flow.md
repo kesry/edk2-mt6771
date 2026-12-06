@@ -358,7 +358,7 @@ EDK2 的 eMMC 块设备驱动**不支持写**，所以 GRUB 的 `save_env` 永�
 | 条目 | 作用 |
 |---|---|
 | `A)` | 从根文件系统 `/boot/Image` 启动主力内核；`/boot` 里没有或加载失败时自动退回 ESP 里的 `a3-Image`（同一次启动内重试，不写盘）|
-| `B)` | **从 ESP 分区读取自定义条目**：加载 `/a3-menu.cfg`（或 `/grub/a3-menu.cfg`、`/EFI/BOOT/a3-menu.cfg`）。把文件放到 ESP 上即可增删条目，**无需重刷镜像**；镜像里自带 `a3-menu.cfg.example` 作为模板 |
+| `B)` | **引导 ESP 上的东西**：先看有没有 `/a3-menu.cfg`（或 `/grub/a3-menu.cfg`、`/EFI/BOOT/a3-menu.cfg`），有就把它的条目当子菜单；**没有就直接引导 ESP 上的 `a3-Image` + `a3.dtb`**（与 `A)` 的回退分支同一条命令行）。镜像自带 `a3-menu.cfg.example` 作为模板 |
 | `C)` | **从 eMMC 分区引导安装用的 ISO**（默认找 `/debian-arm64-DVD-1.iso`，无需 U 盘）|
 | `D)` | UEFI Shell（`exit` 回到固件菜单）|
 
