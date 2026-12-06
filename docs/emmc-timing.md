@@ -493,3 +493,43 @@ HS400 若要再试，必须先补齐两件事，缺一不可：
    （`msdc_hs400_tune` 之类）；不补这段，卡会在 200 MHz DDR 下直接出错。
 
 结论：**HS200（90 MB/s，2.08×）是当前的安全上限**；HS400 属于"需要移植 vendor tuning 代码"的独立任务。
+
+## 14. HS400 的正确做法（已实现，待验证）
+
+run 898 的失败日志指明了缺失的两块：
+
+```
+mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
+mtk-msdc 11230000.msdc0: Failed to tuning DS pin delay!
+mmc1: mmc_select_hs400 failed, error -5
+```
+
+HS400 的 pad 调优寄存器（`PAD_DS_TUNE` 的 DLY1/DLY2/DLY3）位于 **MSDC0 top 块 `0x11f50000`**，
+主线驱动通过
+
+```c
+host->top_base = devm_platform_ioremap_resource(pdev, 1);   /* msdc 节点的第 2 个 reg */
+```
+
+获取它，并且只有 SoC 描述里 `needs_top_base = true` 时才映射。我们此前复用的 `mt6779_compat`
+没有这一项，厂商树里 `msdc0_top@11f50000` 又是**独立节点**（主线不认），于是 `top_base == NULL`，
+tuning 读 DLY 失败，卡初始化 -5，直接起不来。
+
+因此需要两处同时补齐（缺一不可）：
+
+| 位置 | 改动 |
+|---|---|
+| `Tools/fdt_merge.js` | 给 `msdc@11230000` 的 `reg` 追加第二个条目 `<0x0 0x11f50000 0x0 0x1000>`（`wireMsdcTopBase()`）|
+| `kernel/6.18/patches/0003-a3-emmc-hs400-top.patch` | 新增 `mt6771_compat` = `mt6779_compat` + `needs_top_base = true`，并把 `mediatek,mt6771-mmc` / `mediatek,msdc` 指向它 |
+
+合并后 DTB 的 `msdc@11230000` 应为 8 个 cell：
+
+```
+0x0 0x11230000 0x0 0x10000   0x0 0x11f50000 0x0 0x1000
+```
+
+能力表同时恢复 `mmc-hs400-1_8v`。
+
+验证（与 §12 同法）：`timing spec` 期望 11 (HS400)、时钟 200 MHz DDR、吞吐目标 150–180 MB/s。
+若仍失败，下一步是补厂商的 pad 设置（`drive-strength 4`、`cmd/rdata/wdata_edge = RISING`）到
+`MSDC_PAD_TUNE0`。

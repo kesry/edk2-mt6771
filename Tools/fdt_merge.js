@@ -345,7 +345,36 @@ function find(node, name) {
 // 90 MB/s measured), so HS400 needs the vendor's pad/sampling settings and a tuning
 // path that mainline mtk-sd does not provide for mt6779_compat (hs400_tune = false)
 // before it can be listed again. Do not re-add it without those.
-const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v",
+                          "mmc-hs400-1_8v"];
+
+//
+// HS400 tuning needs the MSDC0 top block: PAD_DS_TUNE lives at 0x11f50000 and carries
+// the DLY1/DLY2/DLY3 delays. mtk-sd maps it with devm_platform_ioremap_resource(pdev,
+// 1) - resource index 1, i.e. the SECOND 'reg' entry of the msdc node. The vendor tree
+// keeps that block in a separate msdc0_top@11f50000 node, which the driver never looks
+// at, so without this the run reports
+//
+//   mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
+//   mmc1: mmc_select_hs400 failed, error -5
+//
+// and the card is lost instead of falling back to HS200.
+//
+function wireMsdcTopBase(root) {
+  if (process.env.NO_MMC_TOP === "1") return "skipped (NO_MMC_TOP=1)";
+  const n = findPath(root, ["msdc@11230000"]);
+  if (!n) return "no msdc@11230000 node";
+  const prop = n.props.find(([name]) => name === "reg");
+  if (!prop) return "no reg property";
+  if (prop[1].length >= 32) return "already present";
+  const extra = Buffer.alloc(16);
+  extra.writeUInt32BE(0x0, 0);          // address, high cell
+  extra.writeUInt32BE(0x11f50000, 4);   // address, low cell
+  extra.writeUInt32BE(0x0, 8);          // size, high cell
+  extra.writeUInt32BE(0x1000, 12);      // size, low cell
+  setProp(n, "reg", Buffer.concat([prop[1], extra]));
+  return "msdc0@11f50000 added as reg[1]";
+}
 
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
@@ -551,6 +580,7 @@ function main() {
   const wifihif = wireWifiHif(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
+  const mmctop = wireMsdcTopBase(ours.root);
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
@@ -559,6 +589,7 @@ function main() {
   console.log(`wifi hif      : ${wifihif}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
+  console.log(`emmc top base : ${mmctop}`);
   return 0;
 }
 
