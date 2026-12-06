@@ -42,8 +42,6 @@
   # device. Letting the vendor modules do it keeps their assumptions intact.
   #
   KeypadDeviceImplLib|MediaTekPkg/Library/KeypadDeviceImplLib/KeypadDeviceImplLib.inf
-  # The keypad library keeps its pressed-key bitmaps with this one.
-  BitmapLib|MdePkg/Library/BaseBitmapLib/BaseBitmapLib.inf
 
 [Components.common]
   MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf

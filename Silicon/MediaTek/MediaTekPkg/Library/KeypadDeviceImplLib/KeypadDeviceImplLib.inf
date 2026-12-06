@@ -18,7 +18,6 @@
 [LibraryClasses]
   BaseLib
   BaseMemoryLib
-  BitmapLib
   DebugLib
   IoLib
   TimerLib

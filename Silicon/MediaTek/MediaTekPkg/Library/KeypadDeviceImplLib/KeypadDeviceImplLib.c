@@ -1,6 +1,14 @@
 #include <Uefi.h>
 #include <Library/BaseMemoryLib.h>
-#include <Library/BitmapLib.h>
+//
+// [port] This tree's EDK2 does not carry BaseBitmapLib, so the three operations this file needs
+// are done locally. They are one-liners on a UINT64 array, which is exactly what the
+// library's BITMAP_NUM_WORDS/BitmapSet/BitmapClear/BitmapTest expand to.
+//
+#define A3_BITMAP_NUM_WORDS(x)  (((x) + 63) / 64)
+#define A3_BitmapSet(b, v)      ((b)[(v) / 64] |= (1ULL << ((v) % 64)))
+#define A3_BitmapClear(b, v)    ((b)[(v) / 64] &= ~(1ULL << ((v) % 64)))
+#define A3_BitmapTest(b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
 #include <Library/IoLib.h>
@@ -27,8 +35,8 @@ typedef struct {
 MTK_GPIO *MtkGpio;
 MT6358_PMIC *MtkPmic;
 
-UINTN gBitmapScanCodes[BITMAP_NUM_WORDS(0x18)]    = {0};
-UINTN gBitmapUnicodeChars[BITMAP_NUM_WORDS(0x7f)] = {0};
+UINT64 gBitmapScanCodes[A3_BITMAP_NUM_WORDS(0x18)]    = {0};
+UINT64 gBitmapUnicodeChars[A3_BITMAP_NUM_WORDS(0x7f)] = {0};
 
 
 EFI_KEY_DATA gKeyDataPowerDown = {.Key = {
@@ -51,28 +59,28 @@ KeySetState(UINT16 ScanCode, CHAR16 UnicodeChar, BOOLEAN Value)
 {
   if (ScanCode && ScanCode < 0x18) {
     if (Value)
-      BitmapSet(gBitmapScanCodes, ScanCode);
+      A3_BitmapSet(gBitmapScanCodes, ScanCode);
     else
-      BitmapClear(gBitmapScanCodes, ScanCode);
+      A3_BitmapClear(gBitmapScanCodes, ScanCode);
   }
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
     if (Value)
-      BitmapSet(gBitmapUnicodeChars, ScanCode);
+      A3_BitmapSet(gBitmapUnicodeChars, ScanCode);
     else
-      BitmapClear(gBitmapUnicodeChars, ScanCode);
+      A3_BitmapClear(gBitmapUnicodeChars, ScanCode);
   }
 }
 
 STATIC inline BOOLEAN KeyGetState(UINT16 ScanCode, CHAR16 UnicodeChar)
 {
   if (ScanCode && ScanCode < 0x18) {
-    if (!BitmapTest(gBitmapScanCodes, ScanCode))
+    if (!A3_BitmapTest(gBitmapScanCodes, ScanCode))
       return FALSE;
   }
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
-    if (!BitmapTest(gBitmapUnicodeChars, ScanCode))
+    if (!A3_BitmapTest(gBitmapUnicodeChars, ScanCode))
       return FALSE;
   }
 
