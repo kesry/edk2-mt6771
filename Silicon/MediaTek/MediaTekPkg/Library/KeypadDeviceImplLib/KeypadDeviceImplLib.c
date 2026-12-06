@@ -11,6 +11,7 @@
 #define A3_BitmapTest(b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
@@ -221,8 +222,6 @@ KEY_CONTEXT_PRIVATE *KeypadKeyCodeToKeyContext(UINT32 KeyCode)
     return NULL;
 }
 
-RETURN_STATUS
-EFIAPI
 //
 // [port] Pads for the two volume keys, from the vendor LK device tree.
 // A3KeysDxe used to configure them; that driver is out of the image now, so this library is the only
@@ -357,6 +356,8 @@ A3ReadDin (
 #define A3_KEY_PIN_VOLUP    20
 #define A3_KEY_PIN_VOLDOWN  94
 
+RETURN_STATUS
+EFIAPI
 KeypadDeviceImplConstructor(VOID)
 {
   UINTN                Index;
