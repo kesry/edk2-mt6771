@@ -750,7 +750,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	}
 +
 +	host->a3_ds_found = true;
-+	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", host->mmc->ios.clock);
++	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", mmc->ios.clock);
  	return 0;
  
 -fail:
