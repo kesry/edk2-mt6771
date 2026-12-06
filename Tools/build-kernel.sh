@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 5
+# A3_BUNDLE_REV: 6
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -90,15 +90,35 @@ else
   PATCHDIR=$PKG/patch
 fi
 
+#
+# Applying a patch silently is how several rounds of driver work never reached the
+# kernel: patch -s hides its diagnostics, and a skipped or partially applied patch
+# still printed "applied". Every patch now has to apply, and the result is verified
+# by a sentinel string the newest patch adds.
+#
 for p in "$PATCHDIR"/*.patch; do
   [ -f "$p" ] || continue
   if patch -d "$SRC" -p1 -N -s --dry-run < "$p" >/dev/null 2>&1; then
-    patch -d "$SRC" -p1 -N -s < "$p"
+    if ! patch -d "$SRC" -p1 -N < "$p" > /tmp/patch-$(basename "$p").log 2>&1; then
+      echo "ERROR: $(basename "$p") failed to apply - see /tmp/patch-$(basename "$p").log" >&2
+      cat /tmp/patch-$(basename "$p").log >&2
+      exit 1
+    fi
     echo "   applied $(basename "$p")"
   else
     echo "   skipped $(basename "$p") (already applied or not applicable)"
   fi
 done
+
+# Sentinel check: the eMMC work must be present in the driver after patching.
+if [ -f "$SRC/drivers/mmc/host/mtk-sd.c" ]; then
+  if ! grep -q "msdc_a3_hs400_path" "$SRC/drivers/mmc/host/mtk-sd.c"; then
+    echo "ERROR: mtk-sd.c does not contain the A3 HS400 path code after patching" >&2
+    echo "       patches applied: $(ls "$PATCHDIR" | tr "\n" " ")" >&2
+    exit 1
+  fi
+  echo "   verified: eMMC HS400 path present in mtk-sd.c"
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Our kernel-side adjustments for a bootloader-driven boot
