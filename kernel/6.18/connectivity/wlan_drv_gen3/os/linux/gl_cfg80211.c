@@ -50,7 +50,17 @@
  */
 static inline int mtk_wdev_is_connected(struct wireless_dev *wdev)
 {
-	return !is_zero_ether_addr(wdev->u.client.connected_addr);
+	/*
+	 * [port 6.18] wdev->connected, not connected_addr.
+	 *
+	 * connected_addr is written on connect and never cleared by
+	 * __cfg80211_disconnected(), which only clears wdev->connected and ssid_len. So
+	 * testing connected_addr reports "connected" for the rest of the boot after the
+	 * first association - and combined with a driver state of DISCONNECTED it makes the
+	 * connect handler reject every request with -EALREADY, which is what left the
+	 * interface unusable after a failed activation until the module was reloaded.
+	 */
+	return wdev->connected;
 }
 static inline u8 mtk_wdev_ssid_len(struct wireless_dev *wdev)
 {
