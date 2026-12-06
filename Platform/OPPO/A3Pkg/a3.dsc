@@ -31,8 +31,23 @@
 [LibraryClasses]
   PlatformMemoryMapLib|A3Pkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
   NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
+  #
+  # [port] Volume up/down and power keys, through the vendor two-stage framework:
+  #   GenericKeypadDeviceDxe produces KEYPAD_DEVICE_PROTOCOL (+ its device path),
+  #   KeypadDxe consumes it and installs SimpleTextIn/SimpleTextInputEx,
+  #   this library is the part that actually samples the pads and the PMIC.
+  #
+  # Doing the console registration in a driver of our own is what blanked the panel three
+  # times over: any handle we add or repoint leaves the firmware console without an output
+  # device. Letting the vendor modules do it keeps their assumptions intact.
+  #
+  KeypadDeviceImplLib|MediaTekPkg/Library/KeypadDeviceImplLib/KeypadDeviceImplLib.inf
+  # The keypad library keeps its pressed-key bitmaps with this one.
+  BitmapLib|MdePkg/Library/BaseBitmapLib/BaseBitmapLib.inf
 
 [Components.common]
+  MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
+  MediaTekPkg/Drivers/KeypadDxe/KeypadDxe.inf
   MediaTekPkg/Drivers/Mt6771UsbAcmDxe/Mt6771UsbAcmDxe.inf
   MediaTekPkg/Drivers/Mt6771VbusDxe/Mt6771VbusDxe.inf
   MediaTekPkg/Drivers/Mt6771UsbHostDxe/Mt6771UsbHostDxe.inf

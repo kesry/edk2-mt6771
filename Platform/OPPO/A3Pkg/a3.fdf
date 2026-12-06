@@ -148,7 +148,11 @@ READ_LOCK_STATUS   = TRUE
   #   bit0 claim the pads, bit1 write IOCFG, bit2 join the console (GRUB needs this)
   #   one flash, four measurements: 1 (pads only), 3 (pads + IOCFG), 5 (pads + console),
   #   7 (everything, the combination that blacked the screen).
-  INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
+  # A3KeysDxe is kept out of the firmware now: the vendor two-stage framework
+  # (GenericKeypadDeviceDxe + KeypadDxe + KeypadDeviceImplLib) does the console
+  # registration the way the reference implementation does, and two console input
+  # devices fighting over the same pads is how the panel ended up blank.
+  # INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   INF MediaTekPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
   INF MediaTekPkg/Drivers/RamDiskDxe/RamDiskDxe.inf
