@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 9
+# A3_BUNDLE_REV: 10
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -55,11 +55,11 @@ esac
 # An object that does not match its source can only come from a cache, so it goes for now;
 # correctness beats 10 minutes of build time.
 #
-if [ "${A3_NO_CCACHE:-1}" != "0" ]; then
+if [ "${A3_NO_CCACHE:-0}" = "1" ]; then
   case "$KCC" in
     ccache*)
       KCC=${KCC#ccache }
-      echo "   ccache disabled for this build (set A3_NO_CCACHE=0 to re-enable)"
+      echo "   ccache disabled for this build (A3_NO_CCACHE=1)"
       ;;
   esac
 fi
@@ -440,7 +440,8 @@ for stage in "drivers/mmc/host/mtk-sd.o" "vmlinux" "arch/arm64/boot/Image"; do
   fi
 done
 if [ -f vmlinux ] && ! grep -qa "$SENTINEL" vmlinux; then
-  echo "WARNING: vmlinux lacks the A3 HS400 path code - see the per-stage counts above" >&2
+  echo "ERROR: vmlinux lacks the A3 HS400 path code - see the per-stage counts above" >&2
+  exit 1
 fi
 echo "== built kernel $RELEASE =="
 

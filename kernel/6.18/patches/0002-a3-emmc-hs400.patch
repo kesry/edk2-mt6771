@@ -317,10 +317,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 *   I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
 +	 */
 +	if (host->dev_comp == &mt6771_compat) {
++		/* path select + init_hs400 before the delay scan, as the vendor does */
++		msdc_a3_hs400_path(host);
 +		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
 +	} else if (host->top_base) {
-+		if (host->dev_comp == &mt6771_compat)
-+		msdc_a3_hs400_path(host);
 +
 +	if (host->hs400_ds_dly3)
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
