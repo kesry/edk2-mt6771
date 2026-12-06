@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 21
+# A3_BUNDLE_REV: 22
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),

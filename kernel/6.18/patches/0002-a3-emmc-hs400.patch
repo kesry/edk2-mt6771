@@ -355,7 +355,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2876,335 @@
+@@ -2624,66 +2876,310 @@
  	return 0;
  }
  
@@ -489,16 +489,50 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -			     PAD_DS_DLY_SEL);
 -		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
 -			     PAD_DS_DLY2_SEL);
+-	} else {
+-		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+-		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
 +	/* Solved before: restore it. The core retries HS400, which would otherwise rescan. */
 +	if (host->a3_ds_found) {
 +		msdc_a3_set_tx_delay(host, host->a3_tx_delay);
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
 +		return 0;
-+	}
-+
+ 	}
+ 
+-	host->hs400_tuning = true;
+-	for (i = 0; i < PAD_DELAY_HALF; i++) {
+-		if (host->top_base)
+-			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-				      PAD_DS_DLY1, i);
+-		else
+-			sdr_set_field(host->base + PAD_DS_TUNE,
+-				      PAD_DS_TUNE_DLY1, i);
+-		ret = mmc_get_ext_csd(card, &ext_csd);
+-		if (!ret) {
+-			result_dly1 |= BIT(i);
+-			kfree(ext_csd);
+-		}
+-	}
+-	host->hs400_tuning = false;
+-
+-	dly1_delay = get_best_delay(host, result_dly1);
+-	if (dly1_delay.maxlen == 0) {
+-		dev_err(host->dev, "Failed to get DLY1 delay!\n");
+-		goto fail;
+-	}
+-	if (host->top_base)
+-		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-			      PAD_DS_DLY1, dly1_delay.final_phase);
+-	else
+-		sdr_set_field(host->base + PAD_DS_TUNE,
+-			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
 +	if (!host->top_base)
 +		goto main_block;
-+
+ 
+-	if (host->top_base)
+-		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+-	else
+-		val = readl(host->base + PAD_DS_TUNE);
 +	/*
 +	 * Top-block DS tune. Vendor layout, which mainline does not know:
 +	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
@@ -557,12 +591,14 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +		}
 +	}
-+
+ 
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+
+ 
+-	return 0;
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -623,72 +659,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: no HS400 TX window (%u taps), keeping TX 0\n",
 +			tx_best_run);
 +		tx_best = 0;
- 	} else {
--		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
--		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++	} else {
 +		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
- 	}
++	}
 +	msdc_a3_set_tx_delay(host, tx_best);
- 
--	host->hs400_tuning = true;
--	for (i = 0; i < PAD_DELAY_HALF; i++) {
--		if (host->top_base)
--			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
--				      PAD_DS_DLY1, i);
--		else
--			sdr_set_field(host->base + PAD_DS_TUNE,
--				      PAD_DS_TUNE_DLY1, i);
--		ret = mmc_get_ext_csd(card, &ext_csd);
--		if (!ret) {
--			result_dly1 |= BIT(i);
--			kfree(ext_csd);
--		}
--	}
--	host->hs400_tuning = false;
--
--	dly1_delay = get_best_delay(host, result_dly1);
--	if (dly1_delay.maxlen == 0) {
--		dev_err(host->dev, "Failed to get DLY1 delay!\n");
--		goto fail;
--	}
--	if (host->top_base)
--		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
--			      PAD_DS_DLY1, dly1_delay.final_phase);
--	else
--		sdr_set_field(host->base + PAD_DS_TUNE,
--			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
- 
--	if (host->top_base)
--		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
--	else
--		val = readl(host->base + PAD_DS_TUNE);
-+		/*
-+		 * Per-lane refinement: hold everything else, walk one lane at a time and keep the
-+		 * value that scores best over two probes. Ten lanes (DAT0..7, CMD, CLK) times 32
-+		 * values is 640 probes, about a fifth of a second.
-+		 */
-+		for (lane = 0; lane < 10; lane++) {
-+			unsigned int v, score, best_v = 0, best_score = 0;
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
-+			for (v = 0; v < 32; v++) {
-+				unsigned int probe;
- 
--	return 0;
-+				msdc_a3_set_lane_tx(host, lane, v);
-+				score = 0;
-+				for (probe = 0; probe < 2; probe++) {
-+					if (msdc_a3_tap_ok(host, mmc, card))
-+						score++;
-+				}
-+				if (score > best_score) {
-+					best_score = score;
-+					best_v = v;
-+				}
-+			}
-+			msdc_a3_set_lane_tx(host, lane, best_v);
-+		}
-+		dev_err(host->dev, "A3: HS400 per-lane TX refined\n");
++
++
 +
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
@@ -709,9 +685,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: no usable HS400 window in the top-block DS tune (%u taps)\n",
 +			best_run);
 +	}
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
 +main_block:
 +	/* Main block 0x188 with mainline's layout: DLY1 2..6, DLY2 7..11, DLY_SEL bit 0. */
 +	for (sel = 0; sel < 2; sel++) {
@@ -729,7 +703,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +		}
 +	}
-+
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +	dev_err(host->dev, "A3: no HS400 window found (top and main DS tune scanned)\n");
  	return -EIO;
  }
@@ -737,3 +713,22 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
+@@ -3114,6 +3610,18 @@
+ 	mmc->max_blk_size = 2048;
+ 	mmc->max_req_size = 512 * 1024;
+ 	mmc->max_blk_count = mmc->max_req_size / 512;
++
++	/*
++	 * HS400 on this board reads single blocks reliably but fails bursts: run 934 died on
++	 * requests carrying phys_seg 29 while the scan probes - one block at a time - all passed.
++	 * Cap the request size so the block layer issues smaller transfers; the bus stays at
++	 * 200 MHz DDR and 64 KiB chunks still pipeline well.
++	 */
++	if (host->dev_comp == &mt6771_compat) {
++		mmc->max_req_size = 64 * 1024;
++		mmc->max_blk_count = mmc->max_req_size / 512;
++		dev_err(host->dev, "A3: eMMC request size capped at 64 KiB for HS400 stability\n");
++	}
+ 	if (host->dev_comp->support_64g)
+ 		host->dma_mask = DMA_BIT_MASK(36);
+ 	else
