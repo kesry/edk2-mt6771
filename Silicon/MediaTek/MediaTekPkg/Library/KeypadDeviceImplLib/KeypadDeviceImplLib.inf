@@ -23,7 +23,6 @@
   TimerLib
   UefiBootServicesTableLib
   UefiLib
-  UefiRuntimeServicesTableLib
 
 [Protocols]
   gMtkGpioProtocolGuid

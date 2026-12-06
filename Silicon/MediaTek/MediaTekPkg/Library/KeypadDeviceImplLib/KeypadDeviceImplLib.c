@@ -5,11 +5,12 @@
 // UINT64 array, which is what the library's macros expand to anyway.
 //
 #define A3_BITMAP_NUM_WORDS(x)  (((x) + 63) / 64)
-#define A3_A3_BitmapSet (b, v)      ((b)[(v) / 64] |= (1ULL << ((v) % 64)))
-#define A3_A3_BitmapClear (b, v)    ((b)[(v) / 64] &= ~(1ULL << ((v) % 64)))
-#define A3_A3_BitmapTest (b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
+#define A3_BitmapSet(b, v)      ((b)[(v) / 64] |= (1ULL << ((v) % 64)))
+#define A3_BitmapClear(b, v)    ((b)[(v) / 64] &= ~(1ULL << ((v) % 64)))
+#define A3_BitmapTest(b, v)     ((((b)[(v) / 64]) >> ((v) % 64)) & 1ULL)
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Protocol/MtkGpio.h>
