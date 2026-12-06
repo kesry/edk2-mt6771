@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 6
+# A3_BUNDLE_REV: 7
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -408,6 +408,19 @@ if [ -d "$PEEK_DIR" ]; then
 fi
 
 RELEASE=$(make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease)
+#
+# Post-build verification: the compiled kernel must contain the newest eMMC work, not just the
+# source tree. A tree that has it while the binary does not means the object came from somewhere
+# stale (ccache) - which is how several rounds ended up measuring a kernel without their changes.
+#
+if [ -f "$SRC/vmlinux" ]; then
+  if ! grep -qa "A3: HS400 data path configured" "$SRC/vmlinux"; then
+    echo "ERROR: vmlinux lacks the HS400 path code although mtk-sd.c has it (stale object, likely ccache)" >&2
+    exit 1
+  fi
+  echo "   verified: vmlinux contains the HS400 path code"
+fi
+
 echo "== built kernel $RELEASE =="
 
 # ---------------------------------------------------------------------------
