@@ -389,19 +389,20 @@ function wireMmcTiming(root) {
     added.push(name);
   }
   //
-  // HS400 needs the DS delay that the SoC was tuned with. Mainline boards carry it as
-  // "hs400-ds-delay": MT8183 uses 0x12814, MT8173 0x14015, MT7986 0x14014. This port had
-  // no such property at all, so the delay the driver programmed was zero.
+  // No hs400-ds-delay here on purpose.
   //
-  // 0x12814 is copied from mt8183-kukui.dtsi - same MSDC generation - and the boot-time
-  // scan still refines DLY1 from there.
+  // The Android kernel device tree for this very board (android/boot.img, dtb at 0xabd3ad)
+  // has msdc@11230000 with
   //
-  if (!n.props.some(([p]) => p === "hs400-ds-delay")) {
-    const v = Buffer.alloc(4);
-    v.writeUInt32BE(0x12814, 0);
-    setProp(n, "hs400-ds-delay", v);
-    added.push("hs400-ds-delay=0x12814");
-  }
+  //   cap-mmc-highspeed; mmc-ddr-1_8v; mmc-hs200-1_8v; mmc-hs400-1_8v;
+  //   pinctl / pinctl_hs200 / pinctl_hs400 -> msdc0@default (drive-strength 4 on
+  //   cmd, dat, clk, rst and ds)
+  //   register_setting -> cmd_edge 0, rdata_edge 0, wdata_edge 0
+  //
+  // and no hs400-ds-delay property at all - so the delay the vendor programs is zero, and
+  // the working window is found at runtime by their autok code. Copying a delay from
+  // another SoC would be guessing at a value this board does not use.
+  //
 
   return added.length ? added.join(" ") : "already present";
 }
