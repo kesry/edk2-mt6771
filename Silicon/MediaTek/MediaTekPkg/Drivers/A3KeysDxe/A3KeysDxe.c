@@ -164,6 +164,7 @@
 #define A3_KEYS_MODE_CONSOLE  0x04u
 #define A3_KEYS_MODE_CONINVAR 0x08u
 #define A3_KEYS_MODE_CONINRESTORE 0x10u
+#define A3_KEYS_MODE_TAKEOVER 0x20u
 
 //
 // Mode used when the A3KeysMode variable is absent.
@@ -205,12 +206,12 @@ A3KeysReadMode (
   EFI_STATUS  Status;
 
   // Start from the build-time default so an absent variable no longer means "do nothing".
-  mMode = (UINT8)(A3_KEYS_MODE_DEFAULT & 0x1fu);
+  mMode = (UINT8)(A3_KEYS_MODE_DEFAULT & 0x3fu);
 
   Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
                              NULL, &Size, &Value);
   if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
-    mMode = Value & 0x1fu;
+    mMode = Value & 0x3fu;
   }
 
   DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d, coninvar %d)\n",
@@ -1061,6 +1062,21 @@ A3KeysInitialize (
 
     ConInStatus = A3KeysAddToConIn ();
     A3KeysSetStatus (mMode, 0, (UINT8)(EFI_ERROR (ConInStatus) ? (ConInStatus & 0xff) : 0));
+  }
+
+  if ((mMode & A3_KEYS_MODE_TAKEOVER) != 0) {
+    //
+    // Straight to the point: GRUB opens SimpleTextInputEx on the console-in handle the
+    // firmware exposes. Point that at this device. Nothing persistent is written, so a reboot
+    // puts the original console back - which is why this variant cannot leave a machine with a
+    // console it cannot talk to.
+    //
+    // The trade-off is that the USB keyboard stops being the console input while this is on,
+    // since only one handle can be it.
+    //
+    gST->ConIn           = &mTextIn;
+    gST->ConsoleInHandle = Handle;
+    A3KeysSetStatus (mMode, 0, 0x7f);
   }
 
 
