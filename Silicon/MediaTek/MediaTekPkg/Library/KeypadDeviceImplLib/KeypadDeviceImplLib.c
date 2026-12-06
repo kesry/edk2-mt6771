@@ -246,6 +246,24 @@ KeypadDeviceImplConstructor(VOID)
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
 
+  //
+  // [port] Volume down is GPIO 94 and its pad needs its input buffer enabled before a level can be
+  // read at all - without it the DIN bit reads 0 permanently, which the menu shows as a key that is
+  // held down (the first attempt at this ended with "volume down keeps triggering").
+  //
+  // The enable lives in the iocfg_5 block, and the field position comes from the vendor
+  // specification, drivers/pinctrl/mediatek/pinctrl-mt6771.c (android10):
+  //
+  //   mt6771_pin_ies_range: PINS_FIELD_BASE(91, 94, 6, 0x000, 0x10, 2, 1)
+  //   bit = 2 + (94 - 91) * 1 = 5,   i_base 6 = iocfg_5 = 0x11d20000
+  //
+  // It is written once, from the first poll rather than from the constructor: the constructor runs
+  // while the console is still being brought up, and a fault there is a black screen with no boot.
+  //
+#define A3_IOCFG_IP6_BASE   0x11D20000u
+#define A3_IES_OFFSET       0x000u
+#define A3_KEY_VOLDN_IES    5u
+
   // GPIO Keys
   if (!GpioFail) {
     // Volume Down
@@ -302,6 +320,12 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     KEYPAD_DEVICE_PROTOCOL *This, KEYPAD_RETURN_API *KeypadReturnApi,
     UINT64 Delta)
 {
+  static BOOLEAN IesDone = FALSE;
+
+  if (!IesDone) {
+    IesDone = TRUE;
+    MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
+  }
     BOOLEAN GpioStatus;
     BOOLEAN IsPressed = FALSE;
     UINTN Index;
