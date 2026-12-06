@@ -260,6 +260,8 @@ KeypadDeviceImplConstructor(VOID)
   // It is written once, from the first poll rather than from the constructor: the constructor runs
   // while the console is still being brought up, and a fault there is a black screen with no boot.
   //
+#define A3_GPIO_BASE        0x10005000u   /* gpio@10005000, the block MtkGpioDxe drives */
+#define A3_KEY_PIN_VOLDOWN  94u           /* keypad,volume-down = <&pio 94 0> */
 #define A3_IOCFG_IP6_BASE   0x11D20000u
 #define A3_IES_OFFSET       0x000u
 #define A3_KEY_VOLDN_IES    5u
@@ -279,6 +281,23 @@ KeypadDeviceImplConstructor(VOID)
 #define A3_KEY_VOLDN_PUPD   14u
 #define A3_KEY_VOLDN_R0     12u
 #define A3_KEY_VOLDN_R1     13u
+
+//
+// MODE for pin 94.
+//
+// Measured on this board from Linux (this tree's debugfs "pins"): pin 94 reads back as mode 1, not
+// mode 0. A pad that is muxed to something else does not drive the DIN bit, which is why switching
+// the input buffer and the pull-up on changed nothing - the level never moves. The field is
+//
+//   mt6771_pin_mode_range: PIN_FIELD(0, 192, 0x300, 0x10, 0, 4)
+//   addr = 0x300 + (94 / 8) * 0x10 = 0x3b0,  bit = (94 % 8) * 4 = 24,  width 4
+//
+// and the register pair follows the vendor layout: +0x4 sets, +0x8 clears.
+//
+#define A3_GPIO_MODE_OFFSET 0x300u
+#define A3_GPIO_CLR_OFFSET  0x008u
+#define A3_KEY_VOLDN_MODE_REG (A3_GPIO_MODE_OFFSET + (A3_KEY_PIN_VOLDOWN / 8) * 0x10)
+#define A3_KEY_VOLDN_MODE_BIT ((A3_KEY_PIN_VOLDOWN % 8) * 4)
 
   // GPIO Keys
   if (!GpioFail) {
@@ -346,6 +365,13 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     // left as the bootloader set it - it is already an input for a key, and touching it is one of the
     // calls that was in the firmware which would not boot.
     //
+    //
+    // Select the GPIO function for the pad (mode 0). Only this pin's four bits are cleared; the
+    // clear register is write-1-to-clear, so everything else in the group is untouched.
+    //
+    MmioWrite32 (A3_GPIO_BASE + A3_KEY_VOLDN_MODE_REG + A3_GPIO_CLR_OFFSET,
+                 (UINT32)(0xFu << A3_KEY_VOLDN_MODE_BIT));
+
     MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
 
     // PUPD = 1 (pull-up), R1R0 = 00. The register is written as read-modify-write so nothing else
