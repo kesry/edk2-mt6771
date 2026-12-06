@@ -533,3 +533,58 @@ tuning 读 DLY 失败，卡初始化 -5，直接起不来。
 验证（与 §12 同法）：`timing spec` 期望 11 (HS400)、时钟 200 MHz DDR、吞吐目标 150–180 MB/s。
 若仍失败，下一步是补厂商的 pad 设置（`drive-strength 4`、`cmd/rdata/wdata_edge = RISING`）到
 `MSDC_PAD_TUNE0`。
+
+## 15. HS400 第二次尝试：top 块补齐后仍失败（run 901）
+
+run 901 已确认基础设施到位（CI 日志）：
+
+```
+applied 0003-a3-emmc-hs400-top.patch
+emmc top base : msdc0@11f50000 added as reg[1]
+emmc timing   : cap-mmc-highspeed mmc-ddr-1_8v mmc-hs200-1_8v mmc-hs400-1_8v
+```
+
+但设备上依然失败，且失败点更具体：
+
+```
+mtk-msdc 11230000.msdc0: phase error: [map:0000000000000001]
+mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
+mmc1: mmc_select_hs400 failed, error -5
+```
+
+对照主线 `msdc_execute_hs400_tuning()`：
+
+```c
+for (i = 0; i < PAD_DELAY_HALF; i++) {          /* 0..15 */
+        sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, i);
+        ret = mmc_get_ext_csd(card, &ext_csd);   /* 每次读一次 EXT_CSD */
+        if (!ret) result_dly1 |= BIT(i);
+}
+dly1_delay = get_best_delay(host, result_dly1);
+if (dly1_delay.maxlen == 0) dev_err("Failed to get DLY1 delay!");
+```
+
+**这不是寄存器访问失败**（top_base 已可读），而是**16 个 DLY1 取值全部读不出 EXT_CSD** —— 总线在 HS400
+下的信号窗口完全不可用。旁证是同一行日志里的
+
+```
+phase error: [map:0000000000000001]
+```
+
+HS200 的相位图只有一个相位有效（正常应有连续一段，通常 4–8 个），说明**当前 pad 状态本就偏紧**，
+HS400 只是把它彻底压垮。
+
+根因方向明确：主线 `msdc_init_hw()` 的 `def_tune_para` 是**从寄存器里读出来的现值**（继承 LK 留下的状态），
+而厂商内核会用 `msdc0_register_setting_default` 显式设定采样沿与驱动强度：
+
+| 厂商设置 | 含义 |
+|---|---|
+| `cmd_edge / rdata_edge / wdata_edge = MSDC_SMPL_RISING` | 命令/读/写数据都按上升沿采样 |
+| 各 pad `drive-strength = 4` | 驱动强度档位 4 |
+| `MSDC_IOCON` 的 DSPL / W_DSPL / DDLSEL 等 | 采样点选择 |
+
+因此 HS400 属于"**需要移植厂商 pad 调优参数**"的独立任务：要在 `mtk-sd` 里为 MT6771 显式设置
+`MSDC_IOCON` 与 `MSDC_PAD_TUNE0`（而不是继承 LK），并可能调整 `hs400_tune`。做完这项，HS200 的相位窗口
+也会变宽（对稳定性同样有益）。
+
+**当前结论：HS200（90 MB/s，2.08×）为稳定上限**；top 块与 `mt6771_compat` 的基础设施保留，供后续调优直接使用。
