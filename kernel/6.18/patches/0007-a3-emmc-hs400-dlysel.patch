@@ -1,0 +1,109 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: scan HS400 DS delay with both DLY_SEL settings
+
+Mainline's HS400 tuning only ever scans DLY1 with DLY_SEL set. The vendor driver for
+this board writes the DS delay with DLY_SEL clear (its prepare_hs400_tuning just stores
+hs400_ds_delay straight into the register), so the two are scanning different hardware
+paths - and on MT6771 the mainline one finds no window at all.
+
+This scans DLY1 with DLY_SEL clear first and then with it set, keeps whichever produced
+the wider window, and prints both maps:
+
+  mtk-sd: HS400 DLY_SEL=0 map=............... win=N
+
+so the result says whether the vendor path is the one that works here. The skip flag from
+the previous round is dropped - the point now is to run the scan, not to avoid it.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -2746,36 +2746,67 @@
+ 	}
+ 	struct msdc_delay_phase dly1_delay;
+ 	u32 val, result_dly1 = 0;
++	unsigned int sel, best_sel = 1;
++	struct msdc_delay_phase best = { 0 };
+ 	u8 *ext_csd;
+ 	int i, ret;
+ 
+-	if (host->top_base) {
+-		sdr_set_bits (host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
+-		sdr_clr_bits (host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY2_SEL);
+-	} else {
+-		sdr_set_bits (host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+-		sdr_clr_bits (host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
+-	}
++	/*
++	 * The vendor writes the DS delay with DLY_SEL clear (its prepare_hs400_tuning
++	 * just stores hs400_ds_delay), while mainline only scans with DLY_SEL set.
++	 * Scan both and keep whichever gives the wider window.
++	 */
++	for (sel = 0; sel < 2; sel++) {
++		if (host->top_base) {
++			if (sel)
++				sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++			else
++				sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++			sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY2_SEL);
++		} else {
++			if (sel)
++				sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++			else
++				sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++			sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++		}
+ 
+-	host->hs400_tuning = true;
+-	for (i = 0; i < PAD_DELAY_HALF; i++) {
+-		if (host->top_base)
+-			sdr_set_field (host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, i);
+-		else
+-			sdr_set_field (host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY1, i);
+-		ret = mmc_get_ext_csd (card, &ext_csd);
+-		if (!ret) {
+-			result_dly1 |= BIT (i);
+-			kfree (ext_csd);
++		result_dly1 = 0;
++		host->hs400_tuning = true;
++		for (i = 0; i < PAD_DELAY_HALF; i++) {
++			if (host->top_base)
++				sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, i);
++			else
++				sdr_set_field(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY1, i);
++			ret = mmc_get_ext_csd(card, &ext_csd);
++			if (!ret) {
++				result_dly1 |= BIT(i);
++				kfree(ext_csd);
++			}
++		}
++		host->hs400_tuning = false;
++
++		dly1_delay = get_best_delay(host, result_dly1);
++		pr_info("mtk-sd: HS400 DLY_SEL=%u map=%016llx win=%u\n",
++			sel, result_dly1, dly1_delay.maxlen);
++		if (dly1_delay.maxlen > best.maxlen) {
++			best = dly1_delay;
++			best_sel = sel;
+ 		}
+ 	}
+-	host->hs400_tuning = false;
+ 
+-	dly1_delay = get_best_delay (host, result_dly1);
+-	if (dly1_delay.maxlen == 0) {
+-		dev_err (host->dev, "Failed to get DLY1 delay!\n");
+-		goto fail;
++	if (host->top_base) {
++		if (best_sel)
++			sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++		else
++			sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++	} else {
++		if (best_sel)
++			sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++		else
++			sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+ 	}
++	dly1_delay = best;
+ 	if (dly1_delay.maxlen == 0) {
+ 		dev_err(host->dev, "Failed to get DLY1 delay!\n");
+ 		goto fail;
