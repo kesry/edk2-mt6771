@@ -526,6 +526,12 @@ if [ -d firmware ]; then
       echo "   kept existing /lib/firmware/$b (local tune)"
       continue
     fi
+    # A dangling symlink here (the distribution image points regulatory.db into
+    # /etc/alternatives, which may not be configured) makes cp fail with "not writing through
+    # dangling symlink" - replace the entry instead of writing through it.
+    if [ -L "$R/lib/firmware/$b" ]; then
+      rm -f "$R/lib/firmware/$b"
+    fi
     cp -a "$f" "$R/lib/firmware/$b"
   done
 fi

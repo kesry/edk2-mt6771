@@ -341,6 +341,17 @@ echo "== a3-wifi.service installed and enabled (cosmo CONSYS module order) =="
 # WiFi firmware for the gen4m driver
 if [ -d "$KB/firmware" ]; then
   mkdir -p "$ROOT/lib/firmware"
+  # The distribution image carries /lib/firmware/regulatory.db as a symlink into
+  # /etc/alternatives, which is not configured inside the image - so it dangles, and cp refuses to
+  # write through it ("not writing through dangling symlink") and fails the whole job. Anything we
+  # ship replaces the entry outright, so drop the existing link or file first.
+  for f in "$KB"/firmware/*; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    if [ -L "$ROOT/lib/firmware/$b" ] || [ -f "$ROOT/lib/firmware/$b" ]; then
+      rm -f "$ROOT/lib/firmware/$b"
+    fi
+  done
   cp -a "$KB/firmware/." "$ROOT/lib/firmware/"
   # The vendor partition names the WiFi firmware WIFI_RAM_CODE_6759, while the
   # Only the vendor names. The two soc1_0 copies existed for a gen4m experiment; the
