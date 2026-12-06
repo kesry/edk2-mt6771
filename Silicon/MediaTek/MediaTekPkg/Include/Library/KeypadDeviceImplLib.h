@@ -3,15 +3,6 @@
 
 #include <Protocol/KeypadDevice.h>
 
-//
-// [port] Raw sampling result, for the boot-time probe in GenericKeypadDeviceDxe.
-// Returns the last level seen on each pad (1 = high/idle, 0 = pressed) plus a latch byte.
-//
-UINT8  A3KeypadGetVolUp (VOID);
-UINT8  A3KeypadGetVolDown (VOID);
-UINT8  A3KeypadGetLatch (VOID);
-UINT32 A3KeypadGetSamples (VOID);
-
 EFI_STATUS EFIAPI KeypadDeviceImplReset(KEYPAD_DEVICE_PROTOCOL *This);
 EFI_STATUS        KeypadDeviceImplGetKeys(
            KEYPAD_DEVICE_PROTOCOL *This, KEYPAD_RETURN_API *KeypadReturnApi,

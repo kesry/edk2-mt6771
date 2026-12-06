@@ -392,10 +392,6 @@ KeypadDeviceImplConstructor(VOID)
   return RETURN_SUCCESS;
 }
 
-UINT8 A3KeypadGetVolUp (VOID) { return mA3RawVolUp; }
-UINT8 A3KeypadGetVolDown (VOID) { return mA3RawVolDown; }
-UINT8 A3KeypadGetLatch (VOID) { return (UINT8)(mA3RawPower | mA3Seen); }
-UINT32 A3KeypadGetSamples (VOID) { return mA3PollCount; }
 
 EFI_STATUS EFIAPI KeypadDeviceImplReset(KEYPAD_DEVICE_PROTOCOL *This)
 {
@@ -429,21 +425,6 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     // get status
     if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
       GpioStatus = A3ReadDin (Context->Gpio);
-      //
-      // Keep the raw level, not just the debounced verdict: the status variable then shows
-      // whether the pad is sampled at all and which way it idles.
-      //
-      if (Context->Gpio == A3_KEY_PIN_VOLUP) {
-        mA3RawVolUp = GpioStatus ? 1 : 0;
-        if (!GpioStatus) {
-          mA3Seen |= 0x02;
-        }
-      } else if (Context->Gpio == A3_KEY_PIN_VOLDOWN) {
-        mA3RawVolDown = GpioStatus ? 1 : 0;
-        if (!GpioStatus) {
-          mA3Seen |= 0x04;
-        }
-      }
       if ((!GpioStatus && Context->ActiveLow) ||
           (GpioStatus   && !Context->ActiveLow)) {
         IsPressed = TRUE;
@@ -453,9 +434,6 @@ EFI_STATUS KeypadDeviceImplGetKeys(
         MtkPmic->HomeButtonDebounce (&IsPressed);
       } else if (Context->Button == 1) {
         MtkPmic->PowerButtonDebounce (&IsPressed);
-        if (IsPressed) {
-          mA3RawPower |= 0x01;
-        }
       } else {
         continue;
       }
