@@ -39,7 +39,15 @@
   gArmPlatformTokenSpaceGuid.PcdClusterCount|2
 
 [LibraryClasses.common]
-  KeypadDeviceImplLib|MT8183Pkg/Library/KeypadDeviceImplLib/KeypadDeviceImplLib.inf
+  #
+  # [port] Point the keypad library at the MediaTekPkg implementation.
+  #
+  # This line is what a3.dsc ends up using, not the mapping written there: a3.dsc includes this
+  # file after its own [LibraryClasses], and the include wins. The MT8183 instance reads volume
+  # down from GPIO 93 and volume up from the PMIC home key; on this board it is GPIO 94 and the
+  # PMIC home key, with the pad polarity the vendor driver uses.
+  #
+  KeypadDeviceImplLib|MediaTekPkg/Library/KeypadDeviceImplLib/KeypadDeviceImplLib.inf
   PlatformPeiLib|MT8183Pkg/Library/PlatformPeiLib/PlatformPeiLib.inf
   PlatformPrePiLib|MT8183Pkg/Library/PlatformPrePiLib/PlatformPrePiLib.inf
   MtkGpioImplLib|MT8183Pkg/Library/MtkGpioImplLib/MtkGpioImplLib.inf

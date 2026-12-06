@@ -394,8 +394,7 @@ KeypadDeviceImplConstructor(VOID)
     //
     // Both volume pads as inputs, before the first read.
     //
-    MtkGpio->SetMode (A3_KEY_PIN_VOLUP, GPIO_MODE_MAIN_FUNCTION);
-    MtkGpio->SetDir  (A3_KEY_PIN_VOLUP, TRUE);
+    // GPIO 20 is not a key on this board: volume up arrives through the PMIC home button.
     //
     // Function 0 for both, which is what the vendor pinctrl states say:
     //   volume_up@0/pins_cmd_dat   pinmux = 0x1400  -> pin 20, func 0
@@ -405,7 +404,6 @@ KeypadDeviceImplConstructor(VOID)
     MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
 
     // Input buffers on for both pads; the IES bit is per pad and per bank.
-    MmioOr32 (A3_IOCFG_IP2_BASE + A3_IES_OFFSET,  (UINT32)(1u << A3_KEY_VOLUP_IES));
     MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
     // Volume Down - GPIO 94
     StaticContext              = KeypadKeyCodeToKeyContext(114);
@@ -425,16 +423,23 @@ KeypadDeviceImplConstructor(VOID)
     StaticContext->ActiveLow   = TRUE;
     StaticContext->IsValid     = TRUE;
 
-    // Volume Up - GPIO 20
-    StaticContext              = KeypadKeyCodeToKeyContext(115);
-    StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
-    StaticContext->Gpio        = 20;
-    StaticContext->ActiveLow   = TRUE;
-    StaticContext->IsValid     = TRUE;
+    // (volume up is a PMIC key on this board - see the PMIC block below)
   }
 
   // PMIC Keys
+  //
+  // [port] Volume up is the PMIC home button here, not a GPIO. That is the homekey_as_vol_up
+  // arrangement the vendor driver has, and it is also why the MT8183 instance - the one the build
+  // was actually using until now - answered volume up and nothing else: it reads Button 0 for
+  // volume up, Button 1 for power, and GPIO 93 for volume down.
+  //
   if (!PmicFail) {
+    // Volume Up
+    StaticContext              = KeypadKeyCodeToKeyContext(115);
+    StaticContext->DeviceType  = KEY_DEVICE_TYPE_PMIC;
+    StaticContext->Button      = 0;
+    StaticContext->IsValid     = TRUE;
+
     // Power
     StaticContext              = KeypadKeyCodeToKeyContext(116);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_PMIC;
