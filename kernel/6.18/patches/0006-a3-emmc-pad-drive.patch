@@ -1,0 +1,92 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: set eMMC pad drive strength on MT6771, with the right field layout
+
+The eMMC pads are left as the bootloader configured them, because this port has no pinctrl
+provider for them and mainline keeps def_tune_para from the live registers. The vendor asks
+for drive-strength 4 on msdc0_pins_default.
+
+The first attempt at this wrote a field per pin, advancing by three bits. That was wrong: the
+vendor specification uses two macros with different meaning -
+
+  PIN_FIELD()   one field per pin, bit advances by x_bits
+  PINS_FIELD()  one field shared by the whole range, bit does not advance
+
+and msdc0 pins 125..130 are a PINS_FIELD_BASE, i.e. six pads sharing the single 3-bit field at
+bit 4. Advancing per pin landed on other pads and changed nothing.
+
+This writes the seven distinct fields of IOCFG bank 8 offset 0x0a0 to 4 in one go.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -1898,6 +1898,58 @@
+ }
+ 
+ 
++/*
++ * eMMC pad drive strength on MT6771.
++ *
++ * The vendor kernel does this from pinctrl - cust_mt6771_msdc.dtsi asks for
++ * drive-strength 4 on msdc0_pins_default - and this port has no provider for those pads,
++ * so mainline keeps whatever the bootloader left.
++ *
++ * Pads and fields come from the vendor pin specification. The important detail is the
++ * difference between the two field macros it uses:
++ *
++ *   PIN_FIELD()   one field per pin, bit advances by x_bits for each pin
++ *   PINS_FIELD()  one field SHARED by the whole range (bit does not advance)
++ *
++ *   pinctrl-mt6771.c, mt6771_pin_drv_range, bank 8 (0x11f30000), offset 0x0a0:
++ *     PIN_FIELD_BASE (122, 122, ...)  bit 0
++ *     PIN_FIELD_BASE (123, 123, ...)  bit 4
++ *     PIN_FIELD_BASE (124, 124, ...)  bit 8
++ *     PINS_FIELD_BASE(125, 130, ...)  bit 4   <- shared by all six
++ *     PIN_FIELD_BASE (131, 131, ...)  bit 12
++ *     PIN_FIELD_BASE (132, 132, ...)  bit 4
++ *     PIN_FIELD_BASE (133, 133, ...)  bit 16
++ *
++ * Writing these as if every pin advanced by three - which the first attempt did - lands on
++ * other pads entirely and changes nothing, which is exactly what happened.
++ */
++static void msdc_a3_emmc_pads(void)
++{
++	static const u8 bits[] = { 0, 4, 8, 4, 12, 4, 16 };
++	static void __iomem *bank8;
++	void __iomem *reg;
++	u32 val, before;
++	unsigned int i;
++
++	if (!bank8)
++		bank8 = ioremap(0x11f30000, 0x1000);
++	if (!bank8)
++		return;
++
++	reg = bank8 + 0x0a0;
++	before = readl(reg);
++	val = before;
++	for (i = 0; i < ARRAY_SIZE(bits); i++) {
++		u32 mask = 0x7u << bits[i];
++
++		val = (val & ~mask) | (4u << bits[i]);
++	}
++	writel(val, reg);
++
++	pr_info("mtk-sd: A3 eMMC pad drive strength set to 4 (0x%08x -> 0x%08x)\n",
++		before, val);
++}
++
+ static void msdc_init_hw(struct msdc_host *host)
+ {
+ 	u32 val, pb1_val, pb2_val;
+@@ -2176,7 +2228,10 @@
+ 	switch (ios->power_mode) {
+ 	case MMC_POWER_UP:
+ 		if (!IS_ERR(mmc->supply.vmmc)) {
+-			msdc_init_hw(host);
++			if (host->dev_comp == &mt6771_compat)
++		msdc_a3_emmc_pads();
++
++	msdc_init_hw(host);
+ 			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
+ 					ios->vdd);
+ 			if (ret) {
