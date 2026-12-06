@@ -462,3 +462,13 @@ dd if=/dev/mmcblk0p44 of=/dev/null bs=1M count=400 iflag=direct
 4. `dd iflag=direct` 单线程本身偏保守，可用多线程 fio 复核
 
 按 (1) → (3) → (4) 顺序验证，每项都能单独回退。
+
+### ESP 镜像里的 a3.dtb 保持原始 blob（有意为之）
+
+`Tools/fetch-debian-dvd-esp.sh` 直接把 `Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb` 打进 ESP，
+**不**经过 `fdt_merge.js`，所以 ESP 上那份树没有 eMMC 速度能力——只有 GRUB 条目 A 的回退分支
+（根分区 `/boot/Image` 缺失/加载失败时启动 ESP 里的 `a3-Image`）才会用到它。
+
+这不是遗漏：回退路径的唯一目的是"远程升级把 boot 弄坏时还能开机"，速度无关，**保持原样**
+可以少一个可能影响该路径的变量。要提速请走正常路径（根分区 `/boot`，其 DTB 来自内核包，
+已由 `patch-bundle-dtb.sh` 合并过）。
