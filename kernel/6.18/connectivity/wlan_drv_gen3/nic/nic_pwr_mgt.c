@@ -238,6 +238,7 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 		HAL_MCR_RD(prAdapter, MCR_WHLPCR, &u4RegValue);
 
 		fgTimeout = ((kalGetTimeTick() - u4CurrTick) > LP_OWN_BACK_TOTAL_DELAY_MS) ? TRUE : FALSE;
+#if A3_CONN_VERBOSE
 		{
 			static unsigned int a3_last_sec;
 
@@ -247,6 +248,7 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 				       a3_last_sec, u4RegValue);
 			}
 		}
+#endif
 
 		if (u4RegValue & WHLPCR_FW_OWN_REQ_SET) {
 			prAdapter->fgIsFwOwn = FALSE;
@@ -279,8 +281,8 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 				 * torn the block down, which is why WHLPCR read 0 and told us nothing.
 				 */
 				{
+#if A3_CONN_VERBOSE
 					UINT_32 a3_v = 0;
-
 					DBGLOG(NIC, ERROR, "A3 driver-own dump:");
 					HAL_MCR_RD(prAdapter, MCR_WCIR, &a3_v);
 					DBGLOG(NIC, ERROR, "  WCIR  =0x%08x", a3_v);
@@ -293,6 +295,7 @@ BOOLEAN nicpmSetDriverOwn(IN P_ADAPTER_T prAdapter)
 					HAL_MCR_RD(prAdapter, MCR_WASR, &a3_v);
 					DBGLOG(NIC, ERROR, "  WASR  =0x%08x", a3_v);
 					mtk_wcn_soc_a3_dump();
+#endif
 				}
 				wlanPollingCpupcr(4, 5);
 				prAdapter->u4OwnFailedLogCount++;

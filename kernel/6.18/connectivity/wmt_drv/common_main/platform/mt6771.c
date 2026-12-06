@@ -689,6 +689,8 @@ static void a3_dump_pmic(const char *what, u32 reg)
 
 void mtk_wcn_soc_a3_dump(void)
 {
+#if A3_CONN_VERBOSE
+
 	void __iomem *spm = ioremap(A3_SPM_BASE_ADDR, 0x1000);
 	void __iomem *top = ioremap(A3_TOP_BASE_ADDR, 0x1000);
 
@@ -715,6 +717,9 @@ void mtk_wcn_soc_a3_dump(void)
 	a3_dump_pmic("vcn33_con0_0", 0x1d1c);
 	a3_dump_pmic("vcn33_op_en", 0x1d1e);
 	a3_dump_pmic("vcn28_con0", 0x1d88);
+#else
+	/* Silent by default: this is 12 lines per driver-own failure. A3_CONN_VERBOSE=1 brings it back. */
+#endif
 }
 EXPORT_SYMBOL(mtk_wcn_soc_a3_dump);
 

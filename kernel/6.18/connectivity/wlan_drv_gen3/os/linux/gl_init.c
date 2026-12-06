@@ -1271,8 +1271,20 @@ VOID wlanDebugInit(VOID)
 	for (i = 0; i < DBG_MODULE_NUM; i++)
 		aucDebugModule[i] = DBG_CLASS_MASK;	/* enable all */
 #else
+	/*
+	 * [port 6.18] INFO is not part of the default mask.
+	 *
+	 * Every scan logged the whole SSID list (scanLogEssResult), every received packet
+	 * the protocol summary (statsParsePktInfo), every queue stop/start a line, and the
+	 * driver-own handshake one line per second - enough to keep ttyS0 busy continuously,
+	 * which is what made the USB link hang: the console writes are synchronous and a
+	 * blocked console stops the thread that is trying to serve USB.
+	 *
+	 * ERROR/WARN/STATE stay on. Anything can be turned back on per module at runtime:
+	 *   echo 0xff:0x37 > /proc/net/wlan/dbgLevel     (adds INFO back for all modules)
+	 */
 	for (i = 0; i < DBG_MODULE_NUM; i++)
-		aucDebugModule[i] = DBG_CLASS_ERROR | DBG_CLASS_WARN | DBG_CLASS_STATE | DBG_CLASS_INFO;
+		aucDebugModule[i] = DBG_CLASS_ERROR | DBG_CLASS_WARN | DBG_CLASS_STATE;
 
 	aucDebugModule[DBG_INTR_IDX] = DBG_CLASS_ERROR;
 #endif /* DBG */

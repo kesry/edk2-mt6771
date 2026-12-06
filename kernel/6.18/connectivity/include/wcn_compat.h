@@ -124,4 +124,6 @@ struct fb_event {
 extern int fb_register_client(struct notifier_block *nb);
 extern void fb_unregister_client(struct notifier_block *nb);
 
+#include "a3_log.h"
+
 #endif /* _WCN_COMPAT_H */

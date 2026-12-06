@@ -118,7 +118,13 @@ static INT32 wmt_plat_dump_pin_conf(VOID);
 INT32 gWmtMergeIfSupport;
 UINT32 gCoClockFlag;
 BGF_IRQ_BALANCE g_bgf_irq_lock;
-INT32 wmtPlatLogLvl = WMT_PLAT_LOG_INFO;
+/*
+ * [port 6.18] WARN by default. Every WMT_PLAT_PR_INFO line in this tree is either part of
+ * the port's own power-on instrumentation or vendor chatter, and they all print to the
+ * console (loglevel allows KERN_INFO once the command line says so). There is no runtime
+ * knob for this one, so the default is the only lever.
+ */
+INT32 wmtPlatLogLvl = WMT_PLAT_LOG_WARN;
 
 /*******************************************************************************
 *                           P R I V A T E   D A T A

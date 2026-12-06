@@ -659,7 +659,8 @@ DEBUGFUNC("wlanAdapterStart");
 				u4Status = WLAN_STATUS_FAILURE;
 				eFailReason = WAIT_FIRMWARE_READY_FAIL;
 				break;
-			} else if ((i % 10) == 0) {
+			} else if (A3_CONN_VERBOSE && ((i % 10) == 0)) {
+#if A3_CONN_VERBOSE
 				UINT_32 a3_mb0 = 0, a3_mb1 = 0;
 
 				nicGetMailbox(prAdapter, 0, &a3_mb0);
@@ -667,6 +668,7 @@ DEBUGFUNC("wlanAdapterStart");
 				DBGLOG(INIT, ERROR,
 				       "A3 ready wait i=%u WCIR=0x%08x mb0=0x%08x mb1=0x%08x\n",
 				       i, u4Value, a3_mb0, a3_mb1);
+#endif
 			} else if (i >= A3_READY_POLL_ITER) {
 				UINT_32 u4MailBox0;
 
