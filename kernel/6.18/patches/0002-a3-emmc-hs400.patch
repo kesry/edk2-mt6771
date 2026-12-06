@@ -350,7 +350,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2871,290 @@
+@@ -2624,66 +2871,279 @@
  	return 0;
  }
  
@@ -521,59 +521,49 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 * below instead.
 +	 */
 +	best_run = 0;
-+	for (dly3 = 0; dly3 < 32; dly3++) {
-+		u32 coarse = dly3;
++	for (sel = 0; sel < 2; sel++) {
++		for (dly3 = 0; dly3 < 32; dly3++) {
++			u32 coarse = dly3 | (sel ? BIT(16) : 0);
++			unsigned int longest = 0, middle = 0;
 +
-+		map = 0;
-+		for (dly1 = 0; dly1 < 32; dly1++) {
-+			writel(coarse | (dly1 << 10),
-+			       host->top_base + EMMC50_PAD_DS_TUNE);
-+			if (msdc_a3_tap_ok(host, mmc, card))
-+				map |= BIT(dly1);
-+		}
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
-+		if (!map)
-+			continue;
-+
-+		run = 0;
-+		centre = 0;
-+		for (n = 0; n < 32; n++) {
-+			if (map & BIT(n)) {
-+				run++;
-+				if (run > centre) {
-+					centre = run;
-+				}
-+			} else {
-+				run = 0;
++			map = 0;
++			for (dly1 = 0; dly1 < 32; dly1++) {
++				writel(coarse | (dly1 << 10),
++				       host->top_base + EMMC50_PAD_DS_TUNE);
++				if (msdc_a3_tap_ok(host, mmc, card))
++					map |= BIT(dly1);
 +			}
-+		}
-+		if (centre > best_run) {
-+			best_run = centre;
-+			best_dly3 = dly3;
-+			/* centre of the run, recomputed below */
-+			best_dly1 = 0;
-+			best_sel = 0;
-+			best_dly2sel = 0;
++			if (!map)
++				continue;
++
 +			for (n = 0, run = 0; n < 32; n++) {
 +				if (map & BIT(n)) {
 +					run++;
-+					if (run == centre) {
-+						best_dly1 = n - run / 2;
-+						break;
++					if (run > longest) {
++						longest = run;
++						middle = n - run / 2;
 +					}
 +				} else {
 +					run = 0;
 +				}
 +			}
++			if (longest > best_run) {
++				best_run = longest;
++				best_dly1 = middle;
++				best_dly3 = dly3;
++				best_sel = sel;
++				best_dly2sel = 0;
++			}
 +		}
 +	}
-+
+ 
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+
+ 
+-	return 0;
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -581,7 +571,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 */
 +	{
 +		unsigned int edge, best_edge = 0, edge_score, best_edge_score = 0;
-+
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +		for (edge = 0; edge < 2; edge++) {
 +			edge_score = 0;
 +			sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
@@ -638,11 +630,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
 +	}
 +	msdc_a3_set_tx_delay(host, tx_best);
- 
--	return 0;
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
++
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
 +				break;
