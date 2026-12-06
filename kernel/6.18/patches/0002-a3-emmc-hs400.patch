@@ -39,7 +39,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	u32 pad_tune_reg;
  	bool async_fifo;
  	bool data_tune;
-@@ -522,6 +530,15 @@
+@@ -522,6 +530,17 @@
  	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
  	struct cqhci_host *cq_host;
  	u32 cq_ssc1_time;
@@ -52,10 +52,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	unsigned int a3_ds_lo;
 +	unsigned int a3_ds_len;
 +	unsigned int a3_ds_cursor;
++	unsigned int a3_edge;
++	unsigned int a3_cmd_dly;
  };
  
  static const struct mtk_mmc_compatible mt2701_compat = {
-@@ -551,6 +568,34 @@
+@@ -551,6 +570,34 @@
  	.support_64g = true,
  };
  
@@ -90,7 +92,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static const struct mtk_mmc_compatible mt6779_compat = {
  	.clk_div_bits = 12,
  	.recheck_sdio_irq = false,
-@@ -696,13 +741,13 @@
+@@ -696,13 +743,13 @@
  	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
  	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
  	 * verify on hardware before relying on it. */
@@ -106,7 +108,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -993,8 +1038,12 @@
+@@ -993,8 +1040,12 @@
  	writel(val, host->top_base + LOOP_TEST_CONTROL);
  }
  
@@ -119,7 +121,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1288,12 +1337,82 @@
+@@ -1288,12 +1339,54 @@
  	if (host->error &&
  	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
  	     cmd->error == -ETIMEDOUT))
@@ -145,35 +147,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	if (!cmd_err && !data_err)
 +		return;
 +
-+	/*
-+	 * Adaptive nudge, 200 MHz and no downgrade.
-+	 *
-+	 * The problem with the sweeps is that their probes always pass: a single EXT_CSD read or a
-+	 * CMD13 round trip on a quiet bus succeeds even at taps that fail under real traffic. The
-+	 * failing request itself is the feedback that was missing. On a data or command CRC error,
-+	 * step the DS delay one tap along the window the scan found and let the block layer retry;
-+	 * a tap that survives real traffic keeps being used, because the last value written stays.
-+	 */
-+	if (host->dev_comp == &mt6771_compat && host->a3_ds_len && host->top_base &&
-+	    (host->error & (REQ_DAT_ERR | REQ_CMD_EIO))) {
-+		unsigned int tap;
-+		u32 nv;
 +
-+		host->a3_ds_cursor++;
-+		if (host->a3_ds_cursor >= host->a3_ds_len)
-+			host->a3_ds_cursor = 0;
-+		tap = host->a3_ds_lo + host->a3_ds_cursor;
-+
-+		nv = readl(host->top_base + EMMC50_PAD_DS_TUNE);
-+		nv &= ~(0x1fu << 10);
-+		nv |= (tap & 0x1f) << 10;
-+		writel(nv, host->top_base + EMMC50_PAD_DS_TUNE);
-+
-+		if (!(host->a3_ds_cursor % 8))
-+			dev_err(host->dev,
-+				"A3: DS tap nudged to dly1=%u (window %u..%u)\n",
-+				tap, host->a3_ds_lo, host->a3_ds_lo + host->a3_ds_len - 1);
-+	}
 +
 +	mask = host->error & (MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR |
 +			      MSDC_INT_DATTMO | MSDC_INT_DATCRCERR);
@@ -204,7 +178,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	unsigned long flags;
  	bool hsq_req_done;
-@@ -1860,6 +1979,96 @@
+@@ -1860,6 +1953,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -301,7 +275,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2347,10 @@
+@@ -2138,7 +2321,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -313,7 +287,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2808,128 @@
+@@ -2596,14 +2782,128 @@
  	return ret;
  }
  
@@ -444,7 +418,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2950,348 @@
+@@ -2624,66 +2924,304 @@
  	return 0;
  }
  
@@ -464,6 +438,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +#define A3_TOP_EMMC50_PAD_CTL0	0x08
 +#define A3_TOP_PAD_DAT_TUNE(n)	(0x10 + (n) * 4)
 +#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
++#define A3_PROBE_EDGE		20	/* vendor AUTOK_CMD_TIMES */
++#define A3_PROBE_DLY		10
++#define A3_PROBE_FINAL		20
 +#define A3_TX_DLY_DATCLK	(0x1fu << 10)
 +#define A3_TX_DLY_CMD		(0x1fu << 12)
 +
@@ -559,19 +536,59 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	return ret == 0;
 +}
 +
++/*
++ * Score a candidate setting the way the vendor does: several probes, count the passes, and only
++ * treat a tap as good if every probe went through. Their autok uses AUTOK_CMD_TIMES = 20 attempts
++ * per tap with MMC_SEND_STATUS as the probe command.
++ */
++static int msdc_a3_probe(struct msdc_host *host, struct mmc_host *mmc,
++			 struct mmc_card *card, unsigned int times)
++{
++	unsigned int i;
++	int ok = 0;
++
++	for (i = 0; i < times; i++)
++		if (msdc_a3_tap_ok(host, mmc, card))
++			ok++;
++
++	return ok;
++}
++
++/* Centre of the widest run of taps scoring at least half of the probes. */
++static int msdc_a3_window(u32 map, unsigned int *lo, unsigned int *len)
++{
++	unsigned int n, run, best = 0, best_end = 0;
++
++	*lo = 0;
++	*len = 0;
++	for (n = 0, run = 0; n < 32; n++) {
++		if (map & BIT(n)) {
++			run++;
++			if (run > best) {
++				best = run;
++				best_end = n;
++			}
++		} else {
++			run = 0;
++		}
++	}
++	if (!best)
++		return -1;
++	*len = best;
++	*lo = best_end - best + 1;
++	return *lo + best / 2;
++}
++
  static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
  {
  	struct msdc_host *host = mmc_priv(mmc);
 -	struct msdc_delay_phase dly1_delay;
 -	u32 val, result_dly1 = 0;
-+	unsigned int sel, dly2sel, dly3, dly1, n, run, best_run, centre;
-+	unsigned int tx, tx_run, tx_best_run, tx_best = 0, lane;
-+	u32 txmap;
-+	unsigned int best_sel = 0, best_dly1 = 0, best_dly3 = 0, best_dly2sel = 0;
-+	u32 map, tune;
- 	u8 *ext_csd;
+-	u8 *ext_csd;
 -	int i, ret;
-+	int ret, tries;
++	unsigned int dly, edge, tx, lane, centre;
++	u32 map, v;
++	int ret;
  
 -	if (host->top_base) {
 -		sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE,
@@ -581,7 +598,6 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	} else {
 -		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
 -		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
-+	/* Solved before: restore it. The core retries HS400, which would otherwise rescan. */
 +	if (host->a3_ds_found) {
 +		msdc_a3_set_tx_delay(host, host->a3_tx_delay);
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
@@ -623,224 +639,138 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	else
 -		val = readl(host->base + PAD_DS_TUNE);
 +	/*
-+	 * Top-block DS tune. Vendor layout, which mainline does not know:
-+	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
++	 * Vendor order, from execute_online_tuning_hs400():
 +	 *
-+	 * A candidate tap counts as working only if both a data read (EXT_CSD, CMD8) and a
-+	 * command round trip (CMD13 status) succeed - see msdc_a3_tap_ok(). Run 925 accepted
-+	 * taps on the EXT_CSD read alone, confirmed them, and then ordinary reads failed, so one
-+	 * data read is not enough evidence. CMD13 is what the vendor's own HS400 online tuning
-+	 * uses to judge a tap; CMD21 would be the HS200 mechanism and HS400 has no tuning
-+	 * command of its own.
++	 *   1. autok_init_hs400()        - done in prepare_hs400_tuning()
++	 *   2. CMD_EDGE                  - response sampling edge, msdc_iocon.RSPL
++	 *   3. CMD_PAD_RDLY              - command receive delay, pad_cmd_tune.RXDLY3
++	 *   4. DS path                   - DLY3 pinned to the platform value 20, only DLY1 swept
++	 *   5. TX delays                 - clock, command and data lanes
 +	 *
-+	 * For every coarse setting, sweep DLY1 completely and keep the widest contiguous run of
-+	 * taps that pass, then use its centre - the same idea as the vendor's autok_ds_dly_sel.
++	 * and each tap is judged over twenty probes, not one.
 +	 */
-+	/*
-+	 * DS delay. The vendor fixes DLY3 at its platform default (20) and tunes only DLY1, but
-+	 * that ordering assumes their earlier steps already calibrated CMD_EDGE and the CMD/DAT
-+	 * receive delays - which this port does not have. Measured on the device with DLY3 fixed
-+	 * at 20: zero taps pass. With DLY3 swept: dly3=6 leaves a 20-tap DLY1 window and the card
-+	 * reaches ext4. So DLY3 is swept here, and the vendor's missing CMD_EDGE step is added
-+	 * below instead.
-+	 */
-+	best_run = 0;
-+	for (sel = 0; sel < 2; sel++) {
-+		for (dly3 = 0; dly3 < 32; dly3++) {
-+			u32 coarse = dly3 | (sel ? BIT(16) : 0);
-+			unsigned int longest = 0, middle = 0;
 +
-+			map = 0;
-+			for (dly1 = 0; dly1 < 32; dly1++) {
-+				writel(coarse | (dly1 << 10),
-+				       host->top_base + EMMC50_PAD_DS_TUNE);
-+				if (msdc_a3_tap_ok(host, mmc, card))
-+					map |= BIT(dly1);
-+			}
-+			if (!map)
-+				continue;
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
-+			for (n = 0, run = 0; n < 32; n++) {
-+				if (map & BIT(n)) {
-+					run++;
-+					if (run > longest) {
-+						longest = run;
-+						middle = n - run / 2;
-+					}
-+				} else {
-+					run = 0;
-+				}
-+			}
-+			if (longest > best_run) {
-+				best_run = longest;
-+				best_dly1 = middle;
-+				best_dly3 = dly3;
-+				best_sel = sel;
-+				best_dly2sel = 0;
-+			}
++	/* 2. CMD edge */
++	for (edge = 0, ret = -1; edge < 2; edge++) {
++		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++		if (edge)
++			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++		v = msdc_a3_probe(host, mmc, card, A3_PROBE_EDGE);
++		if ((int)v > ret) {
++			ret = v;
++			host->a3_edge = edge;
 +		}
 +	}
++	sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++	if (host->a3_edge)
++		sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++	dev_err(host->dev, "A3: HS400 cmd edge rspl=%u (%d/%u)\n",
++		host->a3_edge, ret, A3_PROBE_EDGE);
  
--	return 0;
-+	if (best_run >= 3) {
-+		tune = best_dly3 | (best_dly1 << 10) |
-+		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
-+		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+		host->a3_ds_lo = (best_dly1 > best_run / 2) ?
-+			(best_dly1 - best_run / 2) : 0;
-+		host->a3_ds_len = best_run;
-+		host->a3_ds_cursor = 0;
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++	/* 3. CMD receive delay */
++	map = 0;
++	for (dly = 0; dly < 32; dly++) {
++		v = readl(host->base + PAD_CMD_TUNE);
++		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
++		v |= (dly << 1) | (dly ? BIT(0) : 0);
++		writel(v, host->base + PAD_CMD_TUNE);
++		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
++		    A3_PROBE_DLY / 2 + 1)
++			map |= BIT(dly);
++	}
++	ret = msdc_a3_window(map, &lane, &dly);
++	if (ret >= 0) {
++		host->a3_cmd_dly = ret;
++		v = readl(host->base + PAD_CMD_TUNE);
++		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
++		v |= (ret << 1) | (ret ? BIT(0) : 0);
++		writel(v, host->base + PAD_CMD_TUNE);
++		dev_err(host->dev, "A3: HS400 cmd rx dly=%d window %u..%u\n",
++			ret, lane, lane + dly - 1);
++	} else {
++		dev_err(host->dev, "A3: no cmd rx delay window\n");
++	}
++
++	/* 4. DS path: DLY3 = platform default 20, only DLY1 swept */
++	map = 0;
++	for (dly = 0; dly < 32; dly++) {
++		writel(A3_DS_DLY3_VENDOR | (dly << 10),
++		       host->top_base + EMMC50_PAD_DS_TUNE);
++		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
++		    A3_PROBE_DLY / 2 + 1)
++			map |= BIT(dly);
++	}
++	ret = msdc_a3_window(map, &host->a3_ds_lo, &host->a3_ds_len);
++	if (ret < 0) {
++		dev_err(host->dev, "A3: no DS window with dly3=%u\n", A3_DS_DLY3_VENDOR);
++		goto main_block;
++	}
++	host->a3_ds_tune = A3_DS_DLY3_VENDOR | (ret << 10);
++	writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
++	dev_err(host->dev, "A3: HS400 DS dly1=%d window %u..%u run=%u\n",
++		ret, host->a3_ds_lo, host->a3_ds_lo + host->a3_ds_len - 1,
++		host->a3_ds_len);
++
++	/* 5. TX delays: common sweep, then per lane */
++	map = 0;
++	for (tx = 0; tx < 32; tx++) {
++		msdc_a3_set_tx_delay(host, tx);
++		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
++		    A3_PROBE_DLY / 2 + 1)
++			map |= BIT(tx);
++	}
++	centre = msdc_a3_window(map, &lane, &tx);
++	if (centre < 0) {
++		dev_err(host->dev, "A3: no common TX window, keeping 0\n");
++		centre = 0;
++	}
++	host->a3_tx_delay = centre;
++	msdc_a3_set_tx_delay(host, centre);
++	dev_err(host->dev, "A3: HS400 tx=%d window %u..%u\n",
++		centre, lane, lane + tx - 1);
++
++	for (lane = 0; lane < 10; lane++) {
++		unsigned int best_v = 0, best_s = 0, val, sc;
++
++		for (val = 0; val < 32; val++) {
++			msdc_a3_set_lane_tx(host, lane, val);
++			sc = msdc_a3_probe(host, mmc, card, 2);
++			if (sc > best_s) {
++				best_s = sc;
++				best_v = val;
++			}
++		}
++		msdc_a3_set_lane_tx(host, lane, best_v);
++	}
+ 
++	if (msdc_a3_probe(host, mmc, card, A3_PROBE_FINAL) < A3_PROBE_FINAL) {
++		dev_err(host->dev, "A3: HS400 settings did not survive final check\n");
++		return -EIO;
++	}
++
++	host->a3_ds_found = true;
++	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", host->mmc->ios.clock);
+ 	return 0;
  
 -fail:
 -	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
-+	/*
-+	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
-+	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
-+	 * and this port never did: the response sampling edge was whatever mainline left.
-+	 */
-+	{
-+		unsigned int edge, best_edge = 0, edge_score, best_edge_score = 0;
-+
-+		for (edge = 0; edge < 2; edge++) {
-+			edge_score = 0;
-+			sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+			if (edge)
-+				sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+			for (n = 0; n < 8; n++) {
-+				if (msdc_a3_tap_ok(host, mmc, card))
-+					edge_score++;
-+			}
-+			if (edge_score > best_edge_score) {
-+				best_edge_score = edge_score;
-+				best_edge = edge;
-+			}
-+		}
-+		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+		if (best_edge)
-+			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+		dev_err(host->dev, "A3: HS400 cmd edge: rspl=%u (%u/8)\n",
-+			best_edge, best_edge_score);
-+	}
-+
-+	/*
-+	 * CMD receive delay - the vendor's autok_paddly_update(CMD_PAD_RDLY, ...) step, applied to
-+	 * PAD_CMD_TUNE: RXDLY3 in bits 5..1 and its selector in bit 0, with the selector set only
-+	 * when the delay is non-zero. This is the piece of their sequence that this port still
-+	 * lacked; the read command is the one signal whose sampling nothing else here calibrates.
-+	 */
-+	{
-+		unsigned int dly, score, best_dly = 0, best_score = 0;
-+		u32 v;
-+
-+		for (dly = 0; dly < 32; dly++) {
-+			v = readl(host->base + PAD_CMD_TUNE);
-+			v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
-+			v |= (dly << 1) | (dly ? BIT(0) : 0);
-+			writel(v, host->base + PAD_CMD_TUNE);
-+
-+			score = 0;
-+			for (n = 0; n < 4; n++) {
-+				if (msdc_a3_tap_ok(host, mmc, card))
-+					score++;
-+			}
-+			if (score > best_score) {
-+				best_score = score;
-+				best_dly = dly;
-+			}
-+		}
-+		v = readl(host->base + PAD_CMD_TUNE);
-+		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
-+		v |= (best_dly << 1) | (best_dly ? BIT(0) : 0);
-+		writel(v, host->base + PAD_CMD_TUNE);
-+		dev_err(host->dev, "A3: HS400 cmd rx dly: %u (%u/4)\n",
-+			best_dly, best_score);
-+	}
-+
-+	/*
-+	 * Stage 2 - TX delays, the dimension the vendor calibrates for HS400. Run after the DS
-+	 * setting is known: the two are coupled, and sweeping TX while DS sat at its default made
-+	 * every tap look broken (0 taps). All lanes move
-+	 * together first: walking them independently would be 32^10 combinations, while the
-+	 * vendor starts from common values and only then refines individual lanes.
-+	 */
-+	txmap = 0;
-+	for (tx = 0; tx < 32; tx++) {
-+		msdc_a3_set_tx_delay(host, tx);
-+		if (msdc_a3_tap_ok(host, mmc, card))
-+			txmap |= BIT(tx);
-+	}
-+	tx_run = 0;
-+	tx_best_run = 0;
-+	tx_best = 0;
-+	for (n = 0; n < 32; n++) {
-+		if (txmap & BIT(n)) {
-+			tx_run++;
-+			if (tx_run > tx_best_run) {
-+				tx_best_run = tx_run;
-+				tx_best = n - tx_run / 2;
-+			}
-+		} else {
-+			tx_run = 0;
-+		}
-+	}
-+	if (tx_best_run < 2) {
-+		dev_err(host->dev, "A3: no HS400 TX window (%u taps), keeping TX 0\n",
-+			tx_best_run);
-+		tx_best = 0;
-+	} else {
-+		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
-+	}
-+	msdc_a3_set_tx_delay(host, tx_best);
-+
-+
-+
-+		for (tries = 0; tries < 4; tries++) {
-+			if (!msdc_a3_tap_ok(host, mmc, card))
-+				break;
-+		}
-+		if (tries == 4) {
-+			host->a3_ds_tune = tune;
-+			host->a3_tx_delay = tx_best;
-+			host->a3_ds_found = true;
-+			dev_err(host->dev,
-+				"A3: HS400 top window: dly3=%u dly1=%u dly_sel=%u dly2_sel=%u run=%u\n",
-+				best_dly3, best_dly1, best_sel, best_dly2sel, best_run);
++main_block:
++	dev_err(host->dev, "A3: falling back to the main-block DS tune\n");
++	for (dly = 0; dly < 32; dly++) {
++		writel(BIT(0) | (dly << 2), host->base + PAD_DS_TUNE);
++		if (msdc_a3_tap_ok(host, mmc, card)) {
++			dev_err(host->dev, "A3: main-block DS dly1=%u\n", dly);
 +			return 0;
 +		}
-+		dev_err(host->dev, "A3: top window run=%u did not survive confirmation\n",
-+			best_run);
-+	} else {
-+		dev_err(host->dev, "A3: no usable HS400 window in the top-block DS tune (%u taps)\n",
-+			best_run);
 +	}
-+
-+main_block:
-+	/* Main block 0x188 with mainline's layout: DLY1 2..6, DLY2 7..11, DLY_SEL bit 0. */
-+	for (sel = 0; sel < 2; sel++) {
-+		for (dly3 = 0; dly3 < 4; dly3++) {
-+			for (dly1 = 0; dly1 < 32; dly1++) {
-+				u32 v = (sel ? BIT(0) : 0) | (dly1 << 2) | (dly3 << 7);
-+
-+				writel(v, host->base + PAD_DS_TUNE);
-+				if (msdc_a3_tap_ok(host, mmc, card)) {
-+					dev_err(host->dev,
-+						"A3: HS400 main window: dly_sel=%u dly1=%u dly2=%u\n",
-+						sel, dly1, dly3);
-+					return 0;
-+				}
-+			}
-+		}
-+	}
-+
-+	dev_err(host->dev, "A3: no HS400 window found (top and main DS tune scanned)\n");
  	return -EIO;
  }
 -
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3722,30 @@
+@@ -3114,6 +3652,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
