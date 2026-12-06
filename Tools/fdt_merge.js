@@ -329,14 +329,21 @@ function find(node, name) {
 // mmc_set_clock() clamps to card->csd.max_dtr (drivers/mmc/core/mmc.c:1006-1014),
 // i.e. 26 MHz default speed on an 8-bit bus.
 //
-// Only cap-mmc-highspeed is added here: it is 52 MHz SDR at 3.3 V and needs no
-// voltage switch. mmc-ddr-1_8v / mmc-hs200-1_8v / mmc-hs400-1_8v all require VCCQ
-// at 1.8 V, and this board cannot do that yet - the only eMMC regulator is the
-// MT6357 ldo_vemc (2.9-3.3 V, mt6357.dtsi:201-207), and the node carries no
-// vqmmc-supply for mtk-sd's start_signal_voltage_switch to drive (mtk-sd.c:1650,
-// which silently returns 0 when vqmmc is absent). Adding them before that is
-// solved would ask the card for a timing its I/O voltage cannot support.
-const MMC_CAPS_STEP1 = ["cap-mmc-highspeed"];
+// What the vendor declares is the answer to the voltage question:
+//
+//   &msdc0 { cap-mmc-highspeed; mmc-ddr-1_8v; mmc-hs200-1_8v; mmc-hs400-1_8v; ...
+//            vmmc-supply = <&mt_pmic_vemc_ldo_reg>; }
+//
+// with no vqmmc-supply at all. HS200 and HS400 are 1.8 V signalling modes, so the
+// board must already power eMMC I/O at 1.8 V - that is why the vendor needs no
+// switch. mtk-sd matches that: when vqmmc is absent, start_signal_voltage_switch
+// finds nothing to drive and returns 0 (mtk-sd.c), so the core is free to move the
+// card to HS200 timing without any regulator call.
+//
+// Only the modes that do not need HS400 tuning are listed. HS400 needs the extra
+// tuning step (execute_tuning with HS400 timings) and is a follow-up once HS200 is
+// confirmed on the device.
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
 
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact

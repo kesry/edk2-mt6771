@@ -375,3 +375,60 @@ DV6DMB
 ③ 控制器 tuning（`mt6779_compat` 已有 `data_tune = true`、`pad_tune_reg = MSDC_PAD_TUNE0`）。
 
 在确认 eMMC 的 I/O 供电确实是 1.8 V 之前不要打开，否则得到的是信号电平不匹配的 I/O 错误。
+
+---
+
+## 9. 关键机制：打包的 DTB 不是由我们的 DTS 生成的
+
+这一步踩了个大坑：改 `mt6771-oppo-a3.dts`（以及 `0002-a3-emmc-speed-caps.patch`）**对设备毫无影响**。
+
+真正进 `/boot/a3.dtb` 的是 **厂商 blob**，不是内核 `make dtbs` 的产物：
+
+```
+Tools/patch-bundle-dtb.sh
+  base tree: Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb      ← 实际打包的树
+  + Tools/fdt_merge.js 做二进制属性补丁（CONSYS、eMMC timing、Wi-Fi NVRAM…）
+```
+
+`make dtbs` 生成的 DTB 只是编译流程的副产物，会被丢弃；`fdt_merge.js` 才是"给设备树加属性"的地方。
+
+eMMC 的能力属性就写在 `Tools/fdt_merge.js` 的 `MMC_CAPS_STEP1`：
+
+```js
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
+```
+
+（`cap-mmc-highspeed` 之前就在这里，所以设备早就是 52MHz HS；只加它是脚本里原先的保守判断。）
+
+## 10. 为什么可以加 1.8 V 的模式（推翻脚本里的旧注释）
+
+脚本原先注释说"本板 VCCQ 只能是 3.3V（只有 MT6357 ldo_vemc），所以不能加 1.8V 能力"。
+Android 8 的厂商配置直接反驳了这一点：
+
+```dts
+/* oppo-source/A3-8.1-kernel-source
+   arch/arm64/boot/dts/mediatek/cust_mt6771_msdc.dtsi */
+&msdc0 {
+        cap-mmc-highspeed;
+        mmc-ddr-1_8v;
+        mmc-hs200-1_8v;
+        mmc-hs400-1_8v;
+        vmmc-supply = <&mt_pmic_vemc_ldo_reg>;
+        /* 没有 vqmmc-supply */
+};
+```
+
+HS200/HS400 都是 1.8 V 信令模式，厂商既然开启且**不需要切换**，说明板上 eMMC 的 I/O 就是**固定 1.8 V**。
+主线 `mtk-sd` 的行为也吻合：没有 `vqmmc` 时 `start_signal_voltage_switch` 无对象可驱动，直接返回 0，
+于是 mmc core 可以放心把卡切到 HS200 时序。
+
+## 11. 下一档与验收
+
+| 阶段 | 属性 | 期望 `ios` | 期望吞吐 |
+|---|---|---|---|
+| 现状 | `cap-mmc-highspeed` | timing 1 / 50 MHz / 3.30 V | 43 MB/s ✔ |
+| **本次** | + `mmc-ddr-1_8v`、`mmc-hs200-1_8v` | timing **9** / 200 MHz / **1.80 V** | ~150 MB/s |
+| 后续 | + `mmc-hs400-1_8v`（需 HS400 tuning）| timing 11 / 200 MHz DDR | ~300 MB/s |
+
+若 HS200 的 tuning 失败，按厂商的 `msdc0_register_setting_default` 处理：各 pad `drive-strength = 4`，
+`cmd_edge / rdata_edge / wdata_edge = MSDC_SMPL_RISING`。
