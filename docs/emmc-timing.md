@@ -295,3 +295,39 @@ dd if=/dev/disk/by-partlabel/cache of=/dev/null bs=1M count=200 iflag=direct 2>&
 WiFi 优先；而改 `msdc@11240000` 属于"新增驱动绑定"，风险类型和之前把 PMIC 绑到错误
 型号一样——会引入新的 regulator 交互。刚因为那类改动开不了机，所以先记录、后实施，
 并且实施时要单独一次提交、单独验证，不和 WiFi 改动混在一起。
+
+---
+
+## 6. 第一步：声明 3.3 V 可用的两种模式（2026-12-06）
+
+排查结论：**这颗 eMMC 从来没有被声明过任何速度能力**，固件与厂商内核的设备树里
+`msdc@11230000` 都只有 `bus-width / max-frequency / non-removable`，没有任何 `cap-*` /
+`mmc-*` 属性。于是 `mmc_select_card_type()` 匹配不到任何模式，`hs_max_dtr = hs200_max_dtr = 0`，
+时钟退回卡的 CSD（本机 52 MHz），时序停在 legacy。
+
+厂商 LK DTB 与 Android 内核 DTB（`vendor/a3-v186-good.dtb`）都一样缺这些属性，所以"厂商能跑得快"
+这个假设在这台机器上不成立——厂商也是 52 MHz legacy。
+
+先加两个**不需要切换电压**的能力：
+
+```dts
+cap-mmc-highspeed;   /* HS 52 MHz，同一时钟、更严格的时序 */
+mmc-ddr-3_3v;        /* DDR52：每个时钟双沿，理论带宽翻倍 */
+```
+
+两者都在 3.3 V I/O 下工作，不需要 `vqmmc-supply`，因此不涉及板级供电改动。
+按 8 bit 计算：legacy/HS 52 MHz ≈ 52 MB/s 理论（实测约 21–40 MB/s），
+DDR52 约翻倍到 104 MB/s 理论。
+
+**HS200/HS400 仍未启用**：它们要求 1.8 V 信令，需要
+① 可切到 1.8 V 的 `vqmmc-supply`（板上 `vmc` 可 1.8–2.9 V，`vaux18` 固定 1.8 V），
+② `mmc-hs200-1_8v` / `mmc-hs400-1_8v` 属性，
+③ 控制器侧的 tuning（`mt6779_compat` 已带 `data_tune = true`、`pad_tune_reg = MSDC_PAD_TUNE0`）。
+在确认 eMMC 的 I/O 供电确实是 1.8 V 之前不要贸然打开，否则是信号电平不匹配的 I/O 错误。
+
+验证：
+
+```sh
+cat /sys/kernel/debug/mmc1/ios      # timing spec 应为 8 (DDR52) 或 2 (HS)，clock 52000000
+dd if=/dev/mmcblk1p1 of=/dev/null bs=1M count=200 iflag=direct
+```

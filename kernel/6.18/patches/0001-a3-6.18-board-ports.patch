@@ -833,6 +833,18 @@ index 000000000..9cd1ad4b6
 +		max-frequency = <0xbebc200>;
 +		non-removable;
 +		bootable;
++		/*
++		 * Speed capabilities. The node shipped with none, so the card stayed in
++		 * legacy timing and the clock came from its own CSD (52 MHz here).
++		 *
++		 * Both of these keep the I/O at 3.3 V: cap-mmc-highspeed is HS at the same
++		 * clock, mmc-ddr-3_3v doubles the transfer rate per clock edge. Neither
++		 * needs a switchable vqmmc, so nothing about the board power has to change
++		 * for them. HS200/HS400 do need 1.8 V signalling and are deliberately not
++		 * listed yet - see docs/emmc-timing.md.
++		 */
++		cap-mmc-highspeed;
++		mmc-ddr-3_3v;
 +		status = "okay";
 +		clocks = <0x110 0x2c>;
 +		clock-names = "source\0hclk";
