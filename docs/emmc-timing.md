@@ -613,3 +613,28 @@ HS400 只是把它彻底压垮。
 | `Tools/fdt_merge.js` | 能力表恢复 `mmc-hs400-1_8v` |
 
 这是"照抄厂商行为"而不是自行发明：差异点是从两份源码里对比出来的，且每一步都能单独回退。
+
+## 17. HS400 结案（2026-12-07）
+
+四次尝试全部失败，已全部回退，eMMC 停在 **HS200（200 MHz / 1.8 V / 90.1 MB/s，2.08×）**。
+
+| 轮次 | 做法 | 结果 |
+|---|---|---|
+| 898 | 只加 `mmc-hs400-1_8v` | `Failed to get DLY1 delay!` → `mmc_select_hs400 failed, error -5`，卡被丢弃 |
+| 901 | + msdc 节点第二个 `reg` + `mt6771_compat(needs_top_base)` | 同上，说明 top 块不是瓶颈 |
+| 903 | + `skip_hs400_dly_scan`（照厂商：不做 DLY1 扫描）| 切到 HS400 后**每个读都失败**：`I/O error, dev mmcblk0, sector 0` |
+| 905 | + eMMC pad 驱动强度 = 4（12 颗 pad）| 同上 |
+| 906 | 照 A3 8.1 出货驱动：无条件把 `hs400_ds_delay` 写入主块 `PAD_DS_TUNE` | 同上 |
+
+**结论**：两家厂商驱动都表明这颗 MT6771 支持 HS400，所以缺的不是"能力声明"或"调优函数写法"，
+而是**pad 电气配置**——厂商由 pinctrl 驱动下发（`drive-strength 4`、采样沿），本移植没有对应 provider；
+另外 LK（bootloader）为 HS400 准备的寄存器状态也可能缺失。
+
+继续攻 HS400 的正确入口应当是：
+1. 给 `pinctrl-a3` 补 eMMC pad 组（GPIO122–133，IOCFG bank8 `0x11F30000`），让主线的 `pins_uhs`
+   机制真正生效（`msdc_ops_switch_volt()` 里那段 `pinctrl_select_state(pins_uhs)` 现在是空转）；
+2. 核对 LK 在 HS400 下留下的 `MSDC_IOCON` / `EMMC50_CFG` / `PAD_DS_TUNE` 期望值（需要与出货 LK 对比）。
+
+在这两项完成前，**不要再单独打开 `mmc-hs400-1_8v`**：那只会让卡枚举后读失败，导致无法启动。
+
+> 日志首行 `WME: WMM doesn't support RSI ver` 属于既有噪音（WiFi/WMT 侧），每一次启动都有，与 eMMC 无关。
