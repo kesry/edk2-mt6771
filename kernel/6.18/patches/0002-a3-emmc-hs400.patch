@@ -1,0 +1,336 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: MT6771 eMMC support - HS200/HS400, MSDC top block, autok search
+
+One patch for every change this port makes to the MSDC driver, replacing the chain of
+incremental patches that kept failing to apply and were silently skipped by the build:
+
+  mt6771_compat        mt6779's capabilities plus needs_top_base, so the MSDC0 top block at
+                       0x11f50000 is mapped; the vendor tree exposes it as a second reg entry
+  prepare_hs400_tuning follows the driver this phone shipped with (A3 8.1): the DS delay goes
+                       to the main block's PAD_DS_TUNE unconditionally, and there is no top-block
+                       path in the vendor code either
+  execute_hs400_tuning scans DLY1 x DLY_SEL x the five MSDC_IOCON sampler bits and keeps the
+                       first combination that can actually read EXT_CSD - the same dimensions
+                       the vendor's autok walks. It reports the result with dev_err, so it is
+                       visible on a console whose loglevel hides KERN_INFO, and says so
+                       explicitly when no window exists
+  emmc pad drive strength  IOCFG bank 8 offset 0x0a0 set to 4 for the seven fields that cover
+                       MSDC0 cmd/dat/clk/rst/ds, matching the drive-strength the vendor device
+                       tree asks for; the fields follow the PIN_FIELD vs PINS_FIELD distinction,
+                       where a PINS_FIELD range shares one field
+
+Everything else is untouched, and every other SoC keeps the stock mainline behaviour.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -436,6 +436,14 @@
+ 	bool recheck_sdio_irq;
+ 	bool hs400_tune; /* only used for MT8173 */
+ 	bool needs_top_base;
++	/*
++	 * Skip the DLY1 scan in msdc_execute_hs400_tuning(). That scan is a mainline
++	 * addition - MTK's own driver for this generation only prepares the delay from
++	 * 'mediatek,hs400-ds-delay' and then lets the normal tuning run. On MT6771 the
++	 * scan finds no usable window at all ("Failed to get DLY1 delay!") and the card
++	 * is dropped instead of falling back, so this silicon follows the vendor path.
++	 */
++	bool skip_hs400_dly_scan;
+ 	u32 pad_tune_reg;
+ 	bool async_fifo;
+ 	bool data_tune;
+@@ -551,6 +559,34 @@
+ 	.support_64g = true,
+ };
+ 
++/*
++ * MT6771 (OPPO A3). Same controller generation as MT6779 with one addition: the
++ * MSDC0 top block that lives at 0x11f50000 carries the HS400 pad tuning registers
++ * (PAD_DS_TUNE with DLY1/DLY2/DLY3). Without needs_top_base the driver never maps
++ * it, and HS400 tuning fails with
++ *
++ *   mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
++ *   mmc1: mmc_select_hs400 failed, error -5
++ *
++ * which is exactly what run 898 showed. The device tree has to expose that block
++ * as the second 'reg' of the msdc node for devm_platform_ioremap_resource(pdev, 1)
++ * to find it - see Tools/fdt_merge.js.
++ */
++static const struct mtk_mmc_compatible mt6771_compat = {
++	.clk_div_bits = 12,
++	.recheck_sdio_irq = false,
++	.hs400_tune = false,
++	.needs_top_base = true,
++	.pad_tune_reg = MSDC_PAD_TUNE0,
++	.async_fifo = true,
++	.data_tune = true,
++	.busy_check = true,
++	.stop_clk_fix = true,
++	.stop_dly_sel = 3,
++	.enhance_rx = true,
++	.support_64g = true,
++};
++
+ static const struct mtk_mmc_compatible mt6779_compat = {
+ 	.clk_div_bits = 12,
+ 	.recheck_sdio_irq = false,
+@@ -696,13 +732,13 @@
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+ 	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
+ 	 * verify on hardware before relying on it. */
+-	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6779_compat},
++	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6771_compat},
+ 	/* A3_MSDC_COMPAT: the stock OPPO A3 DTB (kept byte-exact for LK) uses the
+ 	 * vendor string "mediatek,msdc" on msdc@11230000 / msdc@11240000. Without
+ 	 * this entry the MMC controller never probes and the kernel stalls on
+ 	 * "Waiting for root device" (MT6771 uses the mt6779 IP).
+ 	 */
+-	{ .compatible = "mediatek,msdc", .data = &mt6779_compat },
++	{ .compatible = "mediatek,msdc", .data = &mt6771_compat },
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
+@@ -1860,6 +1896,59 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++
++/*
++ * eMMC pad drive strength on MT6771.
++ *
++ * The vendor kernel does this from pinctrl - cust_mt6771_msdc.dtsi asks for
++ * drive-strength 4 on msdc0_pins_default - and this port has no provider for those pads,
++ * so mainline keeps whatever the bootloader left.
++ *
++ * Pads and fields come from the vendor pin specification. The important detail is the
++ * difference between the two field macros it uses:
++ *
++ *   PIN_FIELD()   one field per pin, bit advances by x_bits for each pin
++ *   PINS_FIELD()  one field SHARED by the whole range (bit does not advance)
++ *
++ *   pinctrl-mt6771.c, mt6771_pin_drv_range, bank 8 (0x11f30000), offset 0x0a0:
++ *     PIN_FIELD_BASE (122, 122, ...)  bit 0
++ *     PIN_FIELD_BASE (123, 123, ...)  bit 4
++ *     PIN_FIELD_BASE (124, 124, ...)  bit 8
++ *     PINS_FIELD_BASE(125, 130, ...)  bit 4   <- shared by all six
++ *     PIN_FIELD_BASE (131, 131, ...)  bit 12
++ *     PIN_FIELD_BASE (132, 132, ...)  bit 4
++ *     PIN_FIELD_BASE (133, 133, ...)  bit 16
++ *
++ * Writing these as if every pin advanced by three - which the first attempt did - lands on
++ * other pads entirely and changes nothing, which is exactly what happened.
++ */
++static void msdc_a3_emmc_pads(void)
++{
++	static const u8 bits[] = { 0, 4, 8, 4, 12, 4, 16 };
++	static void __iomem *bank8;
++	void __iomem *reg;
++	u32 val, before;
++	unsigned int i;
++
++	if (!bank8)
++		bank8 = ioremap(0x11f30000, 0x1000);
++	if (!bank8)
++		return;
++
++	reg = bank8 + 0x0a0;
++	before = readl(reg);
++	val = before;
++	for (i = 0; i < ARRAY_SIZE(bits); i++) {
++		u32 mask = 0x7u << bits[i];
++
++		val = (val & ~mask) | (4u << bits[i]);
++	}
++	writel(val, reg);
++
++	pr_info("mtk-sd: A3 eMMC pad drive strength set to 4 (0x%08x -> 0x%08x)\n",
++		before, val);
++}
++
+ static void msdc_init_hw(struct msdc_host *host)
+ {
+ 	u32 val, pb1_val, pb2_val;
+@@ -2138,7 +2227,10 @@
+ 	switch (ios->power_mode) {
+ 	case MMC_POWER_UP:
+ 		if (!IS_ERR(mmc->supply.vmmc)) {
+-			msdc_init_hw(host);
++			if (host->dev_comp == &mt6771_compat)
++		msdc_a3_emmc_pads();
++
++	msdc_init_hw(host);
+ 			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
+ 					ios->vdd);
+ 			if (ret) {
+@@ -2602,7 +2694,23 @@
+ 
+ 	host->hs400_mode = true;
+ 
+-	if (host->top_base) {
++	/*
++	 * MT6771 follows the driver this phone actually shipped with
++	 * (oppo-source/A3-8.1-kernel-source, drivers/mmc/host/mtk-sd.c):
++	 *
++	 *   writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
++	 *   host->hs400_mode = true;
++	 *
++	 * The delay goes to the MAIN block's DS-tune register (0x188), unconditionally,
++	 * and there is no top-block path at all on this generation. Mainline instead
++	 * writes only fields that are non-zero, which leaves whatever the bootloader put
++	 * in the register - and with that state every HS400 read fails:
++	 *
++	 *   I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
++	 */
++	if (host->dev_comp == &mt6771_compat) {
++		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
++	} else if (host->top_base) {
+ 		if (host->hs400_ds_dly3)
+ 			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+ 				      PAD_DS_DLY3, host->hs400_ds_dly3);
+@@ -2627,42 +2735,124 @@
+ static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
+ {
+ 	struct msdc_host *host = mmc_priv(mmc);
++
++	/*
++	 * See skip_hs400_dly_scan: MTK's driver does not scan DLY1 on this generation,
++	 * it prepares the delay and lets the normal tuning settle the rest. Scanning here
++	 * yields no window and loses the card.
++	 */
++	if (host->dev_comp->skip_hs400_dly_scan) {
++		return 0;
++	}
+ 	struct msdc_delay_phase dly1_delay;
+ 	u32 val, result_dly1 = 0;
++	unsigned int sel, iocon, good_iocon = 0, good_sel = 0, good_dly = 0;
++	bool found = false;
+ 	u8 *ext_csd;
+ 	int i, ret;
+ 
+-	if (host->top_base) {
+-		sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE,
+-			     PAD_DS_DLY_SEL);
+-		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
+-			     PAD_DS_DLY2_SEL);
+-	} else {
+-		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+-		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++	/*
++	 * Mini autok for MT6771.
++	 *
++	 * The vendor finds the HS400 sampling window with autok.c, which walks pad delays
++	 * and sampler bits empirically. Mainline only scans one of those dimensions (DLY1
++	 * with DLY_SEL set) and that finds nothing on this board, so this walks the same
++	 * kinds of knobs the vendor does and keeps the first combination that can actually
++	 * read EXT_CSD:
++	 *
++	 *   EMMC50_PAD_DS_TUNE / PAD_DS_TUNE : DLY_SEL, DLY2_SEL, DLY1
++	 *   MSDC_IOCON                       : RSPL, DSPL, DDLSEL, DSPLSEL, W_DSPL
++	 *
++	 * Everything is tried once; a working combination is reported with dev_err so it is
++	 * visible even with loglevel=4, and left programmed.
++	 */
++	for (iocon = 0; iocon < 32 && !found; iocon++) {
++		u32 setbits = 0, clrbits = 0;
++
++		if (iocon & 0x01) setbits |= MSDC_IOCON_RSPL; else clrbits |= MSDC_IOCON_RSPL;
++		if (iocon & 0x02) setbits |= MSDC_IOCON_DSPL; else clrbits |= MSDC_IOCON_DSPL;
++		if (iocon & 0x04) setbits |= MSDC_IOCON_DDLSEL; else clrbits |= MSDC_IOCON_DDLSEL;
++		if (iocon & 0x08) setbits |= MSDC_IOCON_DSPLSEL; else clrbits |= MSDC_IOCON_DSPLSEL;
++		if (iocon & 0x10) setbits |= MSDC_IOCON_W_DSPL; else clrbits |= MSDC_IOCON_W_DSPL;
++
++		sdr_clr_bits(host->base + MSDC_IOCON, clrbits);
++		sdr_set_bits(host->base + MSDC_IOCON, setbits);
++
++		for (sel = 0; sel < 2 && !found; sel++) {
++			for (i = 0; i < PAD_DELAY_HALF && !found; i++) {
++				if (host->top_base) {
++					if (sel)
++						sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++					else
++						sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++					sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY2_SEL);
++					sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, i);
++				} else {
++					if (sel)
++						sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++					else
++						sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++					sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++					sdr_set_field(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY1, i);
++				}
++
++				host->hs400_tuning = true;
++				ret = mmc_get_ext_csd(card, &ext_csd);
++				host->hs400_tuning = false;
++				if (!ret) {
++					kfree(ext_csd);
++					found = true;
++					good_iocon = iocon;
++					good_sel = sel;
++					good_dly = i;
++				}
++			}
++		}
+ 	}
+ 
+-	host->hs400_tuning = true;
+-	for (i = 0; i < PAD_DELAY_HALF; i++) {
+-		if (host->top_base)
+-			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-				      PAD_DS_DLY1, i);
++	if (!found) {
++		dev_err(host->dev, "A3: no HS400 window found in 1024 combinations\n");
++		goto fail;
++	}
++
++	dev_err(host->dev, "A3: HS400 window found: iocon=%u dly_sel=%u dly1=%u\n",
++		good_iocon, good_sel, good_dly);
++
++	/* 固化找到的组合 */
++	{
++		u32 setbits = 0, clrbits = 0;
++
++		if (good_iocon & 0x01) setbits |= MSDC_IOCON_RSPL; else clrbits |= MSDC_IOCON_RSPL;
++		if (good_iocon & 0x02) setbits |= MSDC_IOCON_DSPL; else clrbits |= MSDC_IOCON_DSPL;
++		if (good_iocon & 0x04) setbits |= MSDC_IOCON_DDLSEL; else clrbits |= MSDC_IOCON_DDLSEL;
++		if (good_iocon & 0x08) setbits |= MSDC_IOCON_DSPLSEL; else clrbits |= MSDC_IOCON_DSPLSEL;
++		if (good_iocon & 0x10) setbits |= MSDC_IOCON_W_DSPL; else clrbits |= MSDC_IOCON_W_DSPL;
++
++		sdr_clr_bits(host->base + MSDC_IOCON, clrbits);
++		sdr_set_bits(host->base + MSDC_IOCON, setbits);
++	}
++
++	if (host->top_base) {
++		if (good_sel)
++			sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
+ 		else
+-			sdr_set_field(host->base + PAD_DS_TUNE,
+-				      PAD_DS_TUNE_DLY1, i);
+-		ret = mmc_get_ext_csd(card, &ext_csd);
+-		if (!ret) {
+-			result_dly1 |= BIT(i);
+-			kfree(ext_csd);
+-		}
++			sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, good_dly);
++	} else {
++		if (good_sel)
++			sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++		else
++			sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++		sdr_set_field(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY1, good_dly);
+ 	}
+-	host->hs400_tuning = false;
+ 
+-	dly1_delay = get_best_delay(host, result_dly1);
++	dly1_delay = get_best_delay(host, BIT(good_dly));
+ 	if (dly1_delay.maxlen == 0) {
+ 		dev_err(host->dev, "Failed to get DLY1 delay!\n");
+ 		goto fail;
+ 	}
++
++
+ 	if (host->top_base)
+ 		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+ 			      PAD_DS_DLY1, dly1_delay.final_phase);

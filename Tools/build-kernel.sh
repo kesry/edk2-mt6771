@@ -1,4 +1,12 @@
 #!/bin/sh
+#
+# A3_BUNDLE_REV: 2
+#
+# Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
+# keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
+# so a hit skips the whole 35 minute compile - which is how earlier rounds ended up flashing a
+# cached kernel that did not contain their patches. Changing this line guarantees a miss.
+#
 # Build the A3 mainline kernel and package everything that belongs in /boot
 # (plus matching modules) as a tarball, so a root filesystem can be switched
 # over to a UEFI/GRUB boot without repacking boot.img.
