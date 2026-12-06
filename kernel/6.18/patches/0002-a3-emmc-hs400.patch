@@ -39,7 +39,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	u32 pad_tune_reg;
  	bool async_fifo;
  	bool data_tune;
-@@ -522,6 +530,10 @@
+@@ -522,6 +530,11 @@
  	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
  	struct cqhci_host *cq_host;
  	u32 cq_ssc1_time;
@@ -47,10 +47,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	u32 a3_ds_tune;
 +	u32 a3_tx_delay;
 +	bool a3_ds_found;
++	bool a3_path_logged;
  };
  
  static const struct mtk_mmc_compatible mt2701_compat = {
-@@ -551,6 +563,34 @@
+@@ -551,6 +564,34 @@
  	.support_64g = true,
  };
  
@@ -85,7 +86,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static const struct mtk_mmc_compatible mt6779_compat = {
  	.clk_div_bits = 12,
  	.recheck_sdio_irq = false,
-@@ -696,13 +736,13 @@
+@@ -696,13 +737,13 @@
  	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
  	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
  	 * verify on hardware before relying on it. */
@@ -101,7 +102,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -993,8 +1033,12 @@
+@@ -993,8 +1034,12 @@
  	writel(val, host->top_base + LOOP_TEST_CONTROL);
  }
  
@@ -114,7 +115,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1860,6 +1904,96 @@
+@@ -1860,6 +1905,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -211,7 +212,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2272,10 @@
+@@ -2138,7 +2273,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -223,7 +224,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2733,124 @@
+@@ -2596,14 +2734,128 @@
  	return ret;
  }
  
@@ -315,7 +316,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	sdr_set_field(base + EMMC50_CFG0, A3_EMMC50_END_BIT_CHK, 3);
 +	sdr_set_field(base + EMMC50_CFG1, A3_EMMC50_CFG1_CKSW_CNT, 4);
 +
-+	dev_err(host->dev, "A3: HS400 data path configured (vendor autok_path_sel + init_hs400)\n");
++	if (!host->a3_path_logged) {
++		host->a3_path_logged = true;
++		dev_err(host->dev,
++			"A3: HS400 data path configured (vendor autok_path_sel + init_hs400)\n");
++	}
 +}
 +
  static int msdc_prepare_hs400_tuning(struct mmc_host *mmc, struct mmc_ios *ios)
@@ -350,7 +355,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2871,279 @@
+@@ -2624,66 +2876,335 @@
  	return 0;
  }
  
@@ -372,6 +377,36 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
 +#define A3_TX_DLY_DATCLK	(0x1fu << 10)
 +#define A3_TX_DLY_CMD		(0x1fu << 12)
++
++/*
++ * Per-lane TX delay, the vendor's last calibration step: they tune dat0..7tx individually
++ * (msdc0_hs400_dat0tx ... dat7tx) plus cmdtx and clktx, rather than moving every lane together.
++ * On this board the common sweep reaches the root filesystem and then fails single inode blocks,
++ * which is what per-lane skew is for.
++ */
++static void msdc_a3_set_lane_tx(struct msdc_host *host, unsigned int lane, u32 tx)
++{
++	void __iomem *top = host->top_base;
++	u32 v, off, shift;
++
++	if (!top)
++		return;
++
++	if (lane < 8) {			/* DAT0..7 */
++		off = A3_TOP_PAD_DAT_TUNE(lane);
++		shift = 10;
++	} else if (lane == 8) {		/* CMD */
++		off = A3_TOP_EMMC_TOP_CMD;
++		shift = 12;
++	} else {			/* CLK */
++		off = A3_TOP_EMMC50_PAD_CTL0;
++		shift = 10;
++	}
++
++	v = readl(top + off);
++	v = (v & ~(0x1fu << shift)) | (tx << shift);
++	writel(v, top + off);
++}
 +
 +static void msdc_a3_set_tx_delay(struct msdc_host *host, u32 tx)
 +{
@@ -441,7 +476,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	struct msdc_delay_phase dly1_delay;
 -	u32 val, result_dly1 = 0;
 +	unsigned int sel, dly2sel, dly3, dly1, n, run, best_run, centre;
-+	unsigned int tx, tx_run, tx_best_run, tx_best = 0;
++	unsigned int tx, tx_run, tx_best_run, tx_best = 0, lane;
 +	u32 txmap;
 +	unsigned int best_sel = 0, best_dly1 = 0, best_dly3 = 0, best_dly2sel = 0;
 +	u32 map, tune;
@@ -454,50 +489,16 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -			     PAD_DS_DLY_SEL);
 -		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
 -			     PAD_DS_DLY2_SEL);
--	} else {
--		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
--		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
 +	/* Solved before: restore it. The core retries HS400, which would otherwise rescan. */
 +	if (host->a3_ds_found) {
 +		msdc_a3_set_tx_delay(host, host->a3_tx_delay);
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
 +		return 0;
- 	}
- 
--	host->hs400_tuning = true;
--	for (i = 0; i < PAD_DELAY_HALF; i++) {
--		if (host->top_base)
--			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
--				      PAD_DS_DLY1, i);
--		else
--			sdr_set_field(host->base + PAD_DS_TUNE,
--				      PAD_DS_TUNE_DLY1, i);
--		ret = mmc_get_ext_csd(card, &ext_csd);
--		if (!ret) {
--			result_dly1 |= BIT(i);
--			kfree(ext_csd);
--		}
--	}
--	host->hs400_tuning = false;
--
--	dly1_delay = get_best_delay(host, result_dly1);
--	if (dly1_delay.maxlen == 0) {
--		dev_err(host->dev, "Failed to get DLY1 delay!\n");
--		goto fail;
--	}
--	if (host->top_base)
--		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
--			      PAD_DS_DLY1, dly1_delay.final_phase);
--	else
--		sdr_set_field(host->base + PAD_DS_TUNE,
--			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
++	}
++
 +	if (!host->top_base)
 +		goto main_block;
- 
--	if (host->top_base)
--		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
--	else
--		val = readl(host->base + PAD_DS_TUNE);
++
 +	/*
 +	 * Top-block DS tune. Vendor layout, which mainline does not know:
 +	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
@@ -556,14 +557,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +		}
 +	}
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
- 
--	return 0;
++
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -571,9 +570,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 */
 +	{
 +		unsigned int edge, best_edge = 0, edge_score, best_edge_score = 0;
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
 +		for (edge = 0; edge < 2; edge++) {
 +			edge_score = 0;
 +			sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
@@ -626,11 +623,72 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: no HS400 TX window (%u taps), keeping TX 0\n",
 +			tx_best_run);
 +		tx_best = 0;
-+	} else {
+ 	} else {
+-		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+-		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
 +		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
-+	}
+ 	}
 +	msdc_a3_set_tx_delay(host, tx_best);
-+
+ 
+-	host->hs400_tuning = true;
+-	for (i = 0; i < PAD_DELAY_HALF; i++) {
+-		if (host->top_base)
+-			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-				      PAD_DS_DLY1, i);
+-		else
+-			sdr_set_field(host->base + PAD_DS_TUNE,
+-				      PAD_DS_TUNE_DLY1, i);
+-		ret = mmc_get_ext_csd(card, &ext_csd);
+-		if (!ret) {
+-			result_dly1 |= BIT(i);
+-			kfree(ext_csd);
+-		}
+-	}
+-	host->hs400_tuning = false;
+-
+-	dly1_delay = get_best_delay(host, result_dly1);
+-	if (dly1_delay.maxlen == 0) {
+-		dev_err(host->dev, "Failed to get DLY1 delay!\n");
+-		goto fail;
+-	}
+-	if (host->top_base)
+-		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-			      PAD_DS_DLY1, dly1_delay.final_phase);
+-	else
+-		sdr_set_field(host->base + PAD_DS_TUNE,
+-			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
+ 
+-	if (host->top_base)
+-		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+-	else
+-		val = readl(host->base + PAD_DS_TUNE);
++		/*
++		 * Per-lane refinement: hold everything else, walk one lane at a time and keep the
++		 * value that scores best over two probes. Ten lanes (DAT0..7, CMD, CLK) times 32
++		 * values is 640 probes, about a fifth of a second.
++		 */
++		for (lane = 0; lane < 10; lane++) {
++			unsigned int v, score, best_v = 0, best_score = 0;
+ 
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++			for (v = 0; v < 32; v++) {
++				unsigned int probe;
+ 
+-	return 0;
++				msdc_a3_set_lane_tx(host, lane, v);
++				score = 0;
++				for (probe = 0; probe < 2; probe++) {
++					if (msdc_a3_tap_ok(host, mmc, card))
++						score++;
++				}
++				if (score > best_score) {
++					best_score = score;
++					best_v = v;
++				}
++			}
++			msdc_a3_set_lane_tx(host, lane, best_v);
++		}
++		dev_err(host->dev, "A3: HS400 per-lane TX refined\n");
 +
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
@@ -651,7 +709,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: no usable HS400 window in the top-block DS tune (%u taps)\n",
 +			best_run);
 +	}
-+
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +main_block:
 +	/* Main block 0x188 with mainline's layout: DLY1 2..6, DLY2 7..11, DLY_SEL bit 0. */
 +	for (sel = 0; sel < 2; sel++) {
