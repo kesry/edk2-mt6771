@@ -124,21 +124,31 @@ READ_LOCK_STATUS   = TRUE
 
   INF MediaTekPkg/Drivers/MtkGpioDxe/MtkGpioDxe.inf
   INF MediaTekPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
-  # A3KeysDxe stays out of the firmware. Measured, not assumed:
+  # A3KeysDxe: volume up/down = Up/Down and power = Enter in the GRUB menu.
   #
+  # History, measured:
   #   run222 (d74938b)  display ok, no keypad driver
   #   with the driver  firmware splash and GRUB menu black, system still boots
   #   run533 (91ed897)  driver out of the FV -> display ok again
-  #   run535 (423072f)  driver back with EVERY console write removed and no
-  #                     ConIn variable write, left with nothing but
-  #                     InstallMultipleProtocolInterfaces carrying
-  #                     gEfiConsoleInDeviceGuid -> black again
+  #   run535 (423072f)  every console write removed, no ConIn variable write, only
+  #                     InstallMultipleProtocolInterfaces with gEfiConsoleInDeviceGuid
+  #                     -> black again
   #
-  # So it is the console-in registration itself, not the diagnostics: once this
-  # handle joins ConSplitter the ConOut side stops reaching the panel. The source
-  # stays in the tree and still builds (it is in a3.dsc); UEFI on this board
-  # cannot have a firmware keypad and a working display at the same time.
-  # INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
+  # So one of two halves is responsible, and they were never separated: claiming the
+  # pads (GPIO SetMode/SetDir plus IOCFG read-modify-writes on the IES/PULLEN/PULLSEL/
+  # PUPD registers, which each cover a whole group of pads) or joining ConSplitter.
+  # The pin numbers themselves are right - the vendor LK DTB puts VOLUME_UP on GPIO 20
+  # and VOLUME_DOWN on GPIO 94, exactly what the driver uses.
+  #
+  # The driver is therefore in the firmware but inert by default: it reads the UEFI
+  # variable A3KeysMode and does nothing unless told otherwise, so a build with it is
+  # identical to one without it until the switch is thrown from Linux:
+  #
+  #   efivarfs: /sys/firmware/efi/efivars/A3KeysMode-9c2f1b64-3a7d-4e51-a81f-6b0d2477c318
+  #   bit0 claim the pads, bit1 write IOCFG, bit2 join the console (GRUB needs this)
+  #   one flash, four measurements: 1 (pads only), 3 (pads + IOCFG), 5 (pads + console),
+  #   7 (everything, the combination that blacked the screen).
+  INF MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   INF MediaTekPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF MediaTekPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
   INF MediaTekPkg/Drivers/RamDiskDxe/RamDiskDxe.inf

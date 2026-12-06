@@ -140,6 +140,58 @@
 #define A3_KEY_VOLDN  2
 #define A3_KEY_POWER  3
 
+//
+// Experiment switch, read from the UEFI variable A3KeysMode at load time.
+//
+// Enabling this driver used to blank the firmware splash and the GRUB menu while
+// the system still booted (runs 222/533/535). The pin numbers are right - the vendor
+// DTS has VOLUME_UP on GPIO 20 and VOLUME_DOWN on GPIO 94, exactly what this driver
+// uses - so the fault is in HOW the pins are claimed or how the device joins the
+// console. Both halves can be switched independently, so one flash can tell which:
+//
+//   bit0 (1)  configure the pads: GPIO SetMode/SetDir through the MTK GPIO protocol
+//   bit1 (2)  write the IOCFG registers (IES / PULLEN / PULLSEL / PUPD)
+//   bit2 (4)  install gEfiConsoleInDeviceGuid so ConSplitter picks the device up
+//
+// 0 (the default) does nothing at all, which keeps a firmware built with this driver
+// identical to one built without it. 7 is the combination that blacked the screen.
+//
+//   printf '\x07' > /sys/firmware/efi/efivars/A3KeysMode-<guid>'  (from Linux)
+//   or set it from the UEFI shell. Reboot to apply.
+//
+#define A3_KEYS_MODE_GPIO     0x01u
+#define A3_KEYS_MODE_IOCFG    0x02u
+#define A3_KEYS_MODE_CONSOLE  0x04u
+
+STATIC CONST EFI_GUID  mA3KeysVarGuid = {
+  0x9c2f1b64, 0x3a7d, 0x4e51, { 0xa8, 0x1f, 0x6b, 0x0d, 0x24, 0x77, 0xc3, 0x18 }
+};
+
+STATIC UINT8  mMode = 0;
+
+STATIC
+VOID
+A3KeysReadMode (
+  VOID
+  )
+{
+  UINT8   Value;
+  UINTN   Size = sizeof (Value);
+  EFI_STATUS  Status;
+
+  Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
+                             NULL, &Size, &Value);
+  if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
+    mMode = Value & 0x07u;
+  }
+
+  DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d)\n",
+          mMode,
+          (mMode & A3_KEYS_MODE_GPIO) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_IOCFG) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_CONSOLE) ? 1 : 0));
+}
+
 #define A3_QUEUE_LEN  16
 
 //
@@ -652,6 +704,10 @@ A3KeysInitPins (
     //
   }
 
+  if ((mMode & A3_KEYS_MODE_IOCFG) == 0) {
+    return;
+  }
+
   //
   // Enable the input buffer for both pins. Without IES the pad never samples the
   // line and DIN reads as a constant.
@@ -702,7 +758,19 @@ A3KeysInitialize (
     return Status;
   }
 
-  A3KeysInitPins ();
+  A3KeysReadMode ();
+  if (mMode == 0) {
+    //
+    // Nothing switched on: leave the pads and the console exactly as they are, so a
+    // firmware with this driver behaves exactly like one without it.
+    //
+    DEBUG ((DEBUG_INFO, "A3Keys: disabled (A3KeysMode = 0)\n"));
+    return EFI_SUCCESS;
+  }
+
+  if ((mMode & A3_KEYS_MODE_GPIO) != 0) {
+    A3KeysInitPins ();
+  }
 
   mPowerDebounce = NULL;
   A3KeysResolvePmic ();
@@ -752,29 +820,29 @@ A3KeysInitialize (
   //
 
   Handle = NULL;
-  Status = gBS->InstallMultipleProtocolInterfaces (
-                  &Handle,
-                  &gEfiDevicePathProtocolGuid,
-                  &mDevicePath,
-                  &gEfiSimpleTextInProtocolGuid,
-                  &mTextIn,
-                  &gEfiSimpleTextInputExProtocolGuid,
-                  &mTextInEx,
-                  //
-                  // Mark the handle as a console-in device ourselves.
-                  //
-                  // ConSplitterDxe's ConSplitterStart() opens this GUID BY_DRIVER on the
-                  // controller and returns early when the handle does not carry it, so
-                  // without it the device never joins TextInList/TextInExList and the
-                  // aggregated console GRUB reads contains no keys. ConPlatformDxe is
-                  // what normally installs the GUID, but only for device paths already
-                  // listed in ConIn - one more thing to depend on that we do not need.
-                  //
-                  &gEfiConsoleInDeviceGuid,
-                  NULL,
-                  NULL
-                  );
+  if ((mMode & A3_KEYS_MODE_CONSOLE) != 0) {
+    //
+    // Join the console stack. This is what lets GRUB read the keys, and it is also
+    // the half that is under test: with bit2 clear the protocols exist on their own
+    // handle but ConSplitter never sees them, so the console is untouched.
+    //
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle,
+                    &gEfiDevicePathProtocolGuid, &mDevicePath,
+                    &gEfiSimpleTextInProtocolGuid, &mTextIn,
+                    &gEfiSimpleTextInputExProtocolGuid, &mTextInEx,
+                    &gEfiConsoleInDeviceGuid, NULL,
+                    NULL);
+  } else {
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle,
+                    &gEfiDevicePathProtocolGuid, &mDevicePath,
+                    &gEfiSimpleTextInProtocolGuid, &mTextIn,
+                    &gEfiSimpleTextInputExProtocolGuid, &mTextInEx,
+                    NULL);
+  }
   if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "A3Keys: protocol install failed: %r\n", Status));
     return Status;
   }
 
