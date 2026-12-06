@@ -163,6 +163,7 @@
 #define A3_KEYS_MODE_IOCFG    0x02u
 #define A3_KEYS_MODE_CONSOLE  0x04u
 #define A3_KEYS_MODE_CONINVAR 0x08u
+#define A3_KEYS_MODE_CONINRESTORE 0x10u
 
 STATIC CONST EFI_GUID  mA3KeysVarGuid = {
   0x9c2f1b64, 0x3a7d, 0x4e51, { 0xa8, 0x1f, 0x6b, 0x0d, 0x24, 0x77, 0xc3, 0x18 }
@@ -174,6 +175,74 @@ STATIC UINT8  mMode = 0;
 // Append this device path to the ConIn variable, once. EFI_DEVICE_PATH integers are the
 // device path itself, so the variable is simply the concatenation of every console-in path.
 //
+//
+// ConIn is a persistent variable, so a bad write follows the machine across reboots.
+// Before touching it the original value is copied into A3KeysConInBackup, and bit4
+// puts it back. That is the whole recovery procedure:
+//
+//   from Linux: printf '\x07\x00\x00\x00\x10' > .../A3KeysMode-<guid>   then reboot
+//
+// (the system still boots with a black splash - the panel is what breaks, not the boot).
+//
+STATIC CONST CHAR16  mConInBackupName[] = L"A3KeysConInBackup";
+
+STATIC
+EFI_STATUS
+A3KeysBackupConIn (
+  IN UINT8  *Value,
+  IN UINTN  Size
+  )
+{
+  UINTN  Probe = 0;
+  EFI_STATUS  Status;
+
+  Status = gRT->GetVariable ((CHAR16 *)mConInBackupName, (EFI_GUID *)&mA3KeysVarGuid,
+                             NULL, &Probe, NULL);
+  if (Status != EFI_NOT_FOUND) {
+    // A backup from an earlier boot stays: it is the value from before the first write.
+    return EFI_SUCCESS;
+  }
+
+  return gRT->SetVariable ((CHAR16 *)mConInBackupName, (EFI_GUID *)&mA3KeysVarGuid,
+                           EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                           EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+                           Size, Value);
+}
+
+STATIC
+EFI_STATUS
+A3KeysRestoreConIn (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size = 0;
+  UINT8       *Buffer;
+
+  Status = gRT->GetVariable ((CHAR16 *)mConInBackupName, (EFI_GUID *)&mA3KeysVarGuid,
+                             NULL, &Size, NULL);
+  if (Status != EFI_BUFFER_TOO_SMALL) {
+    DEBUG ((DEBUG_WARN, "A3Keys: no ConIn backup to restore (%r)\n", Status));
+    return Status;
+  }
+
+  Buffer = AllocatePool (Size);
+  if (Buffer == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = gRT->GetVariable ((CHAR16 *)mConInBackupName, (EFI_GUID *)&mA3KeysVarGuid,
+                             NULL, &Size, Buffer);
+  if (!EFI_ERROR (Status)) {
+    Status = gRT->SetVariable (L"ConIn", (EFI_GUID *)&gEfiGlobalVariableGuid,
+                               EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                               EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+                               Size, Buffer);
+    DEBUG ((DEBUG_WARN, "A3Keys: ConIn restored from backup: %r\n", Status));
+  }
+  FreePool (Buffer);
+  return Status;
+}
+
 STATIC
 EFI_STATUS
 A3KeysAddToConIn (
@@ -185,6 +254,7 @@ A3KeysAddToConIn (
   UINTN       PathSize;
   UINT8       *Buffer;
   UINTN       Offset;
+  UINTN       OriginalSize;
 
   PathSize = GetDevicePathSize ((EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath);
 
@@ -220,8 +290,18 @@ A3KeysAddToConIn (
     }
   }
 
+  OriginalSize = Size;
   CopyMem (Buffer + Size, &mDevicePath, PathSize);
   Size += PathSize;
+
+  // Keep the pre-write value so bit4 can put it back. OriginalSize is the length before this
+  // device path was appended; backing up Size would already contain it and the restore would
+  // be a no-op.
+  if (OriginalSize > 0) {
+    A3KeysBackupConIn (Buffer, OriginalSize);
+  } else {
+    DEBUG ((DEBUG_WARN, "A3Keys: ConIn was empty, nothing to back up\n"));
+  }
 
   Status = gRT->SetVariable (L"ConIn", (EFI_GUID *)&gEfiGlobalVariableGuid,
                              EFI_VARIABLE_BOOTSERVICE_ACCESS |
@@ -246,7 +326,7 @@ A3KeysReadMode (
   Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
                              NULL, &Size, &Value);
   if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
-    mMode = Value & 0x0fu;
+    mMode = Value & 0x1fu;
   }
 
   DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d, coninvar %d)\n",
@@ -824,6 +904,14 @@ A3KeysInitialize (
   }
 
   A3KeysReadMode ();
+  if ((mMode & A3_KEYS_MODE_CONINRESTORE) != 0) {
+    //
+    // Recovery path: put the console-in list back the way it was and do nothing else,
+    // so the next boot is the pre-experiment machine again.
+    //
+    A3KeysRestoreConIn ();
+    return EFI_SUCCESS;
+  }
   if (mMode == 0) {
     //
     // Nothing switched on: leave the pads and the console exactly as they are, so a
