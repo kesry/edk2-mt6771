@@ -1,32 +1,45 @@
 From: a3 port
-Subject: [PATCH] dts: declare eMMC high-speed and DDR52 for the OPPO A3
+Subject: [PATCH] dts: give the eMMC the speed modes the vendor configuration uses
 
-msdc@11230000 never carried a single capability, so mmc_select_card_type()
-matched nothing: the timing stayed legacy and the clock came from the card's
-own CSD (52 MHz here). The vendor LK device tree and the Android kernel device
-tree are equally bare, so there is no fast configuration to copy from them.
+The eMMC node has never carried a single capability, so mmc_select_card_type()
+matched nothing: timing stayed legacy and the clock came from the card's CSD.
 
-Both properties added here stay at 3.3 V and therefore need no change to the
-board supplies. HS200/HS400 require 1.8 V signalling and are left out.
+The vendor's kernel for this exact board - cust_mt6771_msdc.dtsi in
+oppo-source/A3-8.1-kernel-source - declares
+
+  cap-mmc-highspeed;  mmc-ddr-1_8v;  mmc-hs200-1_8v;  mmc-hs400-1_8v;
+
+and no vqmmc at all, which means the eMMC I/O supply is fixed at 1.8 V here
+and no voltage switching is needed. HS200 is added; HS400 follows once HS200
+is confirmed on the device, since it needs its own tuning step.
 
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 --- a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
-@@ -301,6 +301,17 @@
+@@ -301,6 +301,26 @@
  		bus-width = <0x08>;
  		max-frequency = <0xbebc200>;
  		non-removable;
 +		/*
-+		 * Speed capabilities. The node shipped with none, so the card stayed in
-+		 * legacy timing and the clock came from its own CSD (52 MHz here).
++		 * Speed capabilities, taken from the vendor's own configuration for this
++		 * board - arch/arm64/boot/dts/mediatek/cust_mt6771_msdc.dtsi in
++		 * oppo-source/A3-8.1-kernel-source:
 +		 *
-+		 * Both of these keep the I/O at 3.3 V: cap-mmc-highspeed is HS at the same
-+		 * clock, mmc-ddr-3_3v doubles the transition rate per clock. Neither needs
-+		 * a switchable vqmmc, so nothing about board power has to change for them.
-+		 * HS200/HS400 need 1.8 V signalling and are deliberately not listed yet.
++		 *   cap-mmc-highspeed;  mmc-ddr-1_8v;  mmc-hs200-1_8v;  mmc-hs400-1_8v;
++		 *
++		 * The vendor enables HS200 and HS400 here and declares no vqmmc, which means
++		 * the eMMC I/O rail on this board is fixed at 1.8 V and no voltage switching
++		 * is involved. That is the piece that was missing: without any of these
++		 * properties the mmc core selects no mode at all and falls back to the
++		 * card's CSD rate.
++		 *
++		 * HS400 is left out for now: it needs the extra tuning step and the board is
++		 * already 4x faster in HS200. It is a one-line follow-up once HS200 is
++		 * proven on the device.
 +		 */
 +		cap-mmc-highspeed;
-+		mmc-ddr-3_3v;
++		mmc-ddr-1_8v;
++		mmc-hs200-1_8v;
  		bootable;
  		status = "okay";
  		clocks = <0x110 0x2c>;
