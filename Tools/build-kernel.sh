@@ -413,6 +413,7 @@ RELEASE=$(make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" kernelrele
 # source tree. A tree that has it while the binary does not means the object came from somewhere
 # stale (ccache) - which is how several rounds ended up measuring a kernel without their changes.
 #
+echo "   mtk-sd.c: md5=$(md5sum "$SRC/drivers/mmc/host/mtk-sd.c" 2>/dev/null | cut -d" " -f1) sentinel=$(grep -c msdc_a3_hs400_path "$SRC/drivers/mmc/host/mtk-sd.c" 2>/dev/null) patch-revs=$(ls "$PATCHDIR" | tr "\n" " ")"
 if [ -f "$SRC/vmlinux" ]; then
   if ! grep -qa "A3: HS400 data path configured" "$SRC/vmlinux"; then
     echo "ERROR: vmlinux lacks the HS400 path code although mtk-sd.c has it (stale object, likely ccache)" >&2
