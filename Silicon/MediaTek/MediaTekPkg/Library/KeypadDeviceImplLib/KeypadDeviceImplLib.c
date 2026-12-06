@@ -421,6 +421,11 @@ KeypadDeviceImplConstructor(VOID)
   return RETURN_SUCCESS;
 }
 
+UINT8 A3KeypadGetVolUp (VOID) { return mA3RawVolUp; }
+UINT8 A3KeypadGetVolDown (VOID) { return mA3RawVolDown; }
+UINT8 A3KeypadGetLatch (VOID) { return (UINT8)(mA3RawPower | mA3Seen); }
+UINT32 A3KeypadGetSamples (VOID) { return mA3PollCount; }
+
 EFI_STATUS EFIAPI KeypadDeviceImplReset(KEYPAD_DEVICE_PROTOCOL *This)
 {
   LibKeyInitializeKeyContext(&KeyContextVolumeDown.EfiKeyContext);
