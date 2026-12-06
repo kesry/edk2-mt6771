@@ -1,0 +1,72 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: give MT6771 the MSDC top block so HS400 tuning can read its delays
+
+Run 898 listed mmc-hs400-1_8v and the machine stopped booting:
+
+  mtk-msdc 11230000.msdc0: phase error: [map:0000000000000001]
+  mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
+  mtk-msdc 11230000.msdc0: Failed to tuning DS pin delay!
+  mmc1: mmc_select_hs400 failed, error -5
+
+The delays HS400 tuning needs live in the MSDC0 top block (0x11f50000), which the
+driver only maps when the SoC data says needs_top_base. MT6771 was reusing
+mt6779_compat, which does not set it, so top_base stayed NULL and every tuning
+attempt failed - the card was lost instead of falling back to HS200.
+
+This adds an explicit mt6771_compat: mt6779's capabilities plus needs_top_base,
+and points both compatible strings used by this board at it.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -551,6 +551,34 @@
+ 	.support_64g = true,
+ };
+ 
++/*
++ * MT6771 (OPPO A3). Same controller generation as MT6779 with one addition: the
++ * MSDC0 top block that lives at 0x11f50000 carries the HS400 pad tuning registers
++ * (PAD_DS_TUNE with DLY1/DLY2/DLY3). Without needs_top_base the driver never maps
++ * it, and HS400 tuning fails with
++ *
++ *   mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
++ *   mmc1: mmc_select_hs400 failed, error -5
++ *
++ * which is exactly what run 898 showed. The device tree has to expose that block
++ * as the second 'reg' of the msdc node for devm_platform_ioremap_resource(pdev, 1)
++ * to find it - see Tools/fdt_merge.js.
++ */
++static const struct mtk_mmc_compatible mt6771_compat = {
++	.clk_div_bits = 12,
++	.recheck_sdio_irq = false,
++	.hs400_tune = false,
++	.needs_top_base = true,
++	.pad_tune_reg = MSDC_PAD_TUNE0,
++	.async_fifo = true,
++	.data_tune = true,
++	.busy_check = true,
++	.stop_clk_fix = true,
++	.stop_dly_sel = 3,
++	.enhance_rx = true,
++	.support_64g = true,
++};
++
+ static const struct mtk_mmc_compatible mt6779_compat = {
+ 	.clk_div_bits = 12,
+ 	.recheck_sdio_irq = false,
+@@ -696,13 +724,13 @@
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+ 	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
+ 	 * verify on hardware before relying on it. */
+-	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6779_compat},
++	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6771_compat},
+ 	/* A3_MSDC_COMPAT: the stock OPPO A3 DTB (kept byte-exact for LK) uses the
+ 	 * vendor string "mediatek,msdc" on msdc@11230000 / msdc@11240000. Without
+ 	 * this entry the MMC controller never probes and the kernel stalls on
+ 	 * "Waiting for root device" (MT6771 uses the mt6779 IP).
+ 	 */
+-	{ .compatible = "mediatek,msdc", .data = &mt6779_compat },
++	{ .compatible = "mediatek,msdc", .data = &mt6771_compat },
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},

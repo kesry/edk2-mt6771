@@ -1,0 +1,60 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: follow the vendor HS400 path on MT6771 instead of scanning DLY1
+
+Two attempts at HS400 failed the same way:
+
+  phase error: [map:0000000000000001]
+  Failed to get DLY1 delay!
+  mmc_select_hs400 failed, error -5
+
+Comparing the two drivers explains it. msdc_execute_hs400_tuning() is a mainline
+addition: it steps DLY1 through 0..15, reads EXT_CSD at each step and gives up when
+none works, dropping the card. MTK's own driver for this generation has no such scan
+at all - it has only prepare_hs400_tuning(), which programs the delay from
+mediatek,hs400-ds-delay, and then leaves the rest to the ordinary tuning.
+
+So on MT6771 the scan is skipped and the vendor path is used. The capability can then
+be listed again without the card being dropped when the scan comes up empty.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -436,6 +436,14 @@
+ 	bool recheck_sdio_irq;
+ 	bool hs400_tune; /* only used for MT8173 */
+ 	bool needs_top_base;
++	/*
++	 * Skip the DLY1 scan in msdc_execute_hs400_tuning(). That scan is a mainline
++	 * addition - MTK's own driver for this generation only prepares the delay from
++	 * 'mediatek,hs400-ds-delay' and then lets the normal tuning run. On MT6771 the
++	 * scan finds no usable window at all ("Failed to get DLY1 delay!") and the card
++	 * is dropped instead of falling back, so this silicon follows the vendor path.
++	 */
++	bool skip_hs400_dly_scan;
+ 	u32 pad_tune_reg;
+ 	bool async_fifo;
+ 	bool data_tune;
+@@ -566,6 +574,7 @@
+  */
+ static const struct mtk_mmc_compatible mt6771_compat = {
+ 	.clk_div_bits = 12,
++	.skip_hs400_dly_scan = true,
+ 	.recheck_sdio_irq = false,
+ 	.hs400_tune = false,
+ 	.needs_top_base = true,
+@@ -2655,6 +2664,15 @@
+ static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
+ {
+ 	struct msdc_host *host = mmc_priv(mmc);
++
++	/*
++	 * See skip_hs400_dly_scan: MTK's driver does not scan DLY1 on this generation,
++	 * it prepares the delay and lets the normal tuning settle the rest. Scanning here
++	 * yields no window and loses the card.
++	 */
++	if (host->dev_comp->skip_hs400_dly_scan) {
++		return 0;
++	}
+ 	struct msdc_delay_phase dly1_delay;
+ 	u32 val, result_dly1 = 0;
+ 	u8 *ext_csd;

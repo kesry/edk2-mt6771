@@ -1,0 +1,53 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: write the HS400 DS delay to the main block on MT6771
+
+The driver this phone shipped with (oppo-source/A3-8.1-kernel-source) handles HS400 tuning
+differently from both mainline and the newer MTK driver:
+
+  static int msdc_prepare_hs400_tuning(...)
+  {
+          writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
+          host->hs400_mode = true;
+          return 0;
+  }
+
+- the delay goes to the MAIN block register at 0x188, not to a top block,
+- it is written unconditionally, so with no hs400-ds-delay property it becomes 0,
+- and there is no DLY1 scan (no execute_hs400_tuning) at all.
+
+Mainline writes only the fields that are non-zero, leaving the rest of the register as the
+bootloader left it, and then scans DLY1. On this board that combination produces
+
+  I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
+
+for every read once the card is in HS400. This follows the shipped sequence for MT6771 and
+leaves other SoCs untouched.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -2640,7 +2640,23 @@
+ 
+ 	host->hs400_mode = true;
+ 
+-	if (host->top_base) {
++	/*
++	 * MT6771 follows the driver this phone actually shipped with
++	 * (oppo-source/A3-8.1-kernel-source, drivers/mmc/host/mtk-sd.c):
++	 *
++	 *   writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
++	 *   host->hs400_mode = true;
++	 *
++	 * The delay goes to the MAIN block's DS-tune register (0x188), unconditionally,
++	 * and there is no top-block path at all on this generation. Mainline instead
++	 * writes only fields that are non-zero, which leaves whatever the bootloader put
++	 * in the register - and with that state every HS400 read fails:
++	 *
++	 *   I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
++	 */
++	if (host->dev_comp == &mt6771_compat) {
++		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
++	} else if (host->top_base) {
+ 		if (host->hs400_ds_dly3)
+ 			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+ 				      PAD_DS_DLY3, host->hs400_ds_dly3);
