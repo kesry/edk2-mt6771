@@ -18,7 +18,6 @@
 
 [LibraryClasses]
   UefiDriverEntryPoint
-  UefiRuntimeServicesTableLib
   UefiBootServicesTableLib
   MemoryAllocationLib
   KeypadDeviceImplLib

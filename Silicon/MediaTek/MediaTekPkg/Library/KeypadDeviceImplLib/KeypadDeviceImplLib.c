@@ -12,7 +12,6 @@
 #include <Library/KeypadDeviceImplLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiBootServicesTableLib.h>
-#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Protocol/MtkGpio.h>
@@ -228,64 +227,6 @@ KEY_CONTEXT_PRIVATE *KeypadKeyCodeToKeyContext(UINT32 KeyCode)
 // thing left that touches the pads. The mode/direction pair is repeated (measured display-safe); the
 // IOCFG pull and input-enable writes are not, since those are the black-screen suspect.
 //
-//
-// [port] Raw sampling trace, so the pads can be checked without a serial console.
-//
-// The firmware is RELEASE: DEBUG() does not exist, and the only way to tell whether a key is
-// being seen - and with which polarity - is to record what was read and leave it where Linux can
-// read it back. Three bytes, rewritten about once a second while the driver polls:
-//
-//   od -An -t x1 /sys/firmware/efi/efivars/A3KeypadRaw-<guid>
-//
-//   byte 0  last raw level seen on GPIO 20 (volume up)
-//   byte 1  last raw level seen on GPIO 94 (volume down)
-//   byte 2  bit0: power button ever seen pressed, bit1: GPIO read failed
-//
-STATIC CONST EFI_GUID mA3KeypadVarGuid = {
-  0x2b7d5c11, 0x9e42, 0x4b83, { 0xa1, 0x57, 0x3c, 0x0e, 0x96, 0x24, 0x5f, 0x8a }
-};
-
-STATIC UINT8  mA3RawVolUp;
-STATIC UINT8  mA3RawVolDown;
-STATIC UINT8  mA3RawPower;
-STATIC UINT32 mA3PollCount;
-// Latch bits: which pads have ever been seen low, so a press is not lost between samples.
-//   bit1 = GPIO 20 ever low, bit2 = GPIO 94 ever low
-STATIC UINT8  mA3Seen;
-// Set whenever the sampled state changes, so a press is written out at once instead of
-// waiting for the throttle. Also counts calls, which is how we tell "never called" from
-// "called but the write failed".
-STATIC BOOLEAN mA3RawDirty = TRUE;
-
-STATIC
-VOID
-A3RecordRawState (
-  IN UINT8  VolUp,
-  IN UINT8  VolDown
-  )
-{
-  UINT8  Buffer[3];
-
-  if ((mA3RawVolUp != VolUp) || (mA3RawVolDown != VolDown)) {
-    mA3RawDirty = TRUE;
-  }
-  mA3RawVolUp   = VolUp;
-  mA3RawVolDown = VolDown;
-
-  mA3PollCount++;
-  if (!mA3RawDirty && ((mA3PollCount % 20) != 0)) {
-    return;
-  }
-  mA3RawDirty = FALSE;
-
-  Buffer[0] = mA3RawVolUp;
-  Buffer[1] = mA3RawVolDown;
-  Buffer[2] = (UINT8)(mA3RawPower | mA3Seen);
-  gRT->SetVariable (L"A3KeypadRaw", (EFI_GUID *)&mA3KeypadVarGuid,
-                    EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                    EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
-                    sizeof (Buffer), Buffer);
-}
 
 //
 // Input buffer enable for volume down.
@@ -525,8 +466,6 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     LibKeyUpdateKeyStatus(
         &Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
-
-  A3RecordRawState (mA3RawVolUp, mA3RawVolDown);
 
   return EFI_SUCCESS;
 }
