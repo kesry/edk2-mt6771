@@ -101,7 +101,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -993,8 +1033,23 @@
+@@ -993,8 +1033,12 @@
  	writel(val, host->top_base + LOOP_TEST_CONTROL);
  }
  
@@ -109,23 +109,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
  static void msdc_set_mclk(struct msdc_host *host, unsigned char timing, u32 hz)
  {
-+	/*
-+	 * HS400 on this board works at the delay settings found by the scan, but at 200 MHz DDR
-+	 * individual reads still fail - the first boot reached ext4 and then died on one sector.
-+	 * Sampling and transmit delay are already centred, so the remaining margin is the clock:
-+	 * 150 MHz DDR still beats HS200 by 50% (300 vs 200 MB/s theoretical) while giving the
-+	 * strobe path more room. HS200 keeps its 200 MHz.
-+	 */
-+	if (host->dev_comp == &mt6771_compat && timing == MMC_TIMING_MMC_HS400 &&
-+	    hz > A3_HS400_MAX_HZ) {
-+		dev_err(host->dev, "A3: HS400 clock clamped to %u Hz (was %u)\n",
-+			A3_HS400_MAX_HZ, hz);
-+		hz = A3_HS400_MAX_HZ;
-+	}
++	/* HS400 runs at the DT max-frequency; the clamp experiment is over. */
++
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1860,6 +1915,96 @@
+@@ -1860,6 +1904,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -222,7 +211,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2283,10 @@
+@@ -2138,7 +2272,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -234,7 +223,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2744,124 @@
+@@ -2596,14 +2733,124 @@
  	return ret;
  }
  
@@ -361,7 +350,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2882,244 @@
+@@ -2624,66 +2871,245 @@
  	return 0;
  }
  
@@ -380,6 +369,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +#define A3_TOP_EMMC_TOP_CMD	0x04
 +#define A3_TOP_EMMC50_PAD_CTL0	0x08
 +#define A3_TOP_PAD_DAT_TUNE(n)	(0x10 + (n) * 4)
++#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
 +#define A3_TX_DLY_DATCLK	(0x1fu << 10)
 +#define A3_TX_DLY_CMD		(0x1fu << 12)
 +
@@ -522,52 +512,55 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 * For every coarse setting, sweep DLY1 completely and keep the widest contiguous run of
 +	 * taps that pass, then use its centre - the same idea as the vendor's autok_ds_dly_sel.
 +	 */
++	/*
++	 * Vendor sequence for the DS path, from execute_online_tuning_hs400():
++	 *
++	 *   DLY3 keeps its platform default (ds_dly3_hs400 = 20),
++	 *   only DLY1 is tuned ("Step2: Tuning DS Clk Path-ZCLK only tune DLY1"),
++	 *   both selector bits stay clear because hs400_ds_delay is zero on this board.
++	 *
++	 * The earlier scan swept DLY3 as well and settled on 6, which is not a value the vendor
++	 * ever uses; with DLY1 centred around a wrong DLY3 the eye is skewed even when a wide run
++	 * of taps passes.
++	 */
 +	best_run = 0;
-+	for (sel = 0; sel < 2; sel++) {
-+		for (dly2sel = 0; dly2sel < 2; dly2sel++) {
-+			for (dly3 = 0; dly3 < 32; dly3++) {
-+				u32 coarse = (dly2sel ? BIT(15) : 0) | (sel ? BIT(16) : 0) |
-+					     dly3;
-+				unsigned int longest = 0, middle = 0;
++	{
++		u32 coarse = A3_DS_DLY3_VENDOR;
 +
-+				map = 0;
-+				for (dly1 = 0; dly1 < 32; dly1++) {
-+					writel(coarse | (dly1 << 10),
-+					       host->top_base + EMMC50_PAD_DS_TUNE);
-+					if (msdc_a3_tap_ok(host, mmc, card))
-+						map |= BIT(dly1);
-+				}
-+				if (!map)
-+					continue;
-+
-+				for (n = 0, run = 0; n < 32; n++) {
-+					if (map & BIT(n)) {
-+						run++;
-+						if (run > longest) {
-+							longest = run;
-+							middle = n - run / 2;
-+						}
-+					} else {
-+						run = 0;
-+					}
-+				}
-+				if (longest > best_run) {
-+					best_run = longest;
-+					best_dly1 = middle;
-+					best_dly3 = dly3;
-+					best_sel = sel;
-+					best_dly2sel = dly2sel;
-+				}
-+			}
++		map = 0;
++		for (dly1 = 0; dly1 < 32; dly1++) {
++			writel(coarse | (dly1 << 10),
++			       host->top_base + EMMC50_PAD_DS_TUNE);
++			if (msdc_a3_tap_ok(host, mmc, card))
++				map |= BIT(dly1);
 +		}
-+	}
  
 -	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++		for (n = 0, run = 0, centre = 0; n < 32; n++) {
++			if (map & BIT(n)) {
++				run++;
++				if (run > best_run) {
++					best_run = run;
++					centre = n - run / 2;
++				}
++			} else {
++				run = 0;
++			}
++		}
++		best_dly1 = centre;
++		best_dly3 = A3_DS_DLY3_VENDOR;
++		best_sel = 0;
++		best_dly2sel = 0;
++	}
+ 
+-	return 0;
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +	/*
 +	 * Stage 2 - TX delays, the dimension the vendor calibrates for HS400. Run after the DS
 +	 * setting is known: the two are coupled, and sweeping TX while DS sat at its default made
@@ -603,11 +596,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
 +	}
 +	msdc_a3_set_tx_delay(host, tx_best);
- 
--	return 0;
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
++
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
 +				break;
