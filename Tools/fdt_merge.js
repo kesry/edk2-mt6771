@@ -340,10 +340,12 @@ function find(node, name) {
 // finds nothing to drive and returns 0 (mtk-sd.c), so the core is free to move the
 // card to HS200 timing without any regulator call.
 //
-// Only the modes that do not need HS400 tuning are listed. HS400 needs the extra
-// tuning step (execute_tuning with HS400 timings) and is a follow-up once HS200 is
-// confirmed on the device.
-const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v"];
+// HS400 is listed as well. It is 200 MHz DDR, twice HS200 at the same clock, and the
+// vendor enables it on this board. mtk-sd runs its own HS400 tuning and the core falls
+// back to HS200 if that fails, so the cost of listing it is a slower negotiation, not
+// a card that will not mount.
+const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v",
+                          "mmc-hs400-1_8v"];
 
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact

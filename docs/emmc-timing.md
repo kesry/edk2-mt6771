@@ -432,3 +432,33 @@ HS200/HS400 都是 1.8 V 信令模式，厂商既然开启且**不需要切换**
 
 若 HS200 的 tuning 失败，按厂商的 `msdc0_register_setting_default` 处理：各 pad `drive-strength = 4`，
 `cmd_edge / rdata_edge / wdata_edge = MSDC_SMPL_RISING`。
+
+## 12. 实测：HS200 生效（2026-12-06）
+
+```
+clock:          200000000 Hz
+actual clock:   200000000 Hz
+timing spec:    9 (mmc HS200)
+signal voltage: 1 (1.80 V)
+journalctl: mmc0: new HS200 MMC card at address 0001
+
+dd if=/dev/mmcblk0p44 of=/dev/null bs=1M count=400 iflag=direct
+  419430400 bytes, 4.65559 s, 90.1 MB/s
+```
+
+| 阶段 | timing | 时钟 | 电压 | 实测 |
+|---|---|---|---|---|
+| 起点 | 1 (HS) | 50 MHz | 3.3 V | 43.3 MB/s |
+| **HS200 生效** | **9 (HS200)** | **200 MHz** | **1.8 V** | **90.1 MB/s** |
+| 下一档 HS400 | 11 | 200 MHz DDR | 1.8 V | 目标 ~180 MB/s |
+
+90 MB/s 约为 HS200 理论 200 MB/s 的 45%，明显低于常见的 70–80% 效率，还有空间可挖。
+可能原因（按优先级）：
+
+1. **未上 HS400** —— 同样 200 MHz 时钟，DDR 双沿把上限直接翻倍
+2. 卡的顺序读上限（128 GB eMMC 5.1 典型 150–300 MB/s，本卡未知）
+3. 控制器侧 pad delay / 采样窗仍用主线默认值，而非厂商的 `drive-strength 4` +
+   `cmd/rdata/wdata_edge = MSDC_SMPL_RISING`
+4. `dd iflag=direct` 单线程本身偏保守，可用多线程 fio 复核
+
+按 (1) → (3) → (4) 顺序验证，每项都能单独回退。
