@@ -101,7 +101,31 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -1860,6 +1900,96 @@
+@@ -993,8 +1033,23 @@
+ 	writel(val, host->top_base + LOOP_TEST_CONTROL);
+ }
+ 
++#define A3_HS400_MAX_HZ	150000000
++
+ static void msdc_set_mclk(struct msdc_host *host, unsigned char timing, u32 hz)
+ {
++	/*
++	 * HS400 on this board works at the delay settings found by the scan, but at 200 MHz DDR
++	 * individual reads still fail - the first boot reached ext4 and then died on one sector.
++	 * Sampling and transmit delay are already centred, so the remaining margin is the clock:
++	 * 150 MHz DDR still beats HS200 by 50% (300 vs 200 MB/s theoretical) while giving the
++	 * strobe path more room. HS200 keeps its 200 MHz.
++	 */
++	if (host->dev_comp == &mt6771_compat && timing == MMC_TIMING_MMC_HS400 &&
++	    hz > A3_HS400_MAX_HZ) {
++		dev_err(host->dev, "A3: HS400 clock clamped to %u Hz (was %u)\n",
++			A3_HS400_MAX_HZ, hz);
++		hz = A3_HS400_MAX_HZ;
++	}
+ 	struct mmc_host *mmc = mmc_from_priv(host);
+ 	u32 mode;
+ 	u32 flags;
+@@ -1860,6 +1915,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -198,7 +222,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2268,10 @@
+@@ -2138,7 +2283,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -210,7 +234,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2729,124 @@
+@@ -2596,14 +2744,124 @@
  	return ret;
  }
  
@@ -337,7 +361,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2867,244 @@
+@@ -2624,66 +2882,244 @@
  	return 0;
  }
  
@@ -543,8 +567,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
- 
--	return 0;
++
 +	/*
 +	 * Stage 2 - TX delays, the dimension the vendor calibrates for HS400. Run after the DS
 +	 * setting is known: the two are coupled, and sweeping TX while DS sat at its default made
@@ -580,8 +603,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
 +	}
 +	msdc_a3_set_tx_delay(host, tx_best);
-+
-+
+ 
+-	return 0;
+ 
+-fail:
+-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
 +				break;
@@ -619,9 +645,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +		}
 +	}
- 
--fail:
--	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
++
 +	dev_err(host->dev, "A3: no HS400 window found (top and main DS tune scanned)\n");
  	return -EIO;
  }
