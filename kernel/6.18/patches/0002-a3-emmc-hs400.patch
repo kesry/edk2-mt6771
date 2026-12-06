@@ -121,16 +121,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1288,12 +1339,54 @@
- 	if (host->error &&
- 	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
- 	     cmd->error == -ETIMEDOUT))
--		dev_warn(host->dev, "%s: cmd=%d arg=%08X; host->error=0x%08X\n",
--			 __func__, cmd->opcode, cmd->arg, host->error);
-+		dev_err(host->dev, "%s: cmd=%d arg=%08X; host->error=0x%08X\n",
-+			__func__, cmd->opcode, cmd->arg, host->error);
-+}
-+
+@@ -1292,8 +1343,50 @@
+ 			 __func__, cmd->opcode, cmd->arg, host->error);
+ }
+ 
 +/*
 + * Why the details matter: dev_warn() did not survive loglevel=4, so every earlier round saw only
 + * "I/O error" from the block layer and nothing about the actual failure. host->error carries the
@@ -169,8 +163,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		(mask & MSDC_INT_DATTMO) ? " DAT_TMO" : "",
 +		(mask & MSDC_INT_RSPCRCERR) ? " RSP_CRC" : "",
 +		(mask & MSDC_INT_CMDTMO) ? " CMD_TMO" : "");
- }
- 
++}
++
  static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
  {
 +	msdc_report_error(host, mrq);
@@ -418,7 +412,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2924,304 @@
+@@ -2624,66 +2924,329 @@
  	return 0;
  }
  
@@ -595,13 +589,68 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -			     PAD_DS_DLY_SEL);
 -		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
 -			     PAD_DS_DLY2_SEL);
--	} else {
--		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
--		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
 +	if (host->a3_ds_found) {
 +		msdc_a3_set_tx_delay(host, host->a3_tx_delay);
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
 +		return 0;
++	}
++
++	if (!host->top_base)
++		goto main_block;
++
++	/*
++	 * Vendor order, from execute_online_tuning_hs400():
++	 *
++	 *   1. autok_init_hs400()        - done in prepare_hs400_tuning()
++	 *   2. CMD_EDGE                  - response sampling edge, msdc_iocon.RSPL
++	 *   3. CMD_PAD_RDLY              - command receive delay, pad_cmd_tune.RXDLY3
++	 *   4. DS path                   - DLY3 pinned to the platform value 20, only DLY1 swept
++	 *   5. TX delays                 - clock, command and data lanes
++	 *
++	 * and each tap is judged over twenty probes, not one.
++	 */
++
++	/* 2. CMD edge */
++	for (edge = 0, ret = -1; edge < 2; edge++) {
++		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++		if (edge)
++			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++		v = msdc_a3_probe(host, mmc, card, A3_PROBE_EDGE);
++		if ((int)v > ret) {
++			ret = v;
++			host->a3_edge = edge;
++		}
++	}
++	sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++	if (host->a3_edge)
++		sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
++	dev_err(host->dev, "A3: HS400 cmd edge rspl=%u (%d/%u)\n",
++		host->a3_edge, ret, A3_PROBE_EDGE);
++
++	/* 3. CMD receive delay */
++	map = 0;
++	for (dly = 0; dly < 32; dly++) {
++		v = readl(host->base + PAD_CMD_TUNE);
++		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
++		v |= (dly << 1) | (dly ? BIT(0) : 0);
++		writel(v, host->base + PAD_CMD_TUNE);
++		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
++		    A3_PROBE_DLY / 2 + 1)
++			map |= BIT(dly);
++	}
++	ret = msdc_a3_window(map, &lane, &dly);
++	if (ret >= 0) {
++		host->a3_cmd_dly = ret;
++		v = readl(host->base + PAD_CMD_TUNE);
++		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
++		v |= (ret << 1) | (ret ? BIT(0) : 0);
++		writel(v, host->base + PAD_CMD_TUNE);
++		dev_err(host->dev, "A3: HS400 cmd rx dly=%d window %u..%u\n",
++			ret, lane, lane + dly - 1);
+ 	} else {
+-		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
+-		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++		dev_err(host->dev, "A3: no cmd rx delay window\n");
  	}
  
 -	host->hs400_tuning = true;
@@ -631,86 +680,54 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	else
 -		sdr_set_field(host->base + PAD_DS_TUNE,
 -			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
-+	if (!host->top_base)
-+		goto main_block;
++	/*
++	 * 4. DS path. The vendor pins DLY3 to their platform value of 20 and sweeps only DLY1, but
++	 * on this board that produces no window at all - measured twice now, once without and once
++	 * with CMD_EDGE and CMD_PAD_RDLY calibrated first. DLY3 is therefore swept as well, and the
++	 * pair that yields the widest DLY1 window wins.
++	 */
++	{
++		unsigned int d3, best_run = 0, best_d3 = 0, best_centre = 0;
  
 -	if (host->top_base)
 -		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
 -	else
 -		val = readl(host->base + PAD_DS_TUNE);
-+	/*
-+	 * Vendor order, from execute_online_tuning_hs400():
-+	 *
-+	 *   1. autok_init_hs400()        - done in prepare_hs400_tuning()
-+	 *   2. CMD_EDGE                  - response sampling edge, msdc_iocon.RSPL
-+	 *   3. CMD_PAD_RDLY              - command receive delay, pad_cmd_tune.RXDLY3
-+	 *   4. DS path                   - DLY3 pinned to the platform value 20, only DLY1 swept
-+	 *   5. TX delays                 - clock, command and data lanes
-+	 *
-+	 * and each tap is judged over twenty probes, not one.
-+	 */
++		for (d3 = 0; d3 < 32; d3++) {
++			u32 m2 = 0;
++			unsigned int lo2, len2;
++			int c2;
 +
-+	/* 2. CMD edge */
-+	for (edge = 0, ret = -1; edge < 2; edge++) {
-+		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+		if (edge)
-+			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+		v = msdc_a3_probe(host, mmc, card, A3_PROBE_EDGE);
-+		if ((int)v > ret) {
-+			ret = v;
-+			host->a3_edge = edge;
++			for (dly = 0; dly < 32; dly++) {
++				writel(d3 | (dly << 10),
++				       host->top_base + EMMC50_PAD_DS_TUNE);
++				if ((unsigned int)msdc_a3_probe(host, mmc, card,
++								A3_PROBE_DLY) >=
++				    A3_PROBE_DLY / 2 + 1)
++					m2 |= BIT(dly);
++			}
++			c2 = msdc_a3_window(m2, &lo2, &len2);
++			if (c2 < 0 || len2 <= best_run)
++				continue;
++			best_run = len2;
++			best_d3 = d3;
++			best_centre = c2;
++			host->a3_ds_lo = lo2;
++			host->a3_ds_len = len2;
 +		}
-+	}
-+	sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+	if (host->a3_edge)
-+		sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
-+	dev_err(host->dev, "A3: HS400 cmd edge rspl=%u (%d/%u)\n",
-+		host->a3_edge, ret, A3_PROBE_EDGE);
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
-+	/* 3. CMD receive delay */
-+	map = 0;
-+	for (dly = 0; dly < 32; dly++) {
-+		v = readl(host->base + PAD_CMD_TUNE);
-+		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
-+		v |= (dly << 1) | (dly ? BIT(0) : 0);
-+		writel(v, host->base + PAD_CMD_TUNE);
-+		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
-+		    A3_PROBE_DLY / 2 + 1)
-+			map |= BIT(dly);
-+	}
-+	ret = msdc_a3_window(map, &lane, &dly);
-+	if (ret >= 0) {
-+		host->a3_cmd_dly = ret;
-+		v = readl(host->base + PAD_CMD_TUNE);
-+		v &= ~(PAD_CMD_TUNE_RX_DLY3 | BIT(0));
-+		v |= (ret << 1) | (ret ? BIT(0) : 0);
-+		writel(v, host->base + PAD_CMD_TUNE);
-+		dev_err(host->dev, "A3: HS400 cmd rx dly=%d window %u..%u\n",
-+			ret, lane, lane + dly - 1);
-+	} else {
-+		dev_err(host->dev, "A3: no cmd rx delay window\n");
-+	}
 +
-+	/* 4. DS path: DLY3 = platform default 20, only DLY1 swept */
-+	map = 0;
-+	for (dly = 0; dly < 32; dly++) {
-+		writel(A3_DS_DLY3_VENDOR | (dly << 10),
-+		       host->top_base + EMMC50_PAD_DS_TUNE);
-+		if ((unsigned int)msdc_a3_probe(host, mmc, card, A3_PROBE_DLY) >=
-+		    A3_PROBE_DLY / 2 + 1)
-+			map |= BIT(dly);
++		if (!best_run) {
++			dev_err(host->dev, "A3: no DS window for any DLY3\n");
++			goto main_block;
++		}
++		ret = best_centre;
++		host->a3_ds_tune = best_d3 | (best_centre << 10);
++		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
++		dev_err(host->dev,
++			"A3: HS400 DS dly3=%u dly1=%d window %u..%u run=%u\n",
++			best_d3, best_centre, host->a3_ds_lo,
++			host->a3_ds_lo + host->a3_ds_len - 1, host->a3_ds_len);
 +	}
-+	ret = msdc_a3_window(map, &host->a3_ds_lo, &host->a3_ds_len);
-+	if (ret < 0) {
-+		dev_err(host->dev, "A3: no DS window with dly3=%u\n", A3_DS_DLY3_VENDOR);
-+		goto main_block;
-+	}
-+	host->a3_ds_tune = A3_DS_DLY3_VENDOR | (ret << 10);
-+	writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+	dev_err(host->dev, "A3: HS400 DS dly1=%d window %u..%u run=%u\n",
-+		ret, host->a3_ds_lo, host->a3_ds_lo + host->a3_ds_len - 1,
-+		host->a3_ds_len);
 +
 +	/* 5. TX delays: common sweep, then per lane */
 +	map = 0;
@@ -744,11 +761,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		msdc_a3_set_lane_tx(host, lane, best_v);
 +	}
  
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (msdc_a3_probe(host, mmc, card, A3_PROBE_FINAL) < A3_PROBE_FINAL) {
 +		dev_err(host->dev, "A3: HS400 settings did not survive final check\n");
 +		return -EIO;
 +	}
-+
+ 
 +	host->a3_ds_found = true;
 +	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", mmc->ios.clock);
  	return 0;
@@ -770,7 +788,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3652,30 @@
+@@ -3114,6 +3677,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
