@@ -224,7 +224,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  		if (host->hs400_ds_dly3)
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
-@@ -2627,42 +2772,124 @@
+@@ -2627,42 +2772,141 @@
  static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
  {
  	struct msdc_host *host = mmc_priv(mmc);
@@ -239,7 +239,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	}
  	struct msdc_delay_phase dly1_delay;
  	u32 val, result_dly1 = 0;
-+	unsigned int sel, iocon, good_iocon = 0, good_sel = 0, good_dly = 0;
++	unsigned int sel, iocon, use_top, good_iocon = 0, good_sel = 0, good_dly = 0, good_top = 1;
 +	bool found = false;
  	u8 *ext_csd;
  	int i, ret;
@@ -267,6 +267,20 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 * Everything is tried once; a working combination is reported with dev_err so it is
 +	 * visible even with loglevel=4, and left programmed.
 +	 */
++	/*
++	 * The vendor header defines the DS tune twice - EMMC50_PAD_DS_TUNE at 0x188 in the main
++	 * block and TOP_EMMC50_PAD_DS_TUNE at 0x0c in the top block - and the driver this phone
++	 * shipped with writes the main one. Mainline picks the top one whenever top_base is
++	 * mapped, so on this SoC it may have been poking a register that does nothing. Try both.
++	 */
++	for (use_top = 1; use_top != (unsigned int)-1 && !found; use_top--) {
++		void __iomem *ds_reg = use_top ? (host->top_base ? host->top_base + EMMC50_PAD_DS_TUNE
++						     : NULL)
++					  : host->base + PAD_DS_TUNE;
++
++		if (!ds_reg)
++			continue;
++
 +	for (iocon = 0; iocon < 32 && !found; iocon++) {
 +		u32 setbits = 0, clrbits = 0;
 +
@@ -281,20 +295,20 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
 +		for (sel = 0; sel < 2 && !found; sel++) {
 +			for (i = 0; i < PAD_DELAY_HALF && !found; i++) {
-+				if (host->top_base) {
++				if (use_top) {
 +					if (sel)
-+						sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
++						sdr_set_bits(ds_reg, PAD_DS_DLY_SEL);
 +					else
-+						sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
-+					sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY2_SEL);
-+					sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY1, i);
++						sdr_clr_bits(ds_reg, PAD_DS_DLY_SEL);
++					sdr_clr_bits(ds_reg, PAD_DS_DLY2_SEL);
++					sdr_set_field(ds_reg, PAD_DS_DLY1, i);
 +				} else {
 +					if (sel)
-+						sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
++						sdr_set_bits(ds_reg, PAD_DS_TUNE_DLY_SEL);
 +					else
-+						sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
-+					sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
-+					sdr_set_field(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY1, i);
++						sdr_clr_bits(ds_reg, PAD_DS_TUNE_DLY_SEL);
++					sdr_clr_bits(ds_reg, PAD_DS_TUNE_DLY2_SEL);
++					sdr_set_field(ds_reg, PAD_DS_TUNE_DLY1, i);
 +				}
 +
 +				host->hs400_tuning = true;
@@ -304,6 +318,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +					kfree(ext_csd);
 +					found = true;
 +					good_iocon = iocon;
++					good_top = use_top;
 +					good_sel = sel;
 +					good_dly = i;
 +				}
@@ -316,13 +331,15 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -		if (host->top_base)
 -			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
 -				      PAD_DS_DLY1, i);
++	}
++
 +	if (!found) {
-+		dev_err(host->dev, "A3: no HS400 window found in 1024 combinations\n");
++		dev_err(host->dev, "A3: no HS400 window found in 2048 combinations\n");
 +		goto fail;
 +	}
 +
-+	dev_err(host->dev, "A3: HS400 window found: iocon=%u dly_sel=%u dly1=%u\n",
-+		good_iocon, good_sel, good_dly);
++	dev_err(host->dev, "A3: HS400 window found: iocon=%u dly_sel=%u dly1=%u reg=%s\n",
++		good_iocon, good_sel, good_dly, good_top ? "top" : "main");
 +
 +	/* 固化找到的组合 */
 +	{
@@ -338,7 +355,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		sdr_set_bits(host->base + MSDC_IOCON, setbits);
 +	}
 +
-+	if (host->top_base) {
++	if (good_top) {
 +		if (good_sel)
 +			sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE, PAD_DS_DLY_SEL);
  		else
