@@ -115,7 +115,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1288,12 +1333,33 @@
+@@ -1288,12 +1333,52 @@
  	if (host->error &&
  	    ((!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning) ||
  	     cmd->error == -ETIMEDOUT))
@@ -133,15 +133,34 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 + */
 +static void msdc_report_error(struct msdc_host *host, struct mmc_request *mrq)
 +{
-+	if (mrq->cmd && mrq->cmd->error)
-+		dev_err(host->dev,
-+			"A3: cmd %u failed: err=%d host_error=0x%08x\n",
-+			mrq->cmd->opcode, mrq->cmd->error, host->error);
-+	if (mrq->data && mrq->data->error)
-+		dev_err(host->dev,
-+			"A3: data op=%u failed: err=%d blks=%u blk_addr=%#x host_error=0x%08x\n",
-+			mrq->data->flags, mrq->data->error, mrq->data->blocks,
-+			mrq->data->blk_addr, host->error);
++	static unsigned long count;
++	u32 mask;
++	int cmd_err = mrq->cmd ? mrq->cmd->error : 0;
++	int data_err = (mrq->data && mrq->data->error) ? mrq->data->error : 0;
++
++	if (!cmd_err && !data_err)
++		return;
++
++	mask = host->error & (MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR |
++			      MSDC_INT_DATTMO | MSDC_INT_DATCRCERR);
++	count++;
++
++	/*
++	 * Print on the 1st, 2nd, 4th, 8th ... error. Dense enough at the start to catch the first
++	 * failure, sparse enough that the screen does not scroll, and always the most recent
++	 * signature - which is what ends up in the photo, since the last lines before the panic
++	 * are what stay on screen.
++	 */
++	if (count & (count - 1))
++		return;
++
++	dev_err(host->dev,
++		"A3: mmc error #%lu: cmd_err=%d data_err=%d host_error=%#x%s%s%s%s\n",
++		count, cmd_err, data_err, host->error,
++		(mask & MSDC_INT_DATCRCERR) ? " DAT_CRC" : "",
++		(mask & MSDC_INT_DATTMO) ? " DAT_TMO" : "",
++		(mask & MSDC_INT_RSPCRCERR) ? " RSP_CRC" : "",
++		(mask & MSDC_INT_CMDTMO) ? " CMD_TMO" : "");
  }
  
  static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
@@ -151,7 +170,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	unsigned long flags;
  	bool hsq_req_done;
-@@ -1860,6 +1926,96 @@
+@@ -1860,6 +1945,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -248,7 +267,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2294,10 @@
+@@ -2138,7 +2313,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -260,7 +279,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2755,128 @@
+@@ -2596,14 +2774,128 @@
  	return ret;
  }
  
@@ -391,7 +410,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2897,344 @@
+@@ -2624,66 +2916,344 @@
  	return 0;
  }
  
@@ -606,8 +625,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			}
 +			if (!map)
 +				continue;
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++
 +			for (n = 0, run = 0; n < 32; n++) {
 +				if (map & BIT(n)) {
 +					run++;
@@ -629,12 +647,13 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		}
 +	}
  
--	return 0;
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
-+
+ 
+-	return 0;
 +	/*
 +	 * CMD_EDGE - msdc_iocon.RSPL. The vendor tunes this explicitly
 +	 * (autok_param_update(CMD_EDGE, uCmdDatInfo.opt_edge_sel)) before touching the DS path,
@@ -783,7 +802,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3665,30 @@
+@@ -3114,6 +3684,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
