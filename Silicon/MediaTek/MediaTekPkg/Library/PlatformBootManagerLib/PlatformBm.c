@@ -25,6 +25,7 @@
 #include <Library/UefiBootManagerLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+#include <Device/KeypadDevicePath.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/EsrtManagement.h>
 #include <Protocol/GraphicsOutput.h>
@@ -507,6 +508,22 @@ VOID EFIAPI PlatformBootManagerBeforeConsole(VOID)
   //
   EfiBootManagerUpdateConsoleVariable(
       ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mUsbKeyboard, NULL);
+
+  //
+  // [port] The internal keypad (volume up / volume down / power).
+  //
+  // KeypadDxe only installs SimpleTextIn and SimpleTextInputEx on the keypad controller; nothing
+  // makes that controller the console. On a vendor platform this line is what does it, and it has
+  // to happen here rather than in a driver of our own: a driver that adds itself to ConIn, or that
+  // repoints gST->ConIn, leaves the console without an output device and the panel goes black
+  // (measured three ways). BDS runs before the console is connected, so the keypad is part of the
+  // console from the start instead of being grafted onto a live one.
+  //
+  // GRUB reads the firmware's console-in handle, so this is also what makes the volume and power
+  // keys usable in the boot menu.
+  //
+  EfiBootManagerUpdateConsoleVariable(
+      ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mInternalKeypadDevicePath, NULL);
 
   //
   // The USB HID keyboard class device path above is sufficient: BDS connects

@@ -222,6 +222,15 @@ KEY_CONTEXT_PRIVATE *KeypadKeyCodeToKeyContext(UINT32 KeyCode)
 
 RETURN_STATUS
 EFIAPI
+//
+// [port] Pads for the two volume keys, from the vendor LK device tree.
+// A3KeysDxe used to configure them; that driver is out of the image now, so this library is the only
+// thing left that touches the pads. The mode/direction pair is repeated (measured display-safe); the
+// IOCFG pull and input-enable writes are not, since those are the black-screen suspect.
+//
+#define A3_KEY_PIN_VOLUP    20
+#define A3_KEY_PIN_VOLDOWN  94
+
 KeypadDeviceImplConstructor(VOID)
 {
   UINTN                Index;
@@ -256,6 +265,13 @@ KeypadDeviceImplConstructor(VOID)
   // from the PMIC and volume down from GPIO 93, which is why this block differs.
   //
   if (!GpioFail) {
+    //
+    // Both volume pads as inputs, before the first read.
+    //
+    MtkGpio->SetMode (A3_KEY_PIN_VOLUP, GPIO_MODE_MAIN_FUNCTION);
+    MtkGpio->SetDir  (A3_KEY_PIN_VOLUP, TRUE);
+    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_MAIN_FUNCTION);
+    MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
     // Volume Down - GPIO 94
     StaticContext              = KeypadKeyCodeToKeyContext(114);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
