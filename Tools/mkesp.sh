@@ -135,40 +135,14 @@ menuentry "B) Entries stored on the ESP partition" {
     sleep 3
 }
 
-# ---------------------------------------------------------------------------
-# C) The kernel that was in /boot before the last install.
-#
-# Installing a kernel never deletes the previous one: install.sh moves it to
-# /boot/Image.prev (and /boot/a3.dtb.prev). Picking this entry boots that one, so a
-# kernel that loads and then panics - the case GRUB cannot detect, because "linux"
-# already succeeded - costs one reboot instead of a reflash.
-# ---------------------------------------------------------------------------
-menuentry "C) Previous kernel from rootfs /boot/Image.prev" {
-    insmod part_gpt
-    insmod ext2
-    insmod fat
-    insmod search
-    if search --no-floppy --file --set=root /boot/Image.prev; then
-        if [ -f /boot/a3.dtb.prev ]; then
-            devicetree /boot/a3.dtb.prev
-        elif [ -f /boot/a3.dtb ]; then
-            devicetree /boot/a3.dtb
-        else
-            devicetree ($a3esp)/a3.dtb
-        fi
-        linux /boot/Image.prev a3_kernel=prev root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off
-    else
-        echo ""
-        echo "A3: no /boot/Image.prev - nothing to fall back to."
-        sleep 8
-    fi
-}
 
 # ---------------------------------------------------------------------------
-# B) Debian installer straight off the eMMC: the DVD ISO sits on a partition of the
-#    internal storage, so no USB media is needed.
+# C) Boot an installer ISO that sits on an eMMC partition: no USB media needed.
+#
+#    The ISO is found by name, so replacing it is a matter of copying a new file
+#    onto that partition.
 # ---------------------------------------------------------------------------
-menuentry "D) Install from a Debian DVD ISO on the eMMC" {
+menuentry "C) Boot an ISO stored on an eMMC partition" {
     insmod part_gpt
     insmod fat
     insmod ext2
@@ -187,9 +161,9 @@ menuentry "D) Install from a Debian DVD ISO on the eMMC" {
 }
 
 # ---------------------------------------------------------------------------
-# E) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
+# D) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
 # ---------------------------------------------------------------------------
-menuentry "E) UEFI Shell" {
+menuentry "D) UEFI Shell" {
     exit
 }
 GRUBCFG

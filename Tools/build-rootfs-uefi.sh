@@ -255,9 +255,10 @@ echo "== persistent journal: /var/log/journal + Storage=persistent"
 # 3. replace /boot and inject modules
 # ---------------------------------------------------------------------------
 echo "== replacing fnOS /boot with our kernel =="
-# Keep whatever fnOS shipped as /boot/Image.prev, so GRUB entry "C) Previous
-# kernel" can boot it when the new kernel loads but panics (GRUB cannot detect
-# that case - "linux" already returned success). Must be copied before the rm.
+# Keep whatever fnOS shipped as /boot/Image.prev. The GRUB menu no longer has an
+# entry for it, but the file stays available for an entry in /a3-menu.cfg on the
+# ESP, which is how a kernel that loads and then panics is recovered from (GRUB
+# cannot detect that case - "linux" already returned success). Copy before the rm.
 PREV_IMG=""
 PREV_DTB=""
 [ -f "$ROOT/boot/Image" ] && PREV_IMG=$(mktemp)
@@ -271,7 +272,7 @@ if [ -n "$PREV_IMG" ]; then
   cp "$PREV_IMG" "$ROOT/boot/Image.prev"
   [ -n "$PREV_DTB" ] && cp "$PREV_DTB" "$ROOT/boot/a3.dtb.prev"
   rm -f "$PREV_IMG" "$PREV_DTB"
-  echo "== kept the fnOS kernel as /boot/Image.prev (GRUB entry C)"
+  echo "== kept the fnOS kernel as /boot/Image.prev"
 fi
 cp "$KB/boot/Image" "$ROOT/boot/Image"
 cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"

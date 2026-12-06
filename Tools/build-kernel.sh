@@ -475,10 +475,11 @@ R=$1
 VER=$(ls -d lib/modules/*/ | head -1 | xargs basename)
 echo "kernel release: $VER"
 [ -d "$R/lib/modules/$VER" ] && mv "$R/lib/modules/$VER" "$R/lib/modules/$VER.bak.$(date +%s)" || true
-# Never delete the kernel that is already there: keep it as *.prev so GRUB entry
-# "C) Previous kernel from rootfs /boot/Image.prev" can boot it. A kernel that
-# loads and then panics is invisible to GRUB ("linux" already succeeded), so this
-# is the only fallback that costs a reboot instead of a reflash.
+# Never delete the kernel that is already there: keep it as *.prev. The menu has no
+# dedicated entry for it any more, but the file stays on disk, so an entry in
+# /a3-menu.cfg on the ESP (menu entry B) can boot it after a kernel that loads and
+# then panics - the case GRUB cannot detect on its own, because "linux" already
+# returned success.
 if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
   cp -v "$R/boot/Image" "$R/boot/Image.prev"
   [ -f "$R/boot/a3.dtb" ] && cp -v "$R/boot/a3.dtb" "$R/boot/a3.dtb.prev"
