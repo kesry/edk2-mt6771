@@ -108,11 +108,15 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -993,8 +1040,12 @@
+@@ -993,8 +1040,16 @@
  	writel(val, host->top_base + LOOP_TEST_CONTROL);
  }
  
 +#define A3_HS400_MAX_HZ	150000000
++
++#define A3_CFG_START_BIT	GENMASK(24, 23)
++#define A3_START_RISING		0
++#define A3_START_BOTH		2
 +
  static void msdc_set_mclk(struct msdc_host *host, unsigned char timing, u32 hz)
  {
@@ -121,7 +125,22 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	u32 mode;
  	u32 flags;
-@@ -1292,8 +1343,50 @@
+@@ -1066,6 +1121,14 @@
+ 			sclk = (host->src_clk_freq >> 2) / div;
+ 		}
+ 	}
++	/*
++	 * Vendor sets the start-bit edge from the clock mode right before programming the new clock:
++	 * both edges for HS400, rising only otherwise.
++	 */
++	if (host->dev_comp == &mt6771_compat)
++		sdr_set_field(host->base + MSDC_CFG, A3_CFG_START_BIT,
++			      (mode == 0x3) ? A3_START_BOTH : A3_START_RISING);
++
+ 	sdr_clr_bits(host->base + MSDC_CFG, MSDC_CFG_CKPDN);
+ 
+ 	clk_disable_unprepare(host->src_clk_cg);
+@@ -1292,8 +1355,50 @@
  			 __func__, cmd->opcode, cmd->arg, host->error);
  }
  
@@ -172,7 +191,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	struct mmc_host *mmc = mmc_from_priv(host);
  	unsigned long flags;
  	bool hsq_req_done;
-@@ -1860,6 +1953,96 @@
+@@ -1860,6 +1965,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -269,7 +288,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2321,10 @@
+@@ -2138,7 +2333,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -281,7 +300,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2782,128 @@
+@@ -2596,14 +2794,130 @@
  	return ret;
  }
  
@@ -403,6 +422,8 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	 *   I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
 +	 */
 +	if (host->dev_comp == &mt6771_compat) {
++		/* Vendor autok_msdc_tx_setting() clears EMMC50_CFG0.TXSKEW_SEL for HS400 (value 0). */
++		sdr_clr_bits(host->base + EMMC50_CFG0, BIT(29));
 +		/* path select + init_hs400 before the delay scan, as the vendor does */
 +		msdc_a3_hs400_path(host);
 +		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
@@ -412,7 +433,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2924,332 @@
+@@ -2624,66 +2938,343 @@
  	return 0;
  }
  
@@ -432,6 +453,17 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +#define A3_TOP_EMMC50_PAD_CTL0	0x08
 +#define A3_TOP_PAD_DAT_TUNE(n)	(0x10 + (n) * 4)
 +#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
++/*
++ * MSDC_CFG.START_BIT (bits 24..23). The vendor programs it per clock mode and mainline never
++ * touches it:
++ *
++ *   clock_mode 3 (HS400)  START_AT_RISING_AND_FALLING = 2   "start bit is output on both edge"
++ *   everything else       START_AT_RISING             = 0
++ *
++ * HS400 is DDR, so leaving the reset value of 0 puts the start bit on one edge only and the frame is
++ * misaligned - the command and data CRC pattern (REQ_CMD_EIO | REQ_DAT_ERR) this board reports while
++ * single-command probes still succeed.
++ */
 +/* Vendor thresholds: AUTOK_CMD_TIMES = 20 attempts per tap, AUTOK_MERGE_MIN_WIN = 10 taps. */
 +#define A3_PROBE_EDGE		20
 +#define A3_PROBE_DLY		20
@@ -732,8 +764,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +			dev_err(host->dev,
 +				"A3: DS window narrower than the vendor's minimum, continuing anyway\n");
 +	}
- 
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++
 +	/* 5. TX delays: common sweep, then per lane */
 +	map = 0;
 +	for (tx = 0; tx < 32; tx++) {
@@ -765,11 +796,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		msdc_a3_set_lane_tx(host, lane, best_v);
 +	}
  
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (msdc_a3_probe(host, mmc, card, A3_PROBE_FINAL) < A3_PROBE_FINAL) {
 +		dev_err(host->dev, "A3: HS400 settings did not survive final check\n");
 +		return -EIO;
 +	}
-+
+ 
 +	host->a3_ds_found = true;
 +	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", mmc->ios.clock);
  	return 0;
@@ -791,7 +823,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_hw_reset(struct mmc_host *mmc)
  {
  	struct msdc_host *host = mmc_priv(mmc);
-@@ -3114,6 +3680,30 @@
+@@ -3114,6 +3705,30 @@
  	mmc->max_blk_size = 2048;
  	mmc->max_req_size = 512 * 1024;
  	mmc->max_blk_count = mmc->max_req_size / 512;
