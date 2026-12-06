@@ -264,6 +264,22 @@ KeypadDeviceImplConstructor(VOID)
 #define A3_IES_OFFSET       0x000u
 #define A3_KEY_VOLDN_IES    5u
 
+//
+// Pull-up for pin 94. This pad has no pullen/pullsel field in the specification; its bias is the
+// PUPD/R1R0 trio instead:
+//
+//   mt6771_pin_pupd_range: PIN_FIELD_BASE(94, 94, 6, 0x0c0, 0x10, 14, 1)
+//   mt6771_pin_r0_range:   PIN_FIELD_BASE(94, 94, 6, 0x0c0, 0x10, 12, 1)
+//   mt6771_pin_r1_range:   PIN_FIELD_BASE(94, 94, 6, 0x0c0, 0x10, 13, 1)
+//
+// bias-pull-up means PUPD = 1 with R1R0 = 0. Without it the pad floats when the key is released,
+// which reads the same as a key that is held down.
+//
+#define A3_PUPD_OFFSET      0x0C0u
+#define A3_KEY_VOLDN_PUPD   14u
+#define A3_KEY_VOLDN_R0     12u
+#define A3_KEY_VOLDN_R1     13u
+
   // GPIO Keys
   if (!GpioFail) {
     // Volume Down
@@ -324,7 +340,25 @@ EFI_STATUS KeypadDeviceImplGetKeys(
 
   if (!IesDone) {
     IesDone = TRUE;
+
+    //
+    // Set the pad up the way the vendor pinctrl state does: input buffer on, pull-up. Direction is
+    // left as the bootloader set it - it is already an input for a key, and touching it is one of the
+    // calls that was in the firmware which would not boot.
+    //
     MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
+
+    // PUPD = 1 (pull-up), R1R0 = 00. The register is written as read-modify-write so nothing else
+    // on the same group changes.
+    {
+      UINT32 Value;
+
+      Value  = MmioRead32 (A3_IOCFG_IP6_BASE + A3_PUPD_OFFSET);
+      Value |= (UINT32)(1u << A3_KEY_VOLDN_PUPD);
+      Value &= ~(UINT32)(1u << A3_KEY_VOLDN_R0);
+      Value &= ~(UINT32)(1u << A3_KEY_VOLDN_R1);
+      MmioWrite32 (A3_IOCFG_IP6_BASE + A3_PUPD_OFFSET, Value);
+    }
   }
     BOOLEAN GpioStatus;
     BOOLEAN IsPressed = FALSE;
