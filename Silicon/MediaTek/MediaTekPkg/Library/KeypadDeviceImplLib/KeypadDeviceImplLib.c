@@ -326,10 +326,33 @@ A3ReadDin (
   return (BOOLEAN)((Value >> (Pin % 32)) & 1u);
 }
 
-#define A3_IOCFG_IP6_BASE   0x11D20000u   /* iocfg_5, pin 94's bank (vendor LK device tree) */
+//
+// IOCFG banks, from the vendor LK device tree: bank index -> address
+//
+//   0 gpio@10005000   1 iocfg_0@11f20000   2 iocfg_1@11e80000   3 iocfg_2@11e70000
+//   4 iocfg_3@11e90000   5 iocfg_4@11d30000   6 iocfg_5@11d20000   7 iocfg_6@11c50000
+//   8 iocfg_7@11f30000
+//
+// The per-pin fields below are read straight out of the vendor specification,
+// drivers/pinctrl/mediatek/pinctrl-mt6771.c (android10), where a field is expressed as
+// PIN_FIELD_BASE(s_pin, e_pin, i_base, s_addr, x_addrs, s_bit, x_bits) and a pin's bit is
+//
+//   s_bit + (pin - s_pin) * x_bits
+//
+// which is the part that had gone wrong: the numbers used here were the first pin of each group,
+// not the pin itself, so the input buffer was switched on for somebody else's pad and volume down
+// was never sampled.
+//
+//   pin 20  ies   i_base 2  0x000  s_bit 3 x_bits 1  ->  bit 6
+//   pin 20  pullen/pullsel  i_base 2  0x060/0x080, s_bit 6 -> bit 13
+//   pin 94  ies   i_base 6  0x000  s_bit 2 x_bits 1  ->  bit 5
+//   pin 94  pull is PUPD/R1R0 style: popd 0x0c0 bit 14, r0 bit 12, r1 bit 13 (no pullen/pullsel)
+//
+#define A3_IOCFG_IP2_BASE   0x11E80000u   /* bank 2, pin 20 */
+#define A3_IOCFG_IP6_BASE   0x11D20000u   /* bank 6, pin 94 */
 #define A3_IES_OFFSET       0x000u
-#define A3_KEY_VOLDN_IES    2u            /* a3_pin_tables.h: ies_bit[94] = 2 */
-#define A3_KEY_VOLUP_IES    3u            /* a3_pin_tables.h: ies_bit[20] = 3 */
+#define A3_KEY_VOLUP_IES    6u
+#define A3_KEY_VOLDN_IES    5u
 
 #define A3_KEY_PIN_VOLUP    20
 #define A3_KEY_PIN_VOLDOWN  94
@@ -374,10 +397,11 @@ KeypadDeviceImplConstructor(VOID)
     MtkGpio->SetMode (A3_KEY_PIN_VOLUP, GPIO_MODE_MAIN_FUNCTION);
     MtkGpio->SetDir  (A3_KEY_PIN_VOLUP, TRUE);
     //
-    // Volume down sits in mode 1 on this board (that is the state Linux samples it in), while the
-    // vendor pinctrl entry says function 0 - the entry is what LK was given, the silicon disagrees.
+    // Function 0 for both, which is what the vendor pinctrl states say:
+    //   volume_up@0/pins_cmd_dat   pinmux = 0x1400  -> pin 20, func 0
+    //   volume_down@0/pins_cmd_dat pinmux = 0x5e00  -> pin 94, func 0
     //
-    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_SPECIAL_FUNCTION_1);
+    MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_MAIN_FUNCTION);
     MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
 
     // Input buffers on for both pads; the IES bit is per pad and per bank.
