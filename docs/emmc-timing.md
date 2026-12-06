@@ -613,3 +613,60 @@ HS400 只是把它彻底压垮。
 | `Tools/fdt_merge.js` | 能力表恢复 `mmc-hs400-1_8v` |
 
 这是"照抄厂商行为"而不是自行发明：差异点是从两份源码里对比出来的，且每一步都能单独回退。
+
+## 18. 从 Android 备份里取到的真实配置（决定性）
+
+`android/boot.img` 里含 Android 内核自己的 DTB（FDT 魔数位于 `0xabd3ad`，大小 104466 字节）。
+提取后 `msdc@11230000` 节点内容如下（这是本机 Android 实际使用的配置，不是推测）：
+
+```
+compatible      = "mediatek,msdc"
+clk_src         = 1
+bus-width       = 8
+max-frequency   = 200000000
+cap-mmc-highspeed; mmc-ddr-1_8v; mmc-hs200-1_8v; mmc-hs400-1_8v;
+pinctl / pinctl_hs200 / pinctl_hs400 = <msdc0@default>
+    pins_cmd / pins_dat / pins_clk / pins_rst / pins_ds  →  drive-strength = 4
+register_setting = <msdc0@register_default>
+    cmd_edge = 0, rdata_edge = 0, wdata_edge = 0
+（没有 hs400-ds-delay 属性）
+```
+
+由此可以确定三件事：
+
+1. **能力声明与我们现在的完全一致**（四项）。
+2. **eMMC pad 的驱动强度就是 4**，覆盖 cmd / dat / clk / rst / ds 五组——和我们 `0006` 补丁的目标相同。
+3. **没有 `hs400-ds-delay`**，也就是说厂商写进 `PAD_DS_TUNE` 的延时值是 **0**。
+   之前从 mt8183 抄来的 `0x12814` 对本板是错的，已撤销。
+
+厂商真正跑通 HS400 的关键不在 DT，而在**内核里的 autok**：
+
+```
+drivers/mmc/host/mediatek/ComboA/
+    autok.c        198 KB   自动校准（TX/RX 延时、采样点）
+    autok_dvfs.c    30 KB   按芯片硬件版本的校准偏移表
+    msdc_tune.c     17 KB   在线/离线调优
+    mt6771/autok_cust.h     结构与特性开关
+    mt6771/msdc_cust.c      本 SoC 的 pad/延时下发
+```
+
+`AUTOK_PLAT_PARA_TX` 结构里逐 pad 的 TX 延时（`msdc0_hs400_clktx/cmdtx/dat0..7tx/txskew/ddr_ckd`）说明
+这些值是**校准出来并按芯片版本选取**的，不存在一个可以"抄过来"的固定 DT 值。
+
+另一个补充事实：`vendor.img`（ext4）的 `/lib/modules` 里只有
+`bt_drv / wlan_drv_gen3 / wmt_drv / met / fpsgo / kneuron / gps_drv / fmradio_drv / wmt_chrdev_wifi`，
+**没有 MSDC 模块**——它是编进内核的，所以 autok 的校准表在 `boot.img` 的内核二进制里，
+需要反汇编才能取出（本机 `debugfs` 只能读 ext4，无法解压内核镜像里的数据表）。
+
+### 结论
+
+| 层面 | 状态 |
+|---|---|
+| DT 能力声明 | ✅ 与厂商逐项一致 |
+| pad 驱动强度 4 | ✅ 已实现（按 `PINS_FIELD` 共享字段语义）|
+| 延时参数 | ✅ 与厂商一致（0）|
+| **运行期校准（autok）** | ❌ **缺失**，这是 HS400 不可用的根本原因 |
+
+继续推进 HS400 只有一条路：**移植 autok 的校准流程与参数表**（或等价地在启动时实测扫描，即
+`0008` 补丁正在做的事 1024 组组合）。如果该扫描报告 `no HS400 window found`，就说明仅靠
+DT 可控的旋钮不足以找到窗口，必须引入 autok 的 TX/RX 校准维度（`AUTOK_PLAT_PARA_TX` 里的 TX 延时与 txskew）。
