@@ -39,7 +39,17 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	u32 pad_tune_reg;
  	bool async_fifo;
  	bool data_tune;
-@@ -551,6 +559,34 @@
+@@ -522,6 +530,9 @@
+ 	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
+ 	struct cqhci_host *cq_host;
+ 	u32 cq_ssc1_time;
++	/* A3: HS400 DS-tune setting that actually produced a working window */
++	u32 a3_ds_tune;
++	bool a3_ds_found;
+ };
+ 
+ static const struct mtk_mmc_compatible mt2701_compat = {
+@@ -551,6 +562,34 @@
  	.support_64g = true,
  };
  
@@ -74,7 +84,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static const struct mtk_mmc_compatible mt6779_compat = {
  	.clk_div_bits = 12,
  	.recheck_sdio_irq = false,
-@@ -696,13 +732,13 @@
+@@ -696,13 +735,13 @@
  	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
  	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
  	 * verify on hardware before relying on it. */
@@ -90,7 +100,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
  	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
  	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
-@@ -1860,6 +1896,96 @@
+@@ -1860,6 +1899,96 @@
  	return IRQ_HANDLED;
  }
  
@@ -187,7 +197,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  static void msdc_init_hw(struct msdc_host *host)
  {
  	u32 val, pb1_val, pb2_val;
-@@ -2138,7 +2264,10 @@
+@@ -2138,7 +2267,10 @@
  	switch (ios->power_mode) {
  	case MMC_POWER_UP:
  		if (!IS_ERR(mmc->supply.vmmc)) {
@@ -199,7 +209,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
  					ios->vdd);
  			if (ret) {
-@@ -2596,14 +2725,124 @@
+@@ -2596,14 +2728,124 @@
  	return ret;
  }
  
@@ -326,34 +336,20 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2627,61 +2866,105 @@
+@@ -2627,63 +2869,128 @@
  static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
  {
  	struct msdc_host *host = mmc_priv(mmc);
 -	struct msdc_delay_phase dly1_delay;
 -	u32 val, result_dly1 = 0;
-+	unsigned int sel, dly1, dly2, dly3, dly2sel, iocon;
++	unsigned int sel, dly2sel, dly3, dly1, n, run, best_run, centre;
 +	unsigned int best_sel = 0, best_dly1 = 0, best_dly3 = 0, best_dly2sel = 0;
-+	unsigned int best_iocon = 0;
-+	bool found = false;
++	u32 map, tune;
  	u8 *ext_csd;
 -	int i, ret;
-+	int ret;
++	int ret, tries;
  
-+	/*
-+	 * MT6771: the vendor finds the HS400 sampling window by walking the delay line and,
-+	 * when the MSDC top block is present, by writing the TOP block's DS tune register.
-+	 *
-+	 * Those two registers do not share a field layout. The vendor header has
-+	 *
-+	 *   main block 0x188: DLYSEL bit 0, DLY2SEL bit 1, DLY1 2..6, DLY2 7..11, DLY3 12..16
-+	 *   top block  0x0c : DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2SEL bit 15, DLYSEL bit 16
-+	 *
-+	 * and mainline reuses the main-block macros for both, so every write it made to the
-+	 * top register went to the wrong bits. That is why scanning it earlier produced
-+	 * nothing: the probe was never actually varying the delay.
-+	 */
- 	if (host->top_base) {
+-	if (host->top_base) {
 -		sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE,
 -			     PAD_DS_DLY_SEL);
 -		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
@@ -361,36 +357,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	} else {
 -		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
 -		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
-+		for (sel = 0; sel < 2 && !found; sel++) {
-+			for (dly2sel = 0; dly2sel < 2 && !found; dly2sel++) {
-+				for (dly3 = 0; dly3 < 32 && !found; dly3++) {
-+					for (dly1 = 0; dly1 < 32 && !found; dly1++) {
-+						u32 v = dly3 | (dly1 << 10) |
-+							 (dly2sel ? BIT(15) : 0) | (sel ? BIT(16) : 0);
-+
-+						writel(v, host->top_base + EMMC50_PAD_DS_TUNE);
-+						host->hs400_tuning = true;
-+						ret = mmc_get_ext_csd(card, &ext_csd);
-+						host->hs400_tuning = false;
-+						if (!ret) {
-+							kfree(ext_csd);
-+							found = true;
-+							best_sel = sel;
-+							best_dly1 = dly1;
-+							best_dly3 = dly3;
-+							best_dly2sel = dly2sel;
-+						}
-+					}
-+				}
-+			}
-+		}
-+		if (found) {
-+			dev_err(host->dev,
-+				"A3: HS400 top window: dly3=%u dly1=%u dly_sel=%u dly2_sel=%u\n",
-+				best_dly3, best_dly1, best_sel, best_dly2sel);
-+			return 0;
-+		}
-+		dev_err(host->dev, "A3: no HS400 window in the top-block DS tune register\n");
++	/* Solved before: restore it. The core retries HS400, which would otherwise rescan. */
++	if (host->a3_ds_found) {
++		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
++		return 0;
  	}
  
 -	host->hs400_tuning = true;
@@ -405,8 +375,62 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -		if (!ret) {
 -			result_dly1 |= BIT(i);
 -			kfree(ext_csd);
--		}
--	}
++	if (!host->top_base)
++		goto main_block;
++
++	/*
++	 * Top-block DS tune. Vendor layout, which mainline does not know:
++	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
++	 *
++	 * For every coarse setting, sweep DLY1 completely and keep the widest contiguous run
++	 * of taps that can read, then use its centre - the same idea as the vendor's
++	 * autok_ds_dly_sel. Taking the first working tap is what produced dly3=6 dly1=1 and a
++	 * card that still failed its reads.
++	 */
++	best_run = 0;
++	for (sel = 0; sel < 2; sel++) {
++		for (dly2sel = 0; dly2sel < 2; dly2sel++) {
++			for (dly3 = 0; dly3 < 32; dly3++) {
++				u32 coarse = (dly2sel ? BIT(15) : 0) | (sel ? BIT(16) : 0) |
++					     dly3;
++				unsigned int longest = 0, middle = 0;
++
++				map = 0;
++				for (dly1 = 0; dly1 < 32; dly1++) {
++					writel(coarse | (dly1 << 10),
++					       host->top_base + EMMC50_PAD_DS_TUNE);
++					host->hs400_tuning = true;
++					ret = mmc_get_ext_csd(card, &ext_csd);
++					host->hs400_tuning = false;
++					if (!ret) {
++						map |= BIT(dly1);
++						kfree(ext_csd);
++					}
++				}
++				if (!map)
++					continue;
++
++				for (n = 0, run = 0; n < 32; n++) {
++					if (map & BIT(n)) {
++						run++;
++						if (run > longest) {
++							longest = run;
++							middle = n - run / 2;
++						}
++					} else {
++						run = 0;
++					}
++				}
++				if (longest > best_run) {
++					best_run = longest;
++					best_dly1 = middle;
++					best_dly3 = dly3;
++					best_sel = sel;
++					best_dly2sel = dly2sel;
++				}
++			}
+ 		}
+ 	}
 -	host->hs400_tuning = false;
 -
 -	dly1_delay = get_best_delay(host, result_dly1);
@@ -420,61 +444,70 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	else
 -		sdr_set_field(host->base + PAD_DS_TUNE,
 -			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
-+	/*
-+	 * Fall back to the main-block register (0x188), where mainline's field layout does
-+	 * apply, walking DLY1, both selector bits and the five MSDC_IOCON sampler bits.
-+	 */
-+	for (iocon = 0; iocon < 32 && !found; iocon++) {
-+		u32 setbits = 0, clrbits = 0;
  
 -	if (host->top_base)
 -		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
 -	else
 -		val = readl(host->base + PAD_DS_TUNE);
-+		if (iocon & 0x01) setbits |= MSDC_IOCON_RSPL; else clrbits |= MSDC_IOCON_RSPL;
-+		if (iocon & 0x02) setbits |= MSDC_IOCON_DSPL; else clrbits |= MSDC_IOCON_DSPL;
-+		if (iocon & 0x04) setbits |= MSDC_IOCON_DDLSEL; else clrbits |= MSDC_IOCON_DDLSEL;
-+		if (iocon & 0x08) setbits |= MSDC_IOCON_DSPLSEL; else clrbits |= MSDC_IOCON_DSPLSEL;
-+		if (iocon & 0x10) setbits |= MSDC_IOCON_W_DSPL; else clrbits |= MSDC_IOCON_W_DSPL;
+-
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
++	if (best_run >= 3) {
++		tune = best_dly3 | (best_dly1 << 10) |
++		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
++		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
 +
-+		sdr_clr_bits(host->base + MSDC_IOCON, clrbits);
-+		sdr_set_bits(host->base + MSDC_IOCON, setbits);
++		for (tries = 0; tries < 4; tries++) {
++			host->hs400_tuning = true;
++			ret = mmc_get_ext_csd(card, &ext_csd);
++			host->hs400_tuning = false;
++			if (ret)
++				break;
++			kfree(ext_csd);
++		}
++		if (tries == 4) {
++			host->a3_ds_tune = tune;
++			host->a3_ds_found = true;
++			dev_err(host->dev,
++				"A3: HS400 top window: dly3=%u dly1=%u dly_sel=%u dly2_sel=%u run=%u\n",
++				best_dly3, best_dly1, best_sel, best_dly2sel, best_run);
++			return 0;
++		}
++		dev_err(host->dev, "A3: top window run=%u did not survive confirmation\n",
++			best_run);
++	} else {
++		dev_err(host->dev, "A3: no usable HS400 window in the top-block DS tune (%u taps)\n",
++			best_run);
++	}
+ 
+-	return 0;
++main_block:
++	/* Main block 0x188 with mainline's layout: DLY1 2..6, DLY2 7..11, DLY_SEL bit 0. */
++	for (sel = 0; sel < 2; sel++) {
++		for (dly3 = 0; dly3 < 4; dly3++) {
++			for (dly1 = 0; dly1 < 32; dly1++) {
++				u32 v = (sel ? BIT(0) : 0) | (dly1 << 2) | (dly3 << 7);
 +
-+		for (sel = 0; sel < 2 && !found; sel++) {
-+			for (dly2 = 0; dly2 < 4 && !found; dly2++) {
-+				for (dly1 = 0; dly1 < 32 && !found; dly1++) {
-+					u32 v = (sel ? BIT(0) : 0) | (dly1 << 2) | (dly2 << 7);
-+
-+					writel(v, host->base + PAD_DS_TUNE);
-+					host->hs400_tuning = true;
-+					ret = mmc_get_ext_csd(card, &ext_csd);
-+					host->hs400_tuning = false;
-+					if (!ret) {
-+						kfree(ext_csd);
-+						found = true;
-+						best_iocon = iocon;
-+						best_sel = sel;
-+						best_dly1 = dly1;
-+					}
++				writel(v, host->base + PAD_DS_TUNE);
++				host->hs400_tuning = true;
++				ret = mmc_get_ext_csd(card, &ext_csd);
++				host->hs400_tuning = false;
++				if (!ret) {
++					kfree(ext_csd);
++					dev_err(host->dev,
++						"A3: HS400 main window: dly_sel=%u dly1=%u dly2=%u\n",
++						sel, dly1, dly3);
++					return 0;
 +				}
 +			}
 +		}
 +	}
  
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
-+	if (!found) {
-+		dev_err(host->dev, "A3: no HS400 window found (top and main DS tune scanned)\n");
-+		return -EIO;
-+	}
- 
-+	dev_err(host->dev,
-+		"A3: HS400 main window: iocon=%u dly_sel=%u dly1=%u\n",
-+		best_iocon, best_sel, best_dly1);
- 	return 0;
--
 -fail:
 -	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
--	return -EIO;
++	dev_err(host->dev, "A3: no HS400 window found (top and main DS tune scanned)\n");
+ 	return -EIO;
  }
- 
+-
  static void msdc_hw_reset(struct mmc_host *mmc)
+ {
+ 	struct msdc_host *host = mmc_priv(mmc);
