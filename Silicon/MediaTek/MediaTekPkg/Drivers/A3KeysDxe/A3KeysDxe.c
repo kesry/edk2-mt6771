@@ -175,6 +175,142 @@ STATIC UINT8  mMode = 0;
 // Append this device path to the ConIn variable, once. EFI_DEVICE_PATH integers are the
 // device path itself, so the variable is simply the concatenation of every console-in path.
 //
+
+STATIC
+VOID
+A3KeysReadMode (
+  VOID
+  )
+{
+  UINT8   Value;
+  UINTN   Size = sizeof (Value);
+  EFI_STATUS  Status;
+
+  Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
+                             NULL, &Size, &Value);
+  if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
+    mMode = Value & 0x1fu;
+  }
+
+  DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d, coninvar %d)\n",
+          mMode,
+          (mMode & A3_KEYS_MODE_GPIO) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_IOCFG) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_CONSOLE) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_CONINVAR) ? 1 : 0));
+}
+
+#define A3_QUEUE_LEN  16
+
+//
+// GRUB 2.12 does not read the console through SimpleTextInput. Its EFI terminal
+// opens EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL on the console-in handle
+// (grub-core/term/efi/console.c, grub_efi_console_input_init) and only falls
+// back to ConIn->ReadKeyStroke when that open fails. ConSplitterDxe keeps two
+// separate lists: a device that exposes only SimpleTextInput goes into
+// TextInList, and ConSplitterTextInExReadKeyStrokeEx walks TextInExList only
+// (MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitter.c,
+// ConSplitterConInDriverBindingStart / ConSplitterTextInExReadKeyStrokeEx).
+// So a SimpleTextInput-only instance is invisible to GRUB. Install both.
+//
+#define A3_MAX_KEY_NOTIFY  8
+
+typedef struct {
+  BOOLEAN                   Used;
+  EFI_KEY_DATA              KeyData;
+  EFI_KEY_NOTIFY_FUNCTION   Function;
+} A3_KEY_NOTIFY;
+
+//
+// The pins are driven through the platform GPIO protocol rather than raw MMIO.
+// The offsets here are only DIR/DOUT/DIN/MODE; the input-enable and pull
+// registers are not described anywhere in this tree, and the previous raw access
+// wrote an input-enable bit into the DIR register at bit 3/2, so the input buffer
+// was never turned on for pin 20 or 94. Direction and mode come from the
+// protocol's platform tables; pull is left exactly as the bootloader left it,
+// because this SoC's pull table is empty (see A3KeysInitPins).
+//
+STATIC MTK_GPIO                         *mGpio;
+STATIC EFI_EVENT                        mTimer;
+STATIC EFI_EVENT                        mWaitForKey;
+STATIC EFI_EVENT                        mWaitForKeyEx;
+STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL   mTextIn;
+STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL mTextInEx;
+STATIC A3_KEY_NOTIFY                    mKeyNotify[A3_MAX_KEY_NOTIFY];
+typedef
+VOID
+(EFIAPI *A3_POWER_DEBOUNCE)(
+  OUT BOOLEAN *IsPressed
+  );
+
+STATIC A3_POWER_DEBOUNCE  mPowerDebounce;
+
+/**
+  Resolve the PMIC key protocol.
+
+  MT6358PmicDxe is a DXE driver like this one, so its protocol may not exist yet
+  when we initialise. Look it up lazily instead of giving up at start-up.
+**/
+STATIC
+VOID
+A3KeysResolvePmic (
+  VOID
+  )
+{
+  EFI_STATUS   Status;
+  MT6358_PMIC  *Pmic6358 = NULL;
+  MT6357_PMIC  *Pmic6357 = NULL;
+
+  if (mPowerDebounce != NULL) {
+    return;
+  }
+
+  Status = gBS->LocateProtocol (&gMediaTekMT6358PmicProtocolGuid, NULL, (VOID **)&Pmic6358);
+  if (!EFI_ERROR (Status) && (Pmic6358 != NULL) && (Pmic6358->PowerButtonDebounce != NULL)) {
+    mPowerDebounce = Pmic6358->PowerButtonDebounce;
+    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6358\n"));
+    return;
+  }
+
+  Status = gBS->LocateProtocol (&gMediaTekMT6357PmicProtocolGuid, NULL, (VOID **)&Pmic6357);
+  if (!EFI_ERROR (Status) && (Pmic6357 != NULL) && (Pmic6357->PowerButtonDebounce != NULL)) {
+    mPowerDebounce = Pmic6357->PowerButtonDebounce;
+    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6357\n"));
+  }
+}
+STATIC UINT8                            mQueue[A3_QUEUE_LEN];
+STATIC UINTN                            mQueueHead;
+STATIC UINTN                            mQueueTail;
+
+STATIC UINTN  mRawState    = A3_KEY_NONE;
+STATIC UINTN  mStableCount;
+STATIC UINTN  mStableKey   = A3_KEY_NONE;
+STATIC UINTN  mHoldSamples;
+STATIC BOOLEAN mRepeatArmed;
+STATIC UINTN   mPinReassertCount;
+
+STATIC
+VOID
+A3KeysInitPins (
+  VOID
+  );
+
+//
+// A device path is required so ConSplitter picks the instance up.
+//
+STATIC EFI_GUID  mA3KeysGuid = { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } };
+
+typedef struct {
+  VENDOR_DEVICE_PATH        Vendor;
+  EFI_DEVICE_PATH_PROTOCOL  End;
+} A3_KEYS_DEVICE_PATH;
+
+STATIC A3_KEYS_DEVICE_PATH  mDevicePath = {
+  { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof (VENDOR_DEVICE_PATH), 0 } },
+    { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } } },
+  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+};
+
 //
 // ConIn is a persistent variable, so a bad write follows the machine across reboots.
 // Before touching it the original value is copied into A3KeysConInBackup, and bit4
@@ -312,141 +448,6 @@ A3KeysAddToConIn (
   DEBUG ((DEBUG_INFO, "A3Keys: ConIn variable updated: %r\n", Status));
   return Status;
 }
-
-STATIC
-VOID
-A3KeysReadMode (
-  VOID
-  )
-{
-  UINT8   Value;
-  UINTN   Size = sizeof (Value);
-  EFI_STATUS  Status;
-
-  Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
-                             NULL, &Size, &Value);
-  if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
-    mMode = Value & 0x1fu;
-  }
-
-  DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d, coninvar %d)\n",
-          mMode,
-          (mMode & A3_KEYS_MODE_GPIO) ? 1 : 0,
-          (mMode & A3_KEYS_MODE_IOCFG) ? 1 : 0,
-          (mMode & A3_KEYS_MODE_CONSOLE) ? 1 : 0,
-          (mMode & A3_KEYS_MODE_CONINVAR) ? 1 : 0));
-}
-
-#define A3_QUEUE_LEN  16
-
-//
-// GRUB 2.12 does not read the console through SimpleTextInput. Its EFI terminal
-// opens EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL on the console-in handle
-// (grub-core/term/efi/console.c, grub_efi_console_input_init) and only falls
-// back to ConIn->ReadKeyStroke when that open fails. ConSplitterDxe keeps two
-// separate lists: a device that exposes only SimpleTextInput goes into
-// TextInList, and ConSplitterTextInExReadKeyStrokeEx walks TextInExList only
-// (MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitter.c,
-// ConSplitterConInDriverBindingStart / ConSplitterTextInExReadKeyStrokeEx).
-// So a SimpleTextInput-only instance is invisible to GRUB. Install both.
-//
-#define A3_MAX_KEY_NOTIFY  8
-
-typedef struct {
-  BOOLEAN                   Used;
-  EFI_KEY_DATA              KeyData;
-  EFI_KEY_NOTIFY_FUNCTION   Function;
-} A3_KEY_NOTIFY;
-
-//
-// The pins are driven through the platform GPIO protocol rather than raw MMIO.
-// The offsets here are only DIR/DOUT/DIN/MODE; the input-enable and pull
-// registers are not described anywhere in this tree, and the previous raw access
-// wrote an input-enable bit into the DIR register at bit 3/2, so the input buffer
-// was never turned on for pin 20 or 94. Direction and mode come from the
-// protocol's platform tables; pull is left exactly as the bootloader left it,
-// because this SoC's pull table is empty (see A3KeysInitPins).
-//
-STATIC MTK_GPIO                         *mGpio;
-STATIC EFI_EVENT                        mTimer;
-STATIC EFI_EVENT                        mWaitForKey;
-STATIC EFI_EVENT                        mWaitForKeyEx;
-STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL   mTextIn;
-STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL mTextInEx;
-STATIC A3_KEY_NOTIFY                    mKeyNotify[A3_MAX_KEY_NOTIFY];
-typedef
-VOID
-(EFIAPI *A3_POWER_DEBOUNCE)(
-  OUT BOOLEAN *IsPressed
-  );
-
-STATIC A3_POWER_DEBOUNCE  mPowerDebounce;
-
-/**
-  Resolve the PMIC key protocol.
-
-  MT6358PmicDxe is a DXE driver like this one, so its protocol may not exist yet
-  when we initialise. Look it up lazily instead of giving up at start-up.
-**/
-STATIC
-VOID
-A3KeysResolvePmic (
-  VOID
-  )
-{
-  EFI_STATUS   Status;
-  MT6358_PMIC  *Pmic6358 = NULL;
-  MT6357_PMIC  *Pmic6357 = NULL;
-
-  if (mPowerDebounce != NULL) {
-    return;
-  }
-
-  Status = gBS->LocateProtocol (&gMediaTekMT6358PmicProtocolGuid, NULL, (VOID **)&Pmic6358);
-  if (!EFI_ERROR (Status) && (Pmic6358 != NULL) && (Pmic6358->PowerButtonDebounce != NULL)) {
-    mPowerDebounce = Pmic6358->PowerButtonDebounce;
-    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6358\n"));
-    return;
-  }
-
-  Status = gBS->LocateProtocol (&gMediaTekMT6357PmicProtocolGuid, NULL, (VOID **)&Pmic6357);
-  if (!EFI_ERROR (Status) && (Pmic6357 != NULL) && (Pmic6357->PowerButtonDebounce != NULL)) {
-    mPowerDebounce = Pmic6357->PowerButtonDebounce;
-    DEBUG ((DEBUG_INFO, "A3Keys: power key via MT6357\n"));
-  }
-}
-STATIC UINT8                            mQueue[A3_QUEUE_LEN];
-STATIC UINTN                            mQueueHead;
-STATIC UINTN                            mQueueTail;
-
-STATIC UINTN  mRawState    = A3_KEY_NONE;
-STATIC UINTN  mStableCount;
-STATIC UINTN  mStableKey   = A3_KEY_NONE;
-STATIC UINTN  mHoldSamples;
-STATIC BOOLEAN mRepeatArmed;
-STATIC UINTN   mPinReassertCount;
-
-STATIC
-VOID
-A3KeysInitPins (
-  VOID
-  );
-
-//
-// A device path is required so ConSplitter picks the instance up.
-//
-STATIC EFI_GUID  mA3KeysGuid = { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } };
-
-typedef struct {
-  VENDOR_DEVICE_PATH        Vendor;
-  EFI_DEVICE_PATH_PROTOCOL  End;
-} A3_KEYS_DEVICE_PATH;
-
-STATIC A3_KEYS_DEVICE_PATH  mDevicePath = {
-  { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof (VENDOR_DEVICE_PATH), 0 } },
-    { 0x8f3c2b91, 0x4e57, 0x4a11, { 0x9e, 0x21, 0x6b, 0x9d, 0x11, 0x2a, 0x33, 0x77 } } },
-  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
-};
 
 
 
