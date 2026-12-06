@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 8
+# A3_BUNDLE_REV: 9
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -46,6 +46,24 @@ case "$KCC" in
     fi
     ;;
 esac
+#
+# ccache is off unless A3_NO_CCACHE=0 is passed explicitly.
+#
+# Evidence that it cannot be trusted here: run 921 applied the patch, the sentinel check found
+# msdc_a3_hs400_path in mtk-sd.c, the file compiled with warnings whose line numbers match that
+# source exactly - and the resulting drivers/mmc/host/mtk-sd.o contains none of the code.
+# An object that does not match its source can only come from a cache, so it goes for now;
+# correctness beats 10 minutes of build time.
+#
+if [ "${A3_NO_CCACHE:-1}" != "0" ]; then
+  case "$KCC" in
+    ccache*)
+      KCC=${KCC#ccache }
+      echo "   ccache disabled for this build (set A3_NO_CCACHE=0 to re-enable)"
+      ;;
+  esac
+fi
+
 SRC=$PWD/work/linux-$KVER
 # Set when we build the DTB from our patched source; empty if a cached kernel
 # skipped the compile. staging falls back to the stock blob in that case.
