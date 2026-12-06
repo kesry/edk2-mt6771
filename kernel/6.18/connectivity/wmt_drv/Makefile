@@ -116,7 +116,9 @@ else
 endif
 
 ###############################################################################
-export CONFIG_WLAN_DRV_BUILD_IN=y	# stays built in
+# Stays built in: the switch is tested below and must be exactly "y" (a trailing comment would be
+# part of the value and make the comparison fail).
+export CONFIG_WLAN_DRV_BUILD_IN=y
 MODULE_NAME := wmt_drv
 ifeq ($(CONFIG_WLAN_DRV_BUILD_IN),y)
 $(warning $(MODULE_NAME) build-in boot.img)
