@@ -336,19 +336,15 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2627,63 +2869,128 @@
+@@ -2627,63 +2869,127 @@
  static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
  {
  	struct msdc_host *host = mmc_priv(mmc);
 -	struct msdc_delay_phase dly1_delay;
 -	u32 val, result_dly1 = 0;
-+	unsigned int sel, dly2sel, dly3, dly1, n, run, best_run, centre;
-+	unsigned int best_sel = 0, best_dly1 = 0, best_dly3 = 0, best_dly2sel = 0;
-+	u32 map, tune;
- 	u8 *ext_csd;
+-	u8 *ext_csd;
 -	int i, ret;
-+	int ret, tries;
- 
+-
 -	if (host->top_base) {
 -		sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE,
 -			     PAD_DS_DLY_SEL);
@@ -357,6 +353,11 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	} else {
 -		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
 -		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
++	unsigned int sel, dly2sel, dly3, dly1, n, run, best_run, centre;
++	unsigned int best_sel = 0, best_dly1 = 0, best_dly3 = 0, best_dly2sel = 0;
++	u32 map, tune;
++	int ret, tries;
++
 +	/* Solved before: restore it. The core retries HS400, which would otherwise rescan. */
 +	if (host->a3_ds_found) {
 +		writel(host->a3_ds_tune, host->top_base + EMMC50_PAD_DS_TUNE);
@@ -375,17 +376,40 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -		if (!ret) {
 -			result_dly1 |= BIT(i);
 -			kfree(ext_csd);
+-		}
+-	}
+-	host->hs400_tuning = false;
+-
+-	dly1_delay = get_best_delay(host, result_dly1);
+-	if (dly1_delay.maxlen == 0) {
+-		dev_err(host->dev, "Failed to get DLY1 delay!\n");
+-		goto fail;
+-	}
+-	if (host->top_base)
+-		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+-			      PAD_DS_DLY1, dly1_delay.final_phase);
+-	else
+-		sdr_set_field(host->base + PAD_DS_TUNE,
+-			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
 +	if (!host->top_base)
 +		goto main_block;
-+
+ 
+-	if (host->top_base)
+-		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+-	else
+-		val = readl(host->base + PAD_DS_TUNE);
 +	/*
 +	 * Top-block DS tune. Vendor layout, which mainline does not know:
 +	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
 +	 *
-+	 * For every coarse setting, sweep DLY1 completely and keep the widest contiguous run
-+	 * of taps that can read, then use its centre - the same idea as the vendor's
-+	 * autok_ds_dly_sel. Taking the first working tap is what produced dly3=6 dly1=1 and a
-+	 * card that still failed its reads.
++	 * Candidates are validated with the standard tuning block read (CMD21), not with
++	 * EXT_CSD: run 925 picked a window from single-block CMD8 reads, confirmed it four
++	 * times, and the card still failed ordinary reads afterwards. CMD21 exercises the data
++	 * lines with a 128 byte pattern on both edges, which is what the bus actually carries,
++	 * so it rejects the marginal taps CMD8 happily accepted.
++	 *
++	 * For every coarse setting, sweep DLY1 completely and keep the widest contiguous run of
++	 * taps that pass, then use its centre - the same idea as the vendor's autok_ds_dly_sel.
 +	 */
 +	best_run = 0;
 +	for (sel = 0; sel < 2; sel++) {
@@ -400,12 +424,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +					writel(coarse | (dly1 << 10),
 +					       host->top_base + EMMC50_PAD_DS_TUNE);
 +					host->hs400_tuning = true;
-+					ret = mmc_get_ext_csd(card, &ext_csd);
++					ret = mmc_send_tuning(mmc, MMC_SEND_TUNING_BLOCK, NULL);
 +					host->hs400_tuning = false;
-+					if (!ret) {
++					if (!ret)
 +						map |= BIT(dly1);
-+						kfree(ext_csd);
-+					}
 +				}
 +				if (!map)
 +					continue;
@@ -429,27 +451,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +					best_dly2sel = dly2sel;
 +				}
 +			}
- 		}
- 	}
--	host->hs400_tuning = false;
--
--	dly1_delay = get_best_delay(host, result_dly1);
--	if (dly1_delay.maxlen == 0) {
--		dev_err(host->dev, "Failed to get DLY1 delay!\n");
--		goto fail;
--	}
--	if (host->top_base)
--		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
--			      PAD_DS_DLY1, dly1_delay.final_phase);
--	else
--		sdr_set_field(host->base + PAD_DS_TUNE,
--			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
++		}
++	}
  
--	if (host->top_base)
--		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
--	else
--		val = readl(host->base + PAD_DS_TUNE);
--
 -	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
@@ -458,11 +462,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
 +		for (tries = 0; tries < 4; tries++) {
 +			host->hs400_tuning = true;
-+			ret = mmc_get_ext_csd(card, &ext_csd);
++			ret = mmc_send_tuning(mmc, MMC_SEND_TUNING_BLOCK, NULL);
 +			host->hs400_tuning = false;
 +			if (ret)
 +				break;
-+			kfree(ext_csd);
 +		}
 +		if (tries == 4) {
 +			host->a3_ds_tune = tune;
@@ -489,10 +492,9 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +
 +				writel(v, host->base + PAD_DS_TUNE);
 +				host->hs400_tuning = true;
-+				ret = mmc_get_ext_csd(card, &ext_csd);
++				ret = mmc_send_tuning(mmc, MMC_SEND_TUNING_BLOCK, NULL);
 +				host->hs400_tuning = false;
 +				if (!ret) {
-+					kfree(ext_csd);
 +					dev_err(host->dev,
 +						"A3: HS400 main window: dly_sel=%u dly1=%u dly2=%u\n",
 +						sel, dly1, dly3);
