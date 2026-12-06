@@ -296,6 +296,19 @@ KeypadDeviceImplConstructor(VOID)
 //
 #define A3_GPIO_MODE_OFFSET 0x300u
 #define A3_GPIO_CLR_OFFSET  0x008u
+#define A3_GPIO_DIR_OFFSET  0x000u
+#define A3_GPIO_DIN_OFFSET  0x200u
+
+//
+// The pad is configured and read by hand, because the GPIO protocol's Get() decides between DIN
+// and DOUT from the direction bit: if that bit says output it returns DOUT, which is 0 for a pad
+// nobody drives, and a key that reads 0 forever looks exactly like a key held down.
+//
+// Everything below follows the vendor layout, which is also what the protocol driver uses:
+//
+//   DIR   0x000 + (pin / 32) * 0x10, bit pin % 32, clear through +0x8
+//   DIN   0x200 + (pin / 32) * 0x10, bit pin % 32
+//
 #define A3_KEY_VOLDN_MODE_REG (A3_GPIO_MODE_OFFSET + (A3_KEY_PIN_VOLDOWN / 8) * 0x10)
 #define A3_KEY_VOLDN_MODE_BIT ((A3_KEY_PIN_VOLDOWN % 8) * 4)
 
@@ -361,9 +374,10 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     IesDone = TRUE;
 
     //
-    // Set the pad up the way the vendor pinctrl state does: input buffer on, pull-up. Direction is
-    // left as the bootloader set it - it is already an input for a key, and touching it is one of the
-    // calls that was in the firmware which would not boot.
+    // Set the pad up the way the vendor pinctrl state ("volume_down_as_int") and the vendor
+    // specification describe it, in one place and by hand: function GPIO, direction input, input
+    // buffer on, pull-up. UEFI has no pinctrl framework to do this for us, which is why this key
+    // behaves differently from volume up - that one is a PMIC button and needs none of it.
     //
     //
     // Select the GPIO function for the pad (mode 0). Only this pin's four bits are cleared; the
@@ -371,6 +385,13 @@ EFI_STATUS KeypadDeviceImplGetKeys(
     //
     MmioWrite32 (A3_GPIO_BASE + A3_KEY_VOLDN_MODE_REG + A3_GPIO_CLR_OFFSET,
                  (UINT32)(0xFu << A3_KEY_VOLDN_MODE_BIT));
+
+    //
+    // Direction: input. The bit is cleared through the vendor's write-1-to-clear register.
+    //
+    MmioWrite32 (A3_GPIO_BASE + A3_GPIO_DIR_OFFSET + (A3_KEY_PIN_VOLDOWN / 32) * 0x10 +
+                 A3_GPIO_CLR_OFFSET,
+                 (UINT32)(1u << (A3_KEY_PIN_VOLDOWN % 32)));
 
     MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
 
@@ -412,7 +433,13 @@ EFI_STATUS KeypadDeviceImplGetKeys(
 
         // get status
         if (Context->DeviceType == KEY_DEVICE_TYPE_LEGACY) {
-            MtkGpio->Get (Context->Gpio, &GpioStatus);
+            //
+            // Read the level straight from the DIN register for this pin; the direction bit is not
+            // consulted, so an output setting can no longer masquerade as a held-down key.
+            //
+            GpioStatus = (BOOLEAN)((MmioRead32 (A3_GPIO_BASE + A3_GPIO_DIN_OFFSET +
+                                   (Context->Gpio / 32) * 0x10) >>
+                                   (Context->Gpio % 32)) & 1u);
             //
             // For an active-low pad the released level is 1; seeing it once arms the key.
             //
