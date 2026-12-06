@@ -169,19 +169,32 @@
 //
 // Mode used when the A3KeysMode variable is absent.
 //
-// 0x0d = pads + console registration + ConIn update, and no IOCFG writes:
+// 0x25 = pads + console registration + console takeover:
 //
-//   bit0 (1)  claim the pads through the MTK GPIO protocol      measured: display stays on
-//   bit2 (4)  install gEfiConsoleInDeviceGuid                   measured: display stays on
-//   bit3 (8)  append the device path to ConIn                   what GRUB needs to see keys
-//   bit1 (2)  left out on purpose - the IOCFG read-modify-writes are the remaining
-//             suspect for the black screen, and the pads are already keys from LK
+//   bit0 (1)   claim the pads through the MTK GPIO protocol   measured: display stays on
+//   bit2 (4)   install gEfiConsoleInDeviceGuid                measured: display stays on
+//   bit5 (0x20) point gST->ConIn / ConsoleInHandle here       GRUB reads exactly that handle
 //
-// Setting the variable still overrides this, so a test image does not have to be rebuilt:
-//   A3KeysMode = 0 disables the driver again.
+// Two bits are deliberately off:
+//
+//   bit1 (2)   the IOCFG read-modify-writes. Each IOCFG register configures a whole group of
+//              pads, and LK already set these two up as key EINTs, so there is nothing to gain.
+//   bit3 (8)   appending the device path to the ConIn variable. MEASURED: this is what blanks
+//              the panel. A persistent variable changes which handle the firmware treats as the
+//              console on the next boot; ConPlatform then rebuilds the console around a vendor
+//              device path, and the ConOut side ends up on a handle whose output device is not
+//              connected - the splash and the GRUB menu draw nothing while the boot proceeds.
+//              Measured across modes: 1 ok, 5 ok, 0x0d black. The only increment was this write.
+//              The code stays for reference; do not set bit3 again.
+//
+// The takeover touches no variable at all, so a reboot undoes it - there is no way to leave the
+// machine with a console it cannot talk to. Trade-off: while it is on, the USB keyboard is no
+// longer the console input, because only one handle can be.
+//
+// A3KeysMode still overrides this (0 = inert), and A3KeysStatus records what happened.
 //
 #ifndef A3_KEYS_MODE_DEFAULT
-#define A3_KEYS_MODE_DEFAULT  0x0du
+#define A3_KEYS_MODE_DEFAULT  0x25u
 #endif
 
 STATIC CONST EFI_GUID  mA3KeysVarGuid = {
@@ -646,6 +659,16 @@ A3KeysPoll (
   if (++mPinReassertCount >= 50) {
     mPinReassertCount = 0;
     A3KeysInitPins ();
+  }
+
+  //
+  // A driver that starts later (the USB keyboard stack, for one) can install its own console
+  // device and have ConSplitter repoint gST->ConIn. Re-assert the takeover so the keys keep
+  // working for as long as the mode asks for it - this is a pointer in RAM, nothing persistent.
+  //
+  if (((mMode & A3_KEYS_MODE_TAKEOVER) != 0) && (gST->ConIn != &mTextIn) &&
+      (mTextIn.ReadKeyStroke != NULL)) {
+    gST->ConIn = &mTextIn;
   }
 
   Raw = SampleKeys ();
