@@ -337,7 +337,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
  			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
  				      PAD_DS_DLY3, host->hs400_ds_dly3);
  		if (host->hs400_ds_delay)
-@@ -2624,66 +2867,238 @@
+@@ -2624,66 +2867,244 @@
  	return 0;
  }
  
@@ -400,7 +400,12 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +	u8 *ext_csd;
 +	int ret;
 +
-+	host->hs400_tuning = true;
++	/*
++	 * Deliberately leave host->hs400_tuning alone. With that flag set the driver ignores
++	 * command timeouts (see the MSDC_INT_CMDTMO test in msdc_irq), so a tap whose commands
++	 * are timing out still looks like a pass - which is how run=20 was reported for a bus
++	 * that then failed every ordinary read. Here errors have to surface.
++	 */
 +
 +	ret = mmc_get_ext_csd(card, &ext_csd);
 +	if (!ret)
@@ -412,8 +417,6 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		cmd.flags = MMC_RSP_SPI_R2 | MMC_RSP_R1 | MMC_CMD_AC;
 +		ret = mmc_wait_for_cmd(mmc, &cmd, 0);
 +	}
-+
-+	host->hs400_tuning = false;
 +
 +	return ret == 0;
 +}
@@ -459,44 +462,10 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -		if (!ret) {
 -			result_dly1 |= BIT(i);
 -			kfree(ext_csd);
-+	if (!host->top_base)
-+		goto main_block;
-+
-+	/*
-+	 * Stage 1 - TX delays, the dimension the vendor calibrates for HS400. All lanes move
-+	 * together first: walking them independently would be 32^10 combinations, while the
-+	 * vendor starts from common values and only then refines individual lanes.
-+	 */
-+	txmap = 0;
-+	for (tx = 0; tx < 32; tx++) {
-+		msdc_a3_set_tx_delay(host, tx);
-+		if (msdc_a3_tap_ok(host, mmc, card))
-+			txmap |= BIT(tx);
-+	}
-+	tx_run = 0;
-+	tx_best_run = 0;
-+	tx_best = 0;
-+	for (n = 0; n < 32; n++) {
-+		if (txmap & BIT(n)) {
-+			tx_run++;
-+			if (tx_run > tx_best_run) {
-+				tx_best_run = tx_run;
-+				tx_best = n - tx_run / 2;
-+			}
-+		} else {
-+			tx_run = 0;
- 		}
- 	}
+-		}
+-	}
 -	host->hs400_tuning = false;
-+	if (tx_best_run < 2) {
-+		dev_err(host->dev, "A3: no HS400 TX window (%u taps), trying DS scan anyway\n",
-+			tx_best_run);
-+		tx_best = 0;
-+	} else {
-+		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
-+	}
-+	msdc_a3_set_tx_delay(host, tx_best);
- 
+-
 -	dly1_delay = get_best_delay(host, result_dly1);
 -	if (dly1_delay.maxlen == 0) {
 -		dev_err(host->dev, "Failed to get DLY1 delay!\n");
@@ -508,6 +477,13 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 -	else
 -		sdr_set_field(host->base + PAD_DS_TUNE,
 -			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
++	if (!host->top_base)
++		goto main_block;
+ 
+-	if (host->top_base)
+-		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+-	else
+-		val = readl(host->base + PAD_DS_TUNE);
 +	/*
 +	 * Top-block DS tune. Vendor layout, which mainline does not know:
 +	 *   DLY3 0..4, DLY2 5..9, DLY1 10..14, DLY2_SEL bit 15, DLY_SEL bit 16.
@@ -562,16 +538,50 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		}
 +	}
  
--	if (host->top_base)
--		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
--	else
--		val = readl(host->base + PAD_DS_TUNE);
+-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
 +	if (best_run >= 3) {
 +		tune = best_dly3 | (best_dly1 << 10) |
 +		       (best_dly2sel ? BIT(15) : 0) | (best_sel ? BIT(16) : 0);
 +		writel(tune, host->top_base + EMMC50_PAD_DS_TUNE);
  
--	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
+-	return 0;
++	/*
++	 * Stage 2 - TX delays, the dimension the vendor calibrates for HS400. Run after the DS
++	 * setting is known: the two are coupled, and sweeping TX while DS sat at its default made
++	 * every tap look broken (0 taps). All lanes move
++	 * together first: walking them independently would be 32^10 combinations, while the
++	 * vendor starts from common values and only then refines individual lanes.
++	 */
++	txmap = 0;
++	for (tx = 0; tx < 32; tx++) {
++		msdc_a3_set_tx_delay(host, tx);
++		if (msdc_a3_tap_ok(host, mmc, card))
++			txmap |= BIT(tx);
++	}
++	tx_run = 0;
++	tx_best_run = 0;
++	tx_best = 0;
++	for (n = 0; n < 32; n++) {
++		if (txmap & BIT(n)) {
++			tx_run++;
++			if (tx_run > tx_best_run) {
++				tx_best_run = tx_run;
++				tx_best = n - tx_run / 2;
++			}
++		} else {
++			tx_run = 0;
++		}
++	}
++	if (tx_best_run < 2) {
++		dev_err(host->dev, "A3: no HS400 TX window (%u taps), keeping TX 0\n",
++			tx_best_run);
++		tx_best = 0;
++	} else {
++		dev_err(host->dev, "A3: HS400 tx window: tx=%u run=%u\n", tx_best, tx_best_run);
++	}
++	msdc_a3_set_tx_delay(host, tx_best);
++
++
 +		for (tries = 0; tries < 4; tries++) {
 +			if (!msdc_a3_tap_ok(host, mmc, card))
 +				break;
@@ -591,8 +601,7 @@ diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 +		dev_err(host->dev, "A3: no usable HS400 window in the top-block DS tune (%u taps)\n",
 +			best_run);
 +	}
- 
--	return 0;
++
 +main_block:
 +	/* Main block 0x188 with mainline's layout: DLY1 2..6, DLY2 7..11, DLY_SEL bit 0. */
 +	for (sel = 0; sel < 2; sel++) {
