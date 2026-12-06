@@ -253,6 +253,10 @@ STATIC UINT32 mA3PollCount;
 // Latch bits: which pads have ever been seen low, so a press is not lost between samples.
 //   bit1 = GPIO 20 ever low, bit2 = GPIO 94 ever low
 STATIC UINT8  mA3Seen;
+// Set whenever the sampled state changes, so a press is written out at once instead of
+// waiting for the throttle. Also counts calls, which is how we tell "never called" from
+// "called but the write failed".
+STATIC BOOLEAN mA3RawDirty = TRUE;
 
 STATIC
 VOID
@@ -263,12 +267,17 @@ A3RecordRawState (
 {
   UINT8  Buffer[3];
 
+  if ((mA3RawVolUp != VolUp) || (mA3RawVolDown != VolDown)) {
+    mA3RawDirty = TRUE;
+  }
   mA3RawVolUp   = VolUp;
   mA3RawVolDown = VolDown;
 
-  if ((mA3PollCount++ % 100) != 0) {
+  mA3PollCount++;
+  if (!mA3RawDirty && ((mA3PollCount % 20) != 0)) {
     return;
   }
+  mA3RawDirty = FALSE;
 
   Buffer[0] = mA3RawVolUp;
   Buffer[1] = mA3RawVolDown;
@@ -278,6 +287,18 @@ A3RecordRawState (
                     EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
                     sizeof (Buffer), Buffer);
 }
+
+//
+// Input buffer enable for volume down.
+//
+// Pin 94 sits in the iocfg_5 bank, whose IES register is one bit per pad. Without that bit the pad
+// is not sampled and DIN reads a constant - which is what the menu shows: volume up works, volume
+// down does nothing. The full IOCFG block (IES + pull-enable + pull-select + R1R0) is what blacked
+// the panel earlier, so only this single bit is written and nothing else in the register changes.
+//
+#define A3_IOCFG_IP6_BASE   0x11D20000u   /* iocfg_5, pin 94's bank (vendor LK device tree) */
+#define A3_IES_OFFSET       0x000u
+#define A3_KEY_VOLDN_IES    2u            /* a3_pin_tables.h: ies_bit[94] = 2 */
 
 #define A3_KEY_PIN_VOLUP    20
 #define A3_KEY_PIN_VOLDOWN  94
@@ -323,6 +344,9 @@ KeypadDeviceImplConstructor(VOID)
     MtkGpio->SetDir  (A3_KEY_PIN_VOLUP, TRUE);
     MtkGpio->SetMode (A3_KEY_PIN_VOLDOWN, GPIO_MODE_MAIN_FUNCTION);
     MtkGpio->SetDir  (A3_KEY_PIN_VOLDOWN, TRUE);
+
+    // Enable the input buffer for volume down; see the note next to A3_IOCFG_IP6_BASE.
+    MmioOr32 (A3_IOCFG_IP6_BASE + A3_IES_OFFSET, (UINT32)(1u << A3_KEY_VOLDN_IES));
     // Volume Down - GPIO 94
     StaticContext              = KeypadKeyCodeToKeyContext(114);
     StaticContext->DeviceType  = KEY_DEVICE_TYPE_LEGACY;
