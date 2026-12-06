@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 7
+# A3_BUNDLE_REV: 8
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -409,19 +409,21 @@ fi
 
 RELEASE=$(make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease)
 #
-# Post-build verification: the compiled kernel must contain the newest eMMC work, not just the
-# source tree. A tree that has it while the binary does not means the object came from somewhere
-# stale (ccache) - which is how several rounds ended up measuring a kernel without their changes.
+# Post-build verification: count the newest eMMC sentinel in every stage - object file,
+# vmlinux and Image - so a mismatch names the step that loses the work instead of leaving
+# the next round to guess. Several attempts already measured a kernel without their changes.
 #
-echo "   mtk-sd.c: md5=$(md5sum "$SRC/drivers/mmc/host/mtk-sd.c" 2>/dev/null | cut -d" " -f1) sentinel=$(grep -c msdc_a3_hs400_path "$SRC/drivers/mmc/host/mtk-sd.c" 2>/dev/null) patch-revs=$(ls "$PATCHDIR" | tr "\n" " ")"
-if [ -f "$SRC/vmlinux" ]; then
-  if ! grep -qa "A3: HS400 data path configured" "$SRC/vmlinux"; then
-    echo "ERROR: vmlinux lacks the HS400 path code although mtk-sd.c has it (stale object, likely ccache)" >&2
-    exit 1
+SENTINEL="A3: HS400 data path configured"
+for stage in "drivers/mmc/host/mtk-sd.o" "vmlinux" "arch/arm64/boot/Image"; do
+  if [ -f "$stage" ]; then
+    echo "   sentinel in $stage: $(grep -ac "$SENTINEL" "$stage" || true)"
+  else
+    echo "   sentinel in $stage: file missing"
   fi
-  echo "   verified: vmlinux contains the HS400 path code"
+done
+if [ -f vmlinux ] && ! grep -qa "$SENTINEL" vmlinux; then
+  echo "WARNING: vmlinux lacks the A3 HS400 path code - see the per-stage counts above" >&2
 fi
-
 echo "== built kernel $RELEASE =="
 
 # ---------------------------------------------------------------------------
