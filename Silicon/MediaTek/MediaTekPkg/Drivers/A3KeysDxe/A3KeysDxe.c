@@ -162,12 +162,76 @@
 #define A3_KEYS_MODE_GPIO     0x01u
 #define A3_KEYS_MODE_IOCFG    0x02u
 #define A3_KEYS_MODE_CONSOLE  0x04u
+#define A3_KEYS_MODE_CONINVAR 0x08u
 
 STATIC CONST EFI_GUID  mA3KeysVarGuid = {
   0x9c2f1b64, 0x3a7d, 0x4e51, { 0xa8, 0x1f, 0x6b, 0x0d, 0x24, 0x77, 0xc3, 0x18 }
 };
 
 STATIC UINT8  mMode = 0;
+
+//
+// Append this device path to the ConIn variable, once. EFI_DEVICE_PATH integers are the
+// device path itself, so the variable is simply the concatenation of every console-in path.
+//
+STATIC
+EFI_STATUS
+A3KeysAddToConIn (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Size;
+  UINTN       PathSize;
+  UINT8       *Buffer;
+  UINTN       Offset;
+
+  PathSize = GetDevicePathSize ((EFI_DEVICE_PATH_PROTOCOL *)&mDevicePath);
+
+  Size   = 0;
+  Status = gRT->GetVariable (L"ConIn", (EFI_GUID *)&gEfiGlobalVariableGuid,
+                             NULL, &Size, NULL);
+  if (Status == EFI_BUFFER_TOO_SMALL) {
+    Buffer = AllocatePool (Size + PathSize);
+    if (Buffer == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+    Status = gRT->GetVariable (L"ConIn", (EFI_GUID *)&gEfiGlobalVariableGuid,
+                               NULL, &Size, Buffer);
+    if (EFI_ERROR (Status)) {
+      FreePool (Buffer);
+      return Status;
+    }
+  } else if (Status == EFI_NOT_FOUND) {
+    Buffer = AllocatePool (PathSize);
+    if (Buffer == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+    Size = 0;
+  } else {
+    return Status;
+  }
+
+  // Already there?
+  for (Offset = 0; Offset + PathSize <= Size; Offset += 4) {
+    if (CompareMem (Buffer + Offset, &mDevicePath, PathSize) == 0) {
+      FreePool (Buffer);
+      return EFI_SUCCESS;
+    }
+  }
+
+  CopyMem (Buffer + Size, &mDevicePath, PathSize);
+  Size += PathSize;
+
+  Status = gRT->SetVariable (L"ConIn", (EFI_GUID *)&gEfiGlobalVariableGuid,
+                             EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                             EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+                             Size, Buffer);
+  FreePool (Buffer);
+
+  DEBUG ((DEBUG_INFO, "A3Keys: ConIn variable updated: %r\n", Status));
+  return Status;
+}
 
 STATIC
 VOID
@@ -182,14 +246,15 @@ A3KeysReadMode (
   Status = gRT->GetVariable (L"A3KeysMode", (EFI_GUID *)&mA3KeysVarGuid,
                              NULL, &Size, &Value);
   if (!EFI_ERROR (Status) && (Size == sizeof (Value))) {
-    mMode = Value & 0x07u;
+    mMode = Value & 0x0fu;
   }
 
-  DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d)\n",
+  DEBUG ((DEBUG_INFO, "A3Keys: mode 0x%x (gpio %d, iocfg %d, console %d, coninvar %d)\n",
           mMode,
           (mMode & A3_KEYS_MODE_GPIO) ? 1 : 0,
           (mMode & A3_KEYS_MODE_IOCFG) ? 1 : 0,
-          (mMode & A3_KEYS_MODE_CONSOLE) ? 1 : 0));
+          (mMode & A3_KEYS_MODE_CONSOLE) ? 1 : 0,
+          (mMode & A3_KEYS_MODE_CONINVAR) ? 1 : 0));
 }
 
 #define A3_QUEUE_LEN  16
@@ -844,6 +909,10 @@ A3KeysInitialize (
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "A3Keys: protocol install failed: %r\n", Status));
     return Status;
+  }
+
+  if ((mMode & A3_KEYS_MODE_CONINVAR) != 0) {
+    A3KeysAddToConIn ();
   }
 
 

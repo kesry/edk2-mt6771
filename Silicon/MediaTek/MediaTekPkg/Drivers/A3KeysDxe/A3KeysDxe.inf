@@ -30,6 +30,7 @@
 [Guids]
   # Declared under [Guids] in MdeModulePkg.dec:240, not [Protocols].
   gEfiConsoleInDeviceGuid
+  gEfiGlobalVariableGuid
 
 [Protocols]
   gEfiDevicePathProtocolGuid
