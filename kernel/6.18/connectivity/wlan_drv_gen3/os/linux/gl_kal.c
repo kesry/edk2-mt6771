@@ -4224,7 +4224,8 @@ UINT_32 kalFileRead(struct file *file, unsigned long long offset, unsigned char 
 	int ret;
 
 
-	ret = vfs_read(file, data, size, &offset);
+	/* [port 6.18] vfs_read/vfs_write are not exported to modules; kernel_read/kernel_write are. */
+	ret = kernel_read(file, data, size, (loff_t *)&offset);
 
 	return ret;
 }
@@ -4234,7 +4235,8 @@ UINT_32 kalFileWrite(struct file *file, unsigned long long offset, unsigned char
 	int ret;
 
 
-	ret = vfs_write(file, data, size, &offset);
+	/* [port 6.18] same as above: the exported wrapper, not the vfs helper. */
+	ret = kernel_write(file, data, size, (loff_t *)&offset);
 
 	return ret;
 }
@@ -5045,12 +5047,19 @@ BOOLEAN kalMetCheckProfilingPacket(IN P_GLUE_INFO_T prGlueInfo, IN P_NATIVE_PACK
 	return FALSE;
 }
 
+#if CFG_MET_PACKET_TRACE_SUPPORT
+/*
+ * [port 6.18] Only compiled with MET packet tracing on. kallsyms_lookup_name has not been exported
+ * since 5.7, so a module referencing it fails at modpost; the tracing switch is off for the module
+ * build (see the Makefile), which removes this with it.
+ */
 static unsigned long __read_mostly tracing_mark_write_addr;
 static inline void __mt_update_tracing_mark_write_addr(void)
 {
 	if (unlikely(tracing_mark_write_addr == 0))
 		tracing_mark_write_addr = kallsyms_lookup_name("tracing_mark_write");
 }
+#endif
 
 VOID kalMetTagPacket(IN P_GLUE_INFO_T prGlueInfo, IN P_NATIVE_PACKET prPacket, IN ENUM_TX_PROFILING_TAG_T eTag)
 {

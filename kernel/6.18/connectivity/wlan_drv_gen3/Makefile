@@ -68,7 +68,11 @@ else
     ccflags-y += -DCFG_ENABLE_GTK_FRAME_FILTER=0
 endif
 
-MTK_MET_PROFILING_SUPPORT = yes
+# [port 6.18] Off for the module build: MET packet tracing resolves tracing_mark_write through
+# kallsyms_lookup_name, which stopped being exported in 5.7 and so cannot be called from a
+# module. The feature only produces ftrace markers for profiling; disabling it changes nothing
+# else in the data path.
+MTK_MET_PROFILING_SUPPORT = no
 ifeq ($(MTK_MET_PROFILING_SUPPORT), yes)
     ccflags-y += -DCFG_MET_PACKET_TRACE_SUPPORT=1
 else
