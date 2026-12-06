@@ -59,28 +59,30 @@ if [ -f "$KB/fnnas/trim_acl_shim.ko" ]; then
   echo "== injecting fnOS ACL shim: $TRIM_ACL_KO =="
 fi
 
-# A3_USBNET_AUTO_ECM=1 installs a3-gadget-ecm / a3-usbnet-window and enables
-# a3-usbnet.service, so the gadget switches to CDC-ECM 180 s after boot.
-TRIM_ACL_KO="$TRIM_ACL_KO" A3_USBNET_AUTO_ECM=1 WORK="$WORK/fnnas" OUT="$OUT" \
+# The gadget stays on its default RNDIS + ACM (serial) configuration. The RNDIS-to-ECM
+# switch (a3-usbnet.service) existed because this port had no WiFi driver and the USB
+# link was the only network path - it is not wanted any more now that wlan0 works, and
+# neither is the gateway it installed. A3_USBNET_AUTO_ECM stays at its default of 0.
+TRIM_ACL_KO="$TRIM_ACL_KO" WORK="$WORK/fnnas" OUT="$OUT" \
   sh "$MAINLINE_DIR/fnnas/build-rootfs-fnnas.sh" "" "" "$IMG_SIZE_G"
 
 ROOT="$WORK/fnnas/rootfs"
 [ -d "$ROOT" ] || { echo "rootfs tree missing: $ROOT" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 2a. USB network switch: install, but leave it disabled
-#
-# The mainline installer copies its own a3-gadget-ecm and enables the service.
-# We want our version (it clears the old RNDIS address and installs the gateway)
-# and we want the service present but NOT enabled, so a fresh image stays on
-# RNDIS until somebody opts in with 'systemctl enable a3-usbnet'.
 # ---------------------------------------------------------------------------
-if [ -f "$ROOT/usr/local/sbin/a3-gadget-ecm" ]; then
-  install -m 0755 "$SELF_ROOT/Tools/a3-gadget-ecm.sh" "$ROOT/usr/local/sbin/a3-gadget-ecm"
-  sed -i 's/a3-usb-gadget/a3-gadget/g' "$ROOT/usr/local/sbin/a3-gadget-ecm"
-  rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/a3-usbnet.service"
-  echo "== a3-usbnet installed but NOT enabled (opt-in)"
-fi
+# 2a. no USB network switch
+#
+# a3-usbnet.service (and the a3-gadget-ecm helper behind it) is gone: it was the
+# fallback network path from before the WiFi driver worked. The gadget keeps the
+# default RNDIS + ACM configuration, so this only makes sure a leftover copy - from
+# an older build or from the mainline installer - cannot come back and flip the
+# gadget to CDC-ECM behind our back.
+# ---------------------------------------------------------------------------
+rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/a3-usbnet.service"
+rm -f "$ROOT/etc/systemd/system/a3-usbnet.service"
+rm -f "$ROOT/usr/local/sbin/a3-gadget-ecm" "$ROOT/usr/local/sbin/a3-usbnet-window"
+echo "== no USB network switch installed (RNDIS + ACM stays the default)"
 
 # ---------------------------------------------------------------------------
 # 2b. do not block the boot on a network that may not exist
@@ -208,8 +210,11 @@ cat > "$ROOT/etc/systemd/network/20-a3-usb-net.network" <<'NET'
 MACAddress=02:00:a3:00:00:02 02:00:a3:00:01:02
 
 [Network]
+# Address only: the host side of the USB link gets 10.42.1.2 on its own interface,
+# but it must not install a default route. While WiFi had no driver this gateway was
+# the only way out; now it would compete with wlan0 and send traffic down a link that
+# may not even be plugged in.
 Address=10.42.1.2/24
-Gateway=10.42.1.1
 
 [Link]
 RequiredForOnline=no
