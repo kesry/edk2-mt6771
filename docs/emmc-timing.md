@@ -950,3 +950,32 @@ Groups 707-14908 (Blocks 11583488-...)    : No Write Protection            ← p
 - 该 LK 为**完全 PC 相对寻址**：7856 个字符串探针 × 全基址扫描命中率 ≈0.9%；715 个 `movw/movt`
   常量无法反推一致基址 ⇒ **静态 xref 不可行**，定位"设 WP 的调用点"必须用 Ghidra 手工分析
   或运行时 hook
+
+### 23.7 事故记录：改分区表导致无法启动，用 `pgpt` 救回（2026-12-07）
+
+**经过**：为验证"写保护区是否由 LK 按分区表推导"，删除了 p41(`vendor`)/p42(`system`) 并在该空间重建
+了一个 swap 分区，同时调整过 `userdata` 的布局。重启后设备**卡在 logo1 后被看门狗反复重启**，
+USB 不枚举。
+
+**根因（LK 内字符串定位）**：
+
+```
+LK 文件 0xaa548:  "verify boot fail,it will power off!"
+LK 文件 0xb0236:  "Dlplatform/common/avb/libavb/avb_slot_verify.c"
+```
+
+即 **AVB 校验失败**：vbmeta 中指向 `vendor`/`system` 的描述符读不到 → LK 执行 "power off" →
+看门狗重启 → 循环。`logo` 在校验前绘制，所以表现为"卡 logo 后重启"。
+LK 另有内嵌分区表（镜像 `0xb8140`，46 条），GPT 与它不一致时也可能触发重写/校验路径。
+
+**恢复方法（已验证有效）**：刷入 **`pgpt` 分区**（MTK 的分区表分区）即可重建 GPT，设备恢复正常启动。
+比"手动用 sgdisk 重建分区项"更稳、更快。
+
+**教训（写进规则）**：
+
+1. **不要在没有 `pgpt` 镜像 / 官方固件包 / SP Flash Tool 的情况下改 GPT**；
+   `sgdisk --backup` 只能救"Linux 侧还能启动"的场景，救不了 LK 校验失败。
+2. 改任何 GPT 前先确认：手上有 `pgpt` 镜像或完整固件包，且 BROM 可进（音量上+下+插线）。
+3. **swap 永远不要放在 eMMC 保护区**（本机 = 块 671744–11583487 + `seccfg` 单独一组）：
+   用 zram（`ALGO=zstd`）或 p45 上的 LVM 卷。
+4. 新建分区前先跑 `mmc writeprotect user get`，确认目标 LBA 不在保护组内。
