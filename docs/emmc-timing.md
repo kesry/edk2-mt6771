@@ -823,3 +823,66 @@ run 948（commit `a241118`）已按上述三步核对通过：
 | `A3: HS400 DS dly1=N window A..B run=L` | DS 采样窗；`run` 是宽度，厂商要求 ≥10 |
 | `A3: HS400 tuning complete at 200000000 Hz` | 全部通过最终校验 |
 | `A3: mmc error #N: ... DAT_CRC / RSP_CRC / CMD_TMO` | 真实流量错误（2 的幂限流打印）|
+
+## 22. 看似"HS200 偶发 I/O 错误"，实为 eMMC 上电写保护区（2026-12-07 定位）
+
+### 22.1 症状
+
+长时间运行后 `/dev/mmcblk0` 上出现大量**写**失败（读正常）：
+
+```
+I/O error, dev mmcblk0, sector 1939040 op 0x1:(WRITE) flags 0x1000000 phys_seg 1
+Write-error on swap-device (179:0:1939040)
+I/O error, dev mmcblk0, sector 4639984 op 0x1:(WRITE) ...
+```
+
+同时 `dd of=/root/wtest.bin oflag=direct` 只有 983 kB/s 且 16 MB 即中断。**这不是 HS400 的问题，也与驱动无关。**
+
+### 22.2 排查过程（结论由数据排除得出）
+
+| 检查 | 结果 | 排除项 |
+|---|---|---|
+| `mmc extcsd read`: Life Time A/B | `0x04`（30–40% 用量）| 不是整盘磨损 |
+| `PRE_EOL_INFO` | `0x01`（正常）| 不是寿命耗尽 |
+| `USER_WP` / `PARTITIONS_ATTRIBUTE` / `ENH_SIZE_MULT` | `0x00` / `0` / `0` | 不是用户区写保护、无增强区 |
+| 裸读 p44 | **108 MB/s** | 读路径正常 |
+| rootfs 写 p44 | **72.8 MB/s** | **eMMC 写能力正常** |
+| 裸写 p41/p42（多个偏移、4 KiB～512 KiB）| **全部 0 字节失败** | 不是局部坏块、不是请求尺寸问题 |
+| 分区映射（p42 首扇区 vs 整盘同偏移 md5）| 相同 | 不是分区表错位 |
+| `md0` 成员 | 只有 p45 | 不是 RAID 占用 |
+| `mmc status get` | `TRANS / READY_FOR_DATA` | 卡片状态正常 |
+
+### 22.3 根因
+
+```sh
+# mmc writeprotect user get /dev/mmcblk0
+Write Protect Group size in blocks/bytes: 16384/8388608
+Groups 0-33    (Blocks 0-557055)          : No Write Protection
+Groups 34-34   (Blocks 557056-573439)     : Power-on Write Protection      ← p17
+Groups 35-40   (Blocks 573440-671743)     : No Write Protection
+Groups 41-706  (Blocks 671744-11583487)   : Power-on Write Protection      ← ★ 覆盖 p41/p42
+Groups 707-14908 (Blocks 11583488-...)    : No Write Protection            ← p43 起正常
+```
+
+- **p41（start 1916928）与 p42（start 4636672）完全落在 671744–11583487 内** → 写入被卡片拒绝
+- p44（rootfs，start 12468224）在保护区之外 → 读写正常
+- 该保护**不体现在 `USER_WP`**（那是整盘开关），所以一开始完全看不出来
+- `mmc writeprotect user set none 671744 10911744 /dev/mmcblk0` **清不掉**，重启后依旧存在 ⇒ 由 bootloader 每次开机设置（或 permanent 级）
+
+### 22.4 处置
+
+1. **p41/p42 弃用**：本来就是厂商保护区内的分区，不应作 swap
+2. `/etc/fstab` 中 p41/p42 的 swap 行删除
+3. **swap 改用 zram**（内核缺失 lzo 时用 zstd）：
+   ```sh
+   cat /sys/block/zram0/comp_algorithm        # 看支持哪些算法（方括号为当前）
+   sed -i 's/^ALGO=.*/ALGO=zstd/' /etc/default/zramswap   # zram-tools 的配置文件
+   systemctl restart zramswap && swapon --show
+   ```
+   若 `comp_algorithm` 里既无 zstd 也无 lz4，则需在 `kernel/6.18/config.fragment` 中补相应 `CONFIG_CRYPTO_*` 后再出包。
+
+### 22.5 结论
+
+- **HS200 侧没有遗留问题**：200 MHz / timing 9 / 8-bit / 1.8 V，读 108 MB/s、写 72.8 MB/s
+- 之前所有"HS200 偶发 I/O 错误"均由此写保护区导致，与 mtk-sd 驱动、HS400 试验无关
+- 教训：**在 eMMC 上新建分区/swap 前，先跑 `mmc writeprotect user get` 确认目标 LBA 未被厂商保护**
