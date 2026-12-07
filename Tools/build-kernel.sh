@@ -27,6 +27,14 @@
 # needs, built in, so a root filesystem can be mounted without an initrd.
 set -eu
 
+# Every board patch is applied with GNU patch below. A host without it used to
+# fail deep inside step 2 with "patch: not found", after the 150 MB tarball had
+# already been unpacked; say it now instead.
+command -v patch >/dev/null 2>&1 || {
+  echo "ERROR: GNU patch is not installed (it applies kernel/*/patches)" >&2
+  exit 1
+}
+
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 KVER=${KVER:-6.18.58}
 REPO=${REPO:-kesry/mainline-linux-mt6771}
@@ -164,6 +172,40 @@ if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/connectivity" ]; then
   cp -a "$VENDOR/connectivity/." "$SRC/drivers/misc/mediatek-connectivity/"
 fi
 
+# ---------------------------------------------------------------------------
+# Hardware codec stacks: the vendor android10 VPU 2.0 DSP driver and the vendor
+# VDEC/VENC driver, vendored under kernel/6.18/vpu/ together with the
+# compatibility layer that makes them build against 6.18.
+#
+# The sources are copied in here rather than shipped as a patch (they are ~9 MB
+# of vendor code); what the kernel tree itself needs is
+# kernel/6.18/patches/0003-a3-hwcodec.patch - the drivers/misc hookup and the
+# MT6771 devicetree additions.
+#
+# They are built as modules on purpose. Their probe() writes clock gates, MTCMOS
+# power domains and IOMMU ports whose sequence has not been verified on this
+# board, so they must not run at boot: a .ko only loads when someone asks for it.
+#
+# A3_HWCODEC=0 leaves both out of the build entirely.
+# ---------------------------------------------------------------------------
+A3_HWCODEC=${A3_HWCODEC:-1}
+if [ "$A3_HWCODEC" != "0" ] && [ -d "$VENDOR/vpu" ]; then
+  echo "== importing hardware codec stacks from kernel/$KDIR/vpu =="
+  rm -rf "$SRC/drivers/misc/mediatek-a3codec"
+  mkdir -p "$SRC/drivers/misc/mediatek-a3codec"
+  cp -a "$VENDOR/vpu/." "$SRC/drivers/misc/mediatek-a3codec/"
+  # A half copy builds into a kernel whose Kconfig menu exists but whose objects
+  # are missing, which shows up much later as an unrelated link error. Check the
+  # pieces the patch expects to find.
+  for f in Kconfig Makefile compat/vpu/include compat/common/include; do
+    [ -e "$SRC/drivers/misc/mediatek-a3codec/$f" ] || {
+      echo "ERROR: imported codec stack is incomplete: $f missing" >&2
+      exit 1
+    }
+  done
+  echo "   imported $(du -sh "$SRC/drivers/misc/mediatek-a3codec" | cut -f1) of vendor code + shims"
+fi
+
 DEFCFG="$SRC/arch/arm64/configs/a3_defconfig"
 if [ -f "$DEFCFG" ]; then
   sed -i 's|^CONFIG_CMDLINE_FORCE=y|# CONFIG_CMDLINE_FORCE is not set|' "$DEFCFG"
@@ -288,6 +330,16 @@ fi
     --disable MTK_WCN_CONSYS \
     --disable MTK_WCN_GEN3 \
     --disable MTK_WCN_BT_HCI
+
+# Hardware codec stacks: the directory is descended into unconditionally when the
+# parent symbol is on, so the parent has to agree with whether we imported the
+# sources at all. Both drivers stay modules (see the import block above).
+if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
+  "$SRC/scripts/config" --file "$SRC/.config" \
+      --enable MTK_A3_HWCODEC_VENDOR \
+      --module MTK_A3_VPU \
+      --module MTK_A3_VIDEOCODEC
+fi
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
 # Not embedded: cfg80211 is a module now, so it loads regulatory.db from /lib/firmware after the
@@ -305,6 +357,18 @@ grep -E "^CONFIG_CFG80211=m$" "$SRC/.config" >/dev/null \
   && echo "   CONFIG_CFG80211 as a module" \
   || { echo "ERROR: CONFIG_CFG80211 is not =m" >&2; exit 1; }
 grep -E "^CONFIG_MTK_COMBO_CHIP=" "$SRC/.config" || true
+# The codec stacks must end up as modules and must actually be selected; a typo
+# in the Kconfig hook would otherwise show up as a silently missing .ko.
+if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
+  grep -E "^CONFIG_MTK_A3_HWCODEC_VENDOR=y$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_A3_HWCODEC_VENDOR enabled" \
+    || { echo "ERROR: CONFIG_MTK_A3_HWCODEC_VENDOR did not stick" >&2; exit 1; }
+  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC; do
+    grep -E "^CONFIG_${sym}=m$" "$SRC/.config" >/dev/null \
+      && echo "   CONFIG_${sym}=m" \
+      || { echo "ERROR: CONFIG_${sym} is not =m after olddefconfig" >&2; exit 1; }
+  done
+fi
 # objcopy computes the image base from the lowest section address, and an empty
 # but allocatable .plt ends up at address 0, which makes every real section look
 # like a huge negative offset - that is what truncates Image. Dropping the section

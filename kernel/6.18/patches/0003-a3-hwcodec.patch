@@ -1,0 +1,83 @@
+From: a3 port
+Subject: [PATCH] a3: import the vendor hardware codec stacks (VPU 2.0 + VDEC/VENC)
+
+Two vendored drivers do not fit in a patch: their sources live in
+kernel/6.18/vpu/ and Tools/build-kernel.sh copies them to
+drivers/misc/mediatek-a3codec/ before the build. This patch is only what has to
+change in the kernel tree itself.
+
+  drivers/misc/Kconfig        source the stack's Kconfig, so CONFIG_MTK_A3_*
+                              exists and the menu appears under Device Drivers.
+  drivers/misc/Makefile       descend into the directory, gated on
+                              CONFIG_MTK_A3_HWCODEC_VENDOR. Because the descent
+                              is conditional, a checkout that has the patch but
+                              not the vendored tree (or a build with
+                              A3_HWCODEC=0) still builds exactly as mainline.
+
+  MT6771 DTS: reserved-memory gains a no-map region at 0x9d5f0000 (0x2a10000),
+  and vpu_core0/1 gain bin-phy-addr / bin-size pointing at it. LK loads the
+  44 MB VPU system image there before Linux starts; lk-vendor.dtb carries the
+  same two numbers for both cores. Two reasons this is not optional:
+    - without the reservation the page allocator hands that RAM out and the DSP
+      reads whatever the kernel wrote into it
+    - the vendor driver only learns where the firmware is from these two
+      properties (drivers/misc/mediatek/vpu/2.0/vpu_drv.c:1487 in the android10
+      tree); there is no request_firmware() path in that driver at all
+
+  Everything else (gpio-keys, display, storage) is untouched.
+
+--- a/drivers/misc/Kconfig	2026-12-07 17:02:41.121495091 +0800
++++ b/drivers/misc/Kconfig	2026-12-07 17:02:41.129089669 +0800
+@@ -664,3 +664,5 @@
+ endmenu
+ 
+ source "drivers/misc/mediatek-connectivity/Kconfig"
++
++source "drivers/misc/mediatek-a3codec/Kconfig"
+--- a/drivers/misc/Makefile	2026-12-07 17:02:41.125596615 +0800
++++ b/drivers/misc/Makefile	2026-12-07 17:02:41.129716371 +0800
+@@ -77,3 +77,5 @@
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ 
+ obj-y += mediatek-connectivity/
++
++obj-$(CONFIG_MTK_A3_HWCODEC_VENDOR) += mediatek-a3codec/
+--- a/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dts
+@@ -459,6 +459,18 @@
+ 		ranges;
+ 		phandle = <0x52>;
+ 
++		/* LK loads the 44 MB VPU system image here before Linux starts
++		 * (lk-vendor.dtb carries the same numbers as vpu_core0/1
++		 * bin-phy-addr / bin-size). Without a reservation the page
++		 * allocator hands this RAM out and the DSP cores read garbage;
++		 * no-map keeps it out of the linear map as well, the driver
++		 * ioremaps it for the firmware image header.
++		 */
++		vpu-binary@9d5f0000 {
++			reg = <0x00 0x9d5f0000 0x00 0x2a10000>;
++			no-map;
++		};
++
+ 		zmc-default {
+ 			compatible = "mediatek,zone_movable_cma";
+ 			size = <0x00 0xffc00000>;
+@@ -3212,6 +3224,8 @@
+ 	vpu_core0@0x19100000 {
+ 		compatible = "mediatek,vpu_core0";
+ 		reg = <0x00 0x19100000 0x00 0x94000>;
++		bin-phy-addr = <0x9d5f0000>;
++		bin-size = <0x2a10000>;
+ 		interrupts = <0x00 0x124 0x08>;
+ 		clocks = <0x42 0x24 0x42 0x25 0x42 0x26 0x42 0x27 0x4c 0x01 0x4c 0x02 0x4c 0x03 0x4d 0x01 0x4d 0x02 0x4d 0x03 0x4e 0x01 0x4e 0x07 0x4e 0x08 0x4e 0x09 0x4e 0x0a 0x4e 0x0b 0x4e 0x0c 0x4e 0x0d 0x4e 0x0e 0x4e 0x0f 0x4e 0x01 0x4e 0x02 0x4e 0x03 0x4e 0x04 0x4e 0x05 0x4e 0x06 0x42 0x6f 0x42 0x70 0x42 0x3d 0x42 0x2d 0x42 0x40 0x42 0x30 0x42 0x43 0x42 0x34 0x2f 0x0a 0x2f 0x07 0x2f 0x05 0x2f 0x04 0x2f 0x01 0x2e 0x03 0x2e 0x0e 0x2e 0x0f 0x2e 0x10 0x2e 0x11 0x2e 0x12>;
+ 		clock-names = "clk_top_dsp_sel\0clk_top_dsp1_sel\0clk_top_dsp2_sel\0clk_top_ipu_if_sel\0clk_ipu_core0_jtag_cg\0clk_ipu_core0_axi_m_cg\0clk_ipu_core0_ipu_cg\0clk_ipu_core1_jtag_cg\0clk_ipu_core1_axi_m_cg\0clk_ipu_core1_ipu_cg\0clk_ipu_adl_cabgen\0clk_ipu_conn_dap_rx_cg\0clk_ipu_conn_apb2axi_cg\0clk_ipu_conn_apb2ahb_cg\0clk_ipu_conn_ipu_cab1to2\0clk_ipu_conn_ipu1_cab1to2\0clk_ipu_conn_ipu2_cab1to2\0clk_ipu_conn_cab3to3\0clk_ipu_conn_cab2to1\0clk_ipu_conn_cab3to1_slice\0clk_ipu_conn_ipu_cg\0clk_ipu_conn_ahb_cg\0clk_ipu_conn_axi_cg\0clk_ipu_conn_isp_cg\0clk_ipu_conn_cam_adl_cg\0clk_ipu_conn_img_adl_cg\0clk_top_mmpll_d6\0clk_top_mmpll_d7\0clk_top_univpll_d3\0clk_top_syspll_d3\0clk_top_univpll_d2_d2\0clk_top_syspll_d2_d2\0clk_top_univpll_d3_d2\0clk_top_syspll_d3_d2\0clk_mmsys_gals_ipu2mm\0clk_mmsys_gals_ipu12mm\0clk_mmsys_gals_comm1\0clk_mmsys_gals_comm0\0clk_mmsys_smi_common\0mtcmos_dis\0mtcmos_vpu_top\0mtcmos_vpu_core0_dormant\0mtcmos_vpu_core0_shutdown\0mtcmos_vpu_core1_dormant\0mtcmos_vpu_core1_shutdown";
+@@ -3220,6 +3234,8 @@
+ 	vpu_core1@0x19200000 {
+ 		compatible = "mediatek,vpu_core1";
+ 		reg = <0x00 0x19200000 0x00 0x94000>;
++		bin-phy-addr = <0x9d5f0000>;
++		bin-size = <0x2a10000>;
+ 		interrupts = <0x00 0x125 0x08>;
+ 	};
+ 

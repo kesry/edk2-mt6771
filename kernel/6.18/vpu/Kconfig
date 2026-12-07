@@ -1,0 +1,58 @@
+# A3 hardware codec stacks (vendor MediaTek drivers, out of tree)
+#
+# These are not mainline drivers: they are the factory Android-10 drivers for
+# this SoC, vendored under kernel/6.18/vpu/vendor/ and compiled against 6.18
+# through the compatibility layer in kernel/6.18/vpu/compat/.
+#
+# See docs/vpu-port.md for what compiles, what only pretends to work so far, and
+# docs/vpu-port-inventory.md for where every file came from.
+#
+# The symbols are deliberately prefixed MTK_A3_ so they cannot be confused with
+# the vendor's own CONFIG_MTK_VPU_SUPPORT / CONFIG_MTK_VIDEOCODEC_DRIVER, which
+# do not exist in this tree.
+#
+# The two drivers default to =m, not =y: they are compile-ported only, and their
+# probe() writes clock, power-domain and IOMMU registers that have not been
+# verified against this board yet. Nothing runs them unless someone modprobes
+# them, so a wrong register cannot cost a boot.
+
+menu "A3 hardware codec stacks (vendor drivers)"
+
+config MTK_A3_HWCODEC_VENDOR
+	bool "MediaTek VPU / VDEC/VENC vendor stacks (MT6771)"
+	depends on ARCH_MEDIATEK
+	depends on MTK_IOMMU
+	help
+	  Platform drivers for the MT6771 video hardware and its DSP cores,
+	  taken from the factory Android-10 kernel and compiled against this
+	  tree through a compatibility layer.
+
+	  This is also the switch for descending into the driver directory, so
+	  turning it off leaves the tree exactly as mainline built it.
+
+if MTK_A3_HWCODEC_VENDOR
+
+config MTK_A3_VPU
+	tristate "VPU 2.0 DSP core (vendor driver)"
+	help
+	  Vendor VPU driver for the two DSP cores at 0x19100000 / 0x19200000.
+	  The 44 MB firmware is preloaded by LK; the devicetree nodes
+	  vpu_core0/1 describe it with bin-phy-addr / bin-size.
+
+	  This is a character-device driver (/dev/vpu) with an algorithm request
+	  queue, not a video decoder.
+
+config MTK_A3_VIDEOCODEC
+	tristate "VDEC/VENC (vendor driver)"
+	help
+	  Vendor video codec driver for the fixed-function decoder at
+	  0x16020000 and encoder at 0x17020000, exposed as /dev/VCODEC with the
+	  vendor HAL/VAL/DRV stack behind it.
+
+	  This is the driver that actually drives the video hardware on this
+	  SoC. It is not a V4L2 driver, and mainline mtk-vcodec does not know
+	  this hardware.
+
+endif
+
+endmenu
