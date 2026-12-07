@@ -72,15 +72,54 @@ patch 只放"内核树自己需要改的东西"（`drivers/misc/Kconfig`、`driv
 MT6771 设备树），源码由 `Tools/build-kernel.sh` 拷进 `drivers/misc/mediatek-a3codec/`。
 这和已经上线的 connectivity 栈是同一套做法（`kernel/6.18/connectivity/`）。
 
-### 1.1 两个栈默认以模块（`=m`）构建
+### 1.1 两个栈只以模块（`=m`）构建，随内核包一起安装、开机自动加载
 
 这两个驱动的 `probe()` 会写时钟门控、MTCMOS 电源域、IOMMU 端口。这些时序**没有在本机验证过**，
-一旦 `=y`，开机就会在没人看着的情况下动视频硬件和 DSP 电源域。所以：
+所以它们不进 `Image`：进程内的部分一律不给。
 
 ```
-CONFIG_MTK_A3_HWCODEC_VENDOR=y   只负责让内核进入这个目录
-CONFIG_MTK_A3_VPU=m              /dev/vpu，要 modprobe 才加载
-CONFIG_MTK_A3_VIDEOCODEC=m       /dev/Vcodec，要 modprobe 才加载
+CONFIG_MTK_A3_HWCODEC_VENDOR=y   只负责让内核进入这个目录（自身不编任何目标）
+CONFIG_MTK_A3_VPU=m              → a3-vpu.ko
+CONFIG_MTK_A3_VIDEOCODEC=m       → a3-videocodec.ko
+```
+
+`Tools/build-kernel.sh` 用 `scripts/config --module` 打开，并在 `olddefconfig` 之后
+**强制校验** `CONFIG_MTK_A3_VPU=m` / `CONFIG_MTK_A3_VIDEOCODEC=m`，掉了就报错退出——
+不存在"某次提交之后悄悄变成 `=y`"这种可能。CI #953 的日志里可以看到：
+
+```
+CONFIG_MTK_A3_HWCODEC_VENDOR enabled
+CONFIG_MTK_A3_VPU=m
+CONFIG_MTK_A3_VIDEOCODEC=m
+LD [M]  drivers/misc/mediatek-a3codec/a3-vpu.ko
+LD [M]  drivers/misc/mediatek-a3codec/a3-videocodec.ko
+```
+
+打包与加载走的是和 WiFi（`mt6631`/cfg80211 等）**同一条路**，不搞特殊目录：
+
+```
+build-kernel.sh: make modules_install  → bundle/lib/modules/<ver>/kernel/drivers/misc/mediatek-a3codec/*.ko
+install.sh:      cp -a lib/modules/<ver> $R/lib/modules/ + depmod -b $R <ver>
+开机:            udev 看到设备 modalias → modprobe → a3-vpu / a3-videocodec
+```
+
+之所以会被自动加载：两个驱动都带 `MODULE_DEVICE_TABLE(of, ...)`，而本机 DTS 里就有它们匹配的
+节点 —— `mediatek,vpu_core0/1`（`vpu/2.0/vpu_drv.c:122`）、`mediatek,vdec_gcon` /
+`mediatek,venc_gcon` / `mediatek,vdec` / `mediatek,venc`
+（`videocodec/mt6771/videocodec_kernel_driver.c:3396`，DTS 因为是从厂商 DTB 反编译的，
+这些节点原样保留）。`depmod` 建索引后，这是标准行为，不需要额外 `modules-load.d`。
+
+**风险（实测前请知情）**：probe 现在会自己跑到失败为止。目前最可能的停点是时钟：
+`vdec_gcon` 节点已经有 `MT_CG_VDEC`/`MT_SCP_SYS_VDE` 这些 clock-name，但主线没有 MT6771 的
+时钟/电源域驱动（§6 第 1、2 条），所以 `devm_clk_get()` 会返回 `-EPROBE_DEFER`，
+probe 推迟、不碰寄存器；等哪天时钟驱动补上，probe 就会真的开始编程 VDEC/VENC。
+在那之前如果不想让它加载：
+
+```sh
+# 临时（开机参数）
+modprobe.blacklist=a3-videocodec,a3-vpu
+# 或者装好后写一次
+printf 'blacklist a3-videocodec\nblacklist a3-vpu\n' > /etc/modprobe.d/a3codec.conf
 ```
 
 `A3_HWCODEC=0 Tools/build-kernel.sh ...` 可以整块跳过（源码不拷、符号不开、目录不下降），

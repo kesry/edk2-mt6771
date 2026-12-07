@@ -182,9 +182,14 @@ fi
 # kernel/6.18/patches/0003-a3-hwcodec.patch - the drivers/misc hookup and the
 # MT6771 devicetree additions.
 #
-# They are built as modules on purpose. Their probe() writes clock gates, MTCMOS
+# They are built as modules on purpose: their probe() writes clock gates, MTCMOS
 # power domains and IOMMU ports whose sequence has not been verified on this
-# board, so they must not run at boot: a .ko only loads when someone asks for it.
+# board, so none of it may end up inside Image. They are installed and indexed
+# like every other module, which on this board means udev autoloads them at
+# boot (both carry MODULE_DEVICE_TABLE(of, ...) and the DTS has the nodes).
+# Until the missing MT6771 clock/power-domain drivers exist, probe() stops at
+# devm_clk_get() with -EPROBE_DEFER and touches no register - see
+# docs/vpu-port.md 1.1, including how to blacklist them.
 #
 # A3_HWCODEC=0 leaves both out of the build entirely.
 # ---------------------------------------------------------------------------

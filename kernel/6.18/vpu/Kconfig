@@ -11,10 +11,15 @@
 # the vendor's own CONFIG_MTK_VPU_SUPPORT / CONFIG_MTK_VIDEOCODEC_DRIVER, which
 # do not exist in this tree.
 #
-# The two drivers default to =m, not =y: they are compile-ported only, and their
+# The two drivers are =m, never =y: they are compile-ported only, and their
 # probe() writes clock, power-domain and IOMMU registers that have not been
-# verified against this board yet. Nothing runs them unless someone modprobes
-# them, so a wrong register cannot cost a boot.
+# verified against this board yet, so none of it may end up inside Image.
+#
+# Being a module does not by itself keep them from running: both carry
+# MODULE_DEVICE_TABLE(of, ...) and this board's DTS has the matching nodes, so
+# udev autoloads them at boot. Today probe() stops at devm_clk_get() with
+# -EPROBE_DEFER because the MT6771 clock/power-domain drivers do not exist yet;
+# docs/vpu-port.md 1.1 has the risk and the way to blacklist them.
 
 menu "A3 hardware codec stacks (vendor drivers)"
 
