@@ -59,6 +59,17 @@ config MTK_A3_SCPSYS
 	  Without it, VDEC/VENC and VPU probe defer forever and their register
 	  windows read 0x00000000.
 
+config MTK_A3_GCON
+	tristate "MT6771 VDEC/VENC gcon clock gates (vendor tables)"
+	help
+	  The VDEC and VENC module clocks. The device tree has vdec_gcon and
+	  venc_gcon as clock providers but nothing in mainline registers them, so
+	  the vendored codec driver cannot resolve MT_CG_VDEC / MT_CG_VENC and the
+	  video register windows read zero even with the power domains up.
+
+	  Gate tables are copied from the vendor clk-mt6771.c and match mainline
+	  clk-mt6779-vdec.c gate for gate.
+
 config MTK_A3_VIDEOCODEC
 	tristate "VDEC/VENC (vendor driver)"
 	help

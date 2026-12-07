@@ -374,3 +374,56 @@ dmesg | grep -i "a3-videocodec\|EPROBE_DEFER"  # probe 走到哪一步
 > 另一条线上发现：`mtk-sd.c:806`（`msdc_reset_hw`）与 `mtk-sd.c:1145`（`msdc_set_mclk`）
 > 使用 `readl_poll_timeout*` 的 `timeout_us = 0`，即**永不超时**；前者在关中断状态下轮询，
 > 硬件一旦不复位就整机 stall。这是"偶发卡死"的首要嫌疑，待 pstore 证据确认后单独修。
+
+---
+
+## 9. Phase 2：VDEC/VENC 门控时钟（`a3-gcon`）
+
+设备上 `ls /sys/kernel/debug/clk/` 只有 `pg_dis/pg_vde/pg_ven`（我们的）和 `mm_smi_*` 家族，
+**没有 `MT_CG_VDEC` / `MT_CG_VENC` / `MT_CG_GALS_*`** —— 因为 DT 里 `vdec_gcon`/`venc_gcon` 是
+`#clock-cells` provider，而主线没有任何驱动注册它们。所以即使电源域起来了，VDEC/VENC 寄存器
+仍读 `0x00000000`。
+
+### 9.1 新增
+
+```
+kernel/6.18/vpu/compat/gcon/a3-gcon.c   219 行  门控 provider（新代码）
+```
+
+表来自厂商 `clk-mt6771.c`，逐条带出处：
+
+| 表 | 厂商位置 | 内容 |
+|---|---|---|
+| `a3_vdec_gates[]` | `clk-mt6771.c:1540-1578` | `VDEC_VDEC`(vdec_cken) shift0 @ regs 0x0/0x4/0x0；`VDEC_LARB1`(vdec_larb1_cken) shift0 @ 0x8/0xc/0x8 |
+| `a3_venc_gates[]` | `clk-mt6771.c:1580-1602` | `VENC_GCON_LARB` shift0、`VENC_GCON_VENC` shift4、`VENC_GCON_JPGENC` shift8，regs 0x4/0x8/0x0 |
+
+与主线 `clk-mt6779-vdec.c` 的 `vdec_clks[]` **逐个 gate 一致**（MT6771/MT6779 共用这套 VDEC/VENC 块）。
+
+### 9.2 两个设计决定
+
+1. **不用 `mtk_clk_register_gates()`**：它要求节点是 syscon regmap，并且要一个 `struct device`
+   做错误打印；而 `vdec_gcon` 这个节点**已经是 vendored 编解码驱动绑定的平台设备**，我们不能
+   再挂一个平台驱动抢它。所以自己用 `clk_hw_register()` + 复现 `mtk_clk_gate_ops_setclr_inv`
+   的语义（set 寄存器关、clear 寄存器开、status 读 1 为关）。
+2. **`module_init` 里用 `of_find_compatible_node()` 找节点并注册时钟**，不注册任何平台驱动
+   → 与厂商用 `CLK_OF_DECLARE_DRIVER` 的目的一致：provider 与 consumer 共存。模块没有
+   `module_exit`，因此不可卸载（正好避开先前 `rmmod` 导致的崩溃）。
+
+### 9.3 接线
+
+Kconfig `MTK_A3_GCON`（tristate）、Makefile `a3-gcon.o` + `compat/gcon/a3-gcon.o`、
+`build-kernel.sh` 加 `--module MTK_A3_GCON` 与 `olddefconfig` 后的校验。
+
+### 9.4 验收（下一个构建）
+
+```sh
+sudo modprobe a3-gcon
+dmesg | grep -i "a3-gcon"                      # 期望: registered N gates for ...
+ls /sys/kernel/debug/clk/ | grep -iE "vdec|venc"   # 期望: vdec_cken vdec_larb1_cken venc_larb venc_venc venc_jpgenc
+
+# 上电顺序：域 → 门控
+for c in pg_dis pg_vde pg_ven vdec_cken vdec_larb1_cken; do
+  [ -d /sys/kernel/debug/clk/$c ] && echo 1 | sudo tee /sys/kernel/debug/clk/$c/clk_prepare_enable >/dev/null
+done
+sudo busybox devmem 0x16020000 32              # ★ 期望非 0
+```

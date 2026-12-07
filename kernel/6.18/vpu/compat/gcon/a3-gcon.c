@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * A3 (MT6771) gcon clock gates: VDEC and VENC module clocks.
+ *
+ * The vendored codec driver asks for these by name before it can touch any
+ * register - MT_CG_VDEC, MT_CG_VENC, MT_CG_SMI_COMMON, MT_CG_GALS_* - and the
+ * device tree has vdec_gcon/venc_gcon as #clock-cells providers, but nothing in
+ * mainline provides them, so the requests have nothing to resolve against. On
+ * the device the clock list only had pg_dis/pg_vde/pg_ven (ours) and the
+ * mm_smi_* family, which is why the codec window still read 0x00000000 after
+ * the power domains came up.
+ *
+ * Tables below are copied from the vendor clk-mt6771.c:
+ *
+ *   vdec0_cg_regs / vdec_clks[]      clk-mt6771.c:1540-1578
+ *   venc_global_con_cg_regs / ...    clk-mt6771.c:1580-1602
+ *
+ * and they match mainline clk-mt6779-vdec.c gate for gate, which is expected:
+ * MT6771 and MT6779 share the VDEC/VENC block.
+ *
+ * Deliberately not implemented with mtk_clk_register_gates(): that helper needs
+ * the node to be a syscon regmap and takes a struct device for its error
+ * messages, neither of which fits a provider that has to exist without owning
+ * the node (the codec driver is the platform driver for vdec_gcon). The ops
+ * below reproduce mtk_clk_gate_ops_setclr_inv, which the vendor tables ask for:
+ * the set register disables, the clear register enables, and the status
+ * register reads 1 for off.
+ */
+
+#include <linux/clk-provider.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/slab.h>
+
+#include <dt-bindings/clock/mt6771-clk.h>
+
+#define A3_VDEC_NR_CLK		3
+#define A3_VENC_GCON_NR_CLK	VENC_GCON_NR_CLK
+
+struct a3_gate {
+	struct clk_hw hw;
+	void __iomem *base;
+	u32 set_off;
+	u32 clr_off;
+	u32 sta_off;
+	u32 shift;
+};
+
+static int a3_gate_enable(struct clk_hw *hw)
+{
+	struct a3_gate *g = container_of(hw, struct a3_gate, hw);
+
+	/* inverted: clearing the bit turns the clock on - clk-gate.c setclr_inv */
+	writel(BIT(g->shift), g->base + g->clr_off);
+	return 0;
+}
+
+static void a3_gate_disable(struct clk_hw *hw)
+{
+	struct a3_gate *g = container_of(hw, struct a3_gate, hw);
+
+	writel(BIT(g->shift), g->base + g->set_off);
+}
+
+static int a3_gate_is_enabled(struct clk_hw *hw)
+{
+	struct a3_gate *g = container_of(hw, struct a3_gate, hw);
+
+	return !(readl(g->base + g->sta_off) & BIT(g->shift));
+}
+
+static const struct clk_ops a3_gate_ops = {
+	.enable = a3_gate_enable,
+	.disable = a3_gate_disable,
+	.is_enabled = a3_gate_is_enabled,
+};
+
+struct a3_gate_desc {
+	int id;
+	const char *name;
+	const char *parent;
+	u32 set_off, clr_off, sta_off, shift;
+};
+
+/* clk-mt6771.c:1540-1560 - vdec0 and vdec1 register blocks */
+static const struct a3_gate_desc a3_vdec_gates[] = {
+	{ VDEC_VDEC,   "vdec_cken",      "mm_sel", 0x00, 0x04, 0x00, 0 },
+	{ VDEC_LARB1,  "vdec_larb1_cken", "mm_sel", 0x08, 0x0c, 0x08, 0 },
+};
+
+/* clk-mt6771.c:1580-1602 - one block, three gates at 0, 4 and 8 */
+static const struct a3_gate_desc a3_venc_gates[] = {
+	{ VENC_GCON_LARB,   "venc_larb",   "mm_sel", 0x04, 0x08, 0x00, 0 },
+	{ VENC_GCON_VENC,   "venc_venc",   "mm_sel", 0x04, 0x08, 0x00, 4 },
+	{ VENC_GCON_JPGENC, "venc_jpgenc", "mm_sel", 0x04, 0x08, 0x00, 8 },
+};
+
+static int a3_register_gates(struct device_node *node,
+			     const struct a3_gate_desc *descs, unsigned int n,
+			     unsigned int nr_clk)
+{
+	struct clk_hw_onecell_data *clk_data;
+	void __iomem *base;
+	unsigned int i;
+	int ret;
+
+	base = of_iomap(node, 0);
+	if (!base) {
+		pr_err("%pOF: cannot map registers\n", node);
+		return -ENOMEM;
+	}
+
+	clk_data = kzalloc(struct_size(clk_data, hws, nr_clk), GFP_KERNEL);
+	if (!clk_data) {
+		ret = -ENOMEM;
+		goto err_unmap;
+	}
+	clk_data->num = nr_clk;
+	for (i = 0; i < nr_clk; i++)
+		clk_data->hws[i] = ERR_PTR(-ENOENT);
+
+	for (i = 0; i < n; i++) {
+		const struct a3_gate_desc *d = &descs[i];
+		struct clk_init_data init = {};
+		struct a3_gate *g;
+		const char *parent = d->parent;
+
+		g = kzalloc(sizeof(*g), GFP_KERNEL);
+		if (!g) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+
+		g->base = base;
+		g->set_off = d->set_off;
+		g->clr_off = d->clr_off;
+		g->sta_off = d->sta_off;
+		g->shift = d->shift;
+
+		init.name = d->name;
+		init.ops = &a3_gate_ops;
+		init.flags = CLK_SET_RATE_PARENT;
+		init.parent_names = d->parent ? &parent : NULL;
+		init.num_parents = d->parent ? 1 : 0;
+
+		g->hw.init = &init;
+
+		ret = clk_hw_register(NULL, &g->hw);
+		if (ret) {
+			pr_err("%pOF: register %s failed %d\n", node, d->name, ret);
+			kfree(g);
+			goto err_free;
+		}
+		clk_data->hws[d->id] = &g->hw;
+	}
+
+	ret = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
+	if (ret) {
+		pr_err("%pOF: add clock provider failed %d\n", node, ret);
+		goto err_free;
+	}
+
+	pr_info("a3-gcon: registered %u gates for %pOF\n", n, node);
+	return 0;
+
+err_free:
+	for (i = 0; i < nr_clk; i++)
+		if (!IS_ERR_OR_NULL(clk_data->hws[i]))
+			kfree(container_of(clk_data->hws[i], struct a3_gate, hw));
+	kfree(clk_data);
+err_unmap:
+	iounmap(base);
+	return ret;
+}
+
+static int __init a3_gcon_init(void)
+{
+	struct device_node *np;
+	int ret;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,vdec_gcon");
+	if (np) {
+		ret = a3_register_gates(np, a3_vdec_gates,
+					ARRAY_SIZE(a3_vdec_gates), A3_VDEC_NR_CLK);
+		of_node_put(np);
+		if (ret)
+			return ret;
+	} else {
+		pr_warn("a3-gcon: no mediatek,vdec_gcon node\n");
+	}
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,venc_gcon");
+	if (np) {
+		ret = a3_register_gates(np, a3_venc_gates,
+					ARRAY_SIZE(a3_venc_gates),
+					A3_VENC_GCON_NR_CLK);
+		of_node_put(np);
+		if (ret)
+			return ret;
+	} else {
+		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
+	}
+
+	return 0;
+}
+
+/*
+ * The provider has to appear without owning the device tree node: vdec_gcon is
+ * already the platform device the vendored codec driver binds to, and a second
+ * platform driver for the same compatible would simply lose that race. Matching
+ * no node and registering the clocks ourselves keeps both alive - the codec
+ * driver keeps its device, and its devm_clk_get() finds these gates.
+ */
+module_init(a3_gcon_init);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("MT6771 VDEC/VENC gcon clock gates (vendor tables)");
