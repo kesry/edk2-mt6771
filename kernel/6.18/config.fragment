@@ -171,3 +171,30 @@ CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
 
 # md linear personality, present in 6.12.
 CONFIG_MD_LINEAR=m
+
+#
+# Hang and lockup detection.
+#
+# The board hangs occasionally (RCU stall across all CPUs, no serial console, no
+# keyboard to scroll the framebuffer). ramoops is already wired up, but a stall
+# only reaches pstore if the kernel panics, and the panic path needs a detector
+# that exists. Without these options /proc/sys/kernel/hung_task_panic,
+# softlockup_panic and hung_task_timeout_secs simply do not exist, which is
+# exactly what happened on 2026-12-07 when trying to arm the capture.
+#
+# panic_on_rcu_stall works without them (CONFIG_RCU_STALL_COMMON is already in),
+# so the RCU case could be armed; these add the other two so a hard hang with
+# interrupts off cannot slip through silently.
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=45
+CONFIG_BOOTPARAM_HUNG_TASK_PANIC=y
+CONFIG_SOFTLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=y
+CONFIG_HARDLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
+CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
+# Let the panic path write the tail of dmesg into ramoops before the reset.
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_MAGIC_SYSRQ=y
+CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1
