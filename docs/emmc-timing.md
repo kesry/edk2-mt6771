@@ -979,3 +979,69 @@ LK 另有内嵌分区表（镜像 `0xb8140`，46 条），GPT 与它不一致时
 3. **swap 永远不要放在 eMMC 保护区**（本机 = 块 671744–11583487 + `seccfg` 单独一组）：
    用 zram（`ALGO=zstd`）或 p45 上的 LVM 卷。
 4. 新建分区前先跑 `mmc writeprotect user get`，确认目标 LBA 不在保护组内。
+
+## 24. HS400 达成（2026-12-07，rev 36 / CI run #955）
+
+### 24.1 结果
+
+```
+# cat /sys/kernel/debug/mmc0/ios
+clock:          200000000 Hz
+actual clock:   200000000 Hz
+bus mode:       2 (push-pull)
+bus width:      3 (8 bits)
+timing spec:    10 (mmc HS400)        ← ★
+signal voltage: 1 (1.80 V)
+driver type:    0 (driver type B)
+```
+
+```
+# dmesg | grep "A3:"
+A3: HS400 data path configured (vendor autok_path_sel + init_hs400)
+A3: HS400 cmd edge=0 dly=13 (rise 13, fall 22)
+A3: HS400 dat pad delay parked at 0
+A3: HS400 DS dly1=11 window 1..20 run=20
+A3: HS400 tuning complete at 200000000 Hz
+```
+
+实测吞吐（`dd if=/dev/mmcblk0p44 of=/dev/null bs=1M count=512 iflag=direct`）：
+
+| 模式 | 读速度 |
+|---|---|
+| HS200 @200 MHz | 108 MB/s |
+| **HS400 @200 MHz** | **184 MB/s（+70%）** |
+
+### 24.2 达成的关键（对应第 19–21 章的分析）
+
+1. **按厂商 autok 顺序重写调优**：`autok_path_sel` → 清 TXSKEW_SEL → `init_hs400` →
+   TX 平台值（全 0，不扫描）→ CMD 双沿扫描（64 tap × 10 次 CMD13，取延迟小的一沿）→
+   `DLY3 = ds_dly3_hs400 = 20`（固定，不扫描）→ DAT pad delay 走到第一个失败 tap →
+   DS DLY1 扫 0..31（5 次 CMD8）取最宽窗口中心
+2. **CMD RX 延时写到 `EMMC_TOP_CMD`(0x11f50000+0x04)**，DS 延时写到
+   **`TOP_EMMC50_PAD_DS_TUNE`(0x11f50000+0x0c)** —— 第 20 章指出的两个寄存器错误已修正
+3. **`MSDC_CFG.START_BIT = 2`（rising+falling）**，仅 HS400 时有效
+4. pad drive strength `0x44444` 与厂商 `DRV0` 一致；`needs_top_base` 兼容标记让驱动能访问 top 块
+5. 移除所有自创逻辑（TX 扫描、DLY3 扫描、逐 lane 微调、自适应 nudging、64 KiB 上限）
+
+### 24.3 观测到的"预期内错误"
+
+调优扫描期间 dmesg 会有若干：
+
+```
+A3: mmc error #1/#2/#4/#8: cmd_err=-110 data_err=0 host_error=0x2     (-110 = ETIMEDOUT，CMD13 探针)
+A3: mmc error #16: cmd_err=-84 data_err=-84 host_error=0x5            (-84 = EILSEQ，边界探针)
+A3: mmc error #32/#64: host_error=0x1 / 0x4                           (CMD/DAT CRC，扫到窗口外)
+```
+
+这些是"找边界"必然产生的失败，**不代表不稳定**；判定标准是最终 `tuning complete` 且
+`ios` 显示 `timing spec 10 (mmc HS400)`。
+
+### 24.4 复现步骤（重要，避免以后再走弯路）
+
+1. 用 CI 产物 `kernel-boot-<run>` 里的 **ESP 镜像整块写** `cache`(p43)：
+   `dd if=esp-dvd-<run>.img of=/dev/mmcblk0p43 bs=1M conv=fsync`
+2. **删掉/改名 rootfs 里的 `/boot/Image` 与 `/boot/a3.dtb`**，否则 GRUB 的 A 项会优先用
+   老内核（`search --file --set=root /boot/Image`），导致"内核与 DTB 不配套"的假故障
+3. `p44` 的 PARTUUID 必须等于 grub.cfg 里硬编码的 `6fce83a6-5273-4748-1145-c205ebb4b8ad`：
+   `sgdisk --partition-guid=44:6fce83a6-5273-4748-1145-c205ebb4b8ad /dev/mmcblk0`
+4. 校验：`cat /sys/kernel/debug/mmc0/ios` 里 `timing spec: 10 (mmc HS400)`
