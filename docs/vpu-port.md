@@ -351,3 +351,26 @@ ls /sys/bus/platform/devices/*scpsys*/        # 有 driver 软链接
 sudo busybox devmem 0x16020000 32             # 应变成非 0（VDEC 可访问）
 dmesg | grep -i "a3-videocodec\|EPROBE_DEFER"  # probe 走到哪一步
 ```
+
+### 8.5 首次上机结果与修正（2026-12-07，构建 #959）
+
+| 观察 | 结论 |
+|---|---|
+| `a3_scpsys` / `a3_videocodec` 模块都加载了 | ✅ 打包/自动加载链路正常 |
+| `/dev/Vcodec`、`/dev/Vcodec2` 都存在 | ✅ 厂商字符设备注册成功（启动时那条 `-EEXIST` 是两个节点同名注册重试的噪音，不致命）|
+| `scpsys@10001000` 节点在活动 DT 里，compatible = `mediatek,scpsys`，reg 96 字节 = 6 段 | ✅ DT 侧不需要改 |
+| 平台设备 `10001000.scpsys` 存在，但没有 driver 软链接 | ❌ probe 没成功 |
+| `mmc`-style 手动 bind 后 dmesg：`error -EBUSY: can't request region for resource [mem 0x10001000-0x10001fff]`、`reg[0] infracfg` | ← **根因** |
+| `devmem 0x16020000` 仍 `0x00000000` | 符合预期（域从未上电）|
+
+**根因**：`devm_platform_ioremap_resource()` 会**独占**申请的地址区间，而 `reg[0] = 0x10001000`
+已被主线的 `10001000.infracfg_ao` 驱动占用、`reg[5] = 0x14019000` 属于 SMI 驱动 → `-EBUSY`。
+厂商驱动用的是 `of_iomap()`（只映射、不申请）。
+
+**修正**：新增 `a3_map_reg()`，改用 `devm_ioremap()`（与厂商语义一致），并在注释里写明这个取舍：
+我们确实会在别人也映射的窗口里写几个 MTCMOS/总线保护寄存器，偏移都在表中固定列出，
+主线驱动在本 SoC 上不使用这些偏移。
+
+> 另一条线上发现：`mtk-sd.c:806`（`msdc_reset_hw`）与 `mtk-sd.c:1145`（`msdc_set_mclk`）
+> 使用 `readl_poll_timeout*` 的 `timeout_us = 0`，即**永不超时**；前者在关中断状态下轮询，
+> 硬件一旦不复位就整机 stall。这是"偶发卡死"的首要嫌疑，待 pstore 证据确认后单独修。

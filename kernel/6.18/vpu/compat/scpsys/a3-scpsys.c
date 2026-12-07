@@ -420,6 +420,39 @@ static const struct a3_pg_desc a3_pg_descs[] = {
 #define A3_PG_NUM ARRAY_SIZE(a3_pg_descs)
 
 
+/*
+ * Map a DT reg window without claiming it.
+ *
+ * devm_platform_ioremap_resource() is the right call for a driver that owns its
+ * registers, but this one does not: reg[0] (0x10001000) belongs to the mainline
+ * infracfg_ao driver, and reg[5] (0x14019000) to the SMI driver, so requesting
+ * the regions fails the probe with -EBUSY - which is exactly what the device
+ * reported on 2026-12-07:
+ *
+ *     a3-scpsys 10001000.scpsys: error -EBUSY: can't request region for
+ *         resource [mem 0x10001000-0x10001fff]
+ *
+ * The vendor driver maps these windows with of_iomap(), which does not request
+ * the region either, so this keeps the vendor semantics. The consequence is
+ * real and is accepted deliberately: we write a few MTCMOS and bus-protect
+ * registers inside windows that another driver maps too. Every write is
+ * confined to the offsets listed above, none of which the mainline drivers use
+ * for anything else on this SoC.
+ */
+static void __iomem *a3_map_reg(struct platform_device *pdev, int idx,
+				const char *what)
+{
+	struct resource *res;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, idx);
+	if (!res) {
+		dev_err(&pdev->dev, "reg[%d] %s missing from DT\n", idx, what);
+		return ERR_PTR(-ENODEV);
+	}
+
+	return devm_ioremap(&pdev->dev, res->start, resource_size(res));
+}
+
 static int a3_scpsys_probe(struct platform_device *pdev)
 {
 	struct a3_scpsys *s;
@@ -448,15 +481,15 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 	s->onecell->num = SCP_NR_SYSS;
 
 	/* Same reg order as the vendor node: clk-mt6771-pg.c:4085 get_reg(node, N) */
-	s->infra = devm_platform_ioremap_resource(pdev, 0);
+	s->infra = a3_map_reg(pdev, 0, "infracfg");
 	if (IS_ERR(s->infra))
 		return dev_err_probe(&pdev->dev, PTR_ERR(s->infra), "reg[0] infracfg\n");
 
-	s->spm = devm_platform_ioremap_resource(pdev, 1);
+	s->spm = a3_map_reg(pdev, 1, "spm");
 	if (IS_ERR(s->spm))
 		return dev_err_probe(&pdev->dev, PTR_ERR(s->spm), "reg[1] spm\n");
 
-	s->smi = devm_platform_ioremap_resource(pdev, 5);
+	s->smi = a3_map_reg(pdev, 5, "smi common");
 	if (IS_ERR(s->smi))
 		return dev_err_probe(&pdev->dev, PTR_ERR(s->smi), "reg[5] smi common\n");
 
