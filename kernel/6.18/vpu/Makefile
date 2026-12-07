@@ -16,6 +16,9 @@ a3-vpu-y := vendor/vpu/2.0/vpu_drv.o \
             vendor/vpu/mt6771/vpu_reg.o \
             vendor/vpu/mt6771/vpu_profile.o
 
+obj-$(CONFIG_MTK_A3_SCPSYS) += a3-scpsys.o
+a3-scpsys-y := compat/scpsys/a3-scpsys.o
+
 obj-$(CONFIG_MTK_A3_VIDEOCODEC) += a3-videocodec.o
 a3-videocodec-y := vendor/videocodec/videocodec_kernel.o \
                    vendor/videocodec/mt6771/videocodec_kernel_driver.o \
@@ -36,6 +39,7 @@ include $(src)/compat/videocodec/objs.inc
 ccflags-y += -I$(src)/compat/vpu/include
 ccflags-y += -I$(src)/compat/videocodec/include
 ccflags-y += -I$(src)/compat/common/include
+ccflags-y += -I$(src)/compat/scpsys/include
 ccflags-y += -I$(src)/vendor/vpu/2.0
 ccflags-y += -I$(src)/vendor/vpu/mt6771
 ccflags-y += -I$(src)/vendor/videocodec

@@ -202,7 +202,7 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$VENDOR/vpu" ]; then
   # A half copy builds into a kernel whose Kconfig menu exists but whose objects
   # are missing, which shows up much later as an unrelated link error. Check the
   # pieces the patch expects to find.
-  for f in Kconfig Makefile compat/vpu/include compat/common/include; do
+  for f in Kconfig Makefile compat/vpu/include compat/common/include compat/scpsys/include; do
     [ -e "$SRC/drivers/misc/mediatek-a3codec/$f" ] || {
       echo "ERROR: imported codec stack is incomplete: $f missing" >&2
       exit 1
@@ -343,7 +343,8 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
   "$SRC/scripts/config" --file "$SRC/.config" \
       --enable MTK_A3_HWCODEC_VENDOR \
       --module MTK_A3_VPU \
-      --module MTK_A3_VIDEOCODEC
+      --module MTK_A3_VIDEOCODEC \
+      --module MTK_A3_SCPSYS
 fi
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
@@ -368,7 +369,7 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
   grep -E "^CONFIG_MTK_A3_HWCODEC_VENDOR=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_HWCODEC_VENDOR enabled" \
     || { echo "ERROR: CONFIG_MTK_A3_HWCODEC_VENDOR did not stick" >&2; exit 1; }
-  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC; do
+  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC MTK_A3_SCPSYS; do
     grep -E "^CONFIG_${sym}=m$" "$SRC/.config" >/dev/null \
       && echo "   CONFIG_${sym}=m" \
       || { echo "ERROR: CONFIG_${sym} is not =m after olddefconfig" >&2; exit 1; }

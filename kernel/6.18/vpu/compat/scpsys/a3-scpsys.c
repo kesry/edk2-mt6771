@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * A3 (MT6771) scpsys clock provider: MTCMOS power gates as clocks.
+ *
+ * Why a clock provider and not power-domains: the vendor device tree models
+ * every subsystem as a clock of the "mediatek,scpsys" node
+ *
+ *     vdec_gcon { clocks = <&scpsys SCP_SYS_DIS>, <&scpsys SCP_SYS_VDE>, ...
+ *                 clock-names = "MT_SCP_SYS_DIS", "MT_SCP_SYS_VDE", ... }
+ *
+ * and the vendored drivers do devm_clk_get("MT_SCP_SYS_VDE") followed by
+ * clk_prepare_enable(). So for this board "enable the clock" IS "power the
+ * domain on", and the mainline power-domain model does not fit the DTS we
+ * inherited from LK.
+ *
+ * Every register offset, mask and sequence step below is copied from the
+ * vendor driver kept verbatim in ../../vendor/scpsys/clk-mt6771-pg.c; the
+ * comments give the line the value came from. Nothing here is invented.
+ *
+ * The one deliberate deviation: the vendor waits in unbounded busy loops
+ * (`while (spm_read(...) & mask) ;`) because that kernel has a watchdog. Here
+ * the same waits are bounded and return -ETIMEDOUT, because a module that
+ * hangs the boot would take the whole device down - see the waits below.
+ *
+ * Covered in this phase: DIS, VDE, VEN - what VDEC and VENC need.
+ * VPU_TOP / CORE0 / CORE1 are declared in the table but intentionally not
+ * registered yet: nothing consumes them until the VPU stack is brought up, and
+ * an unused power sequence that nobody has reviewed is a risk with no upside.
+ */
+
+#include <linux/clk-provider.h>
+#include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+
+#include <dt-bindings/clock/mt6771-clk.h>
+
+/* Power control bits - clk-mt6771-pg.c:251-255 */
+#define PWR_RST_B	BIT(0)
+#define PWR_ISO		BIT(1)
+#define PWR_ON		BIT(2)
+#define PWR_ON_2ND	BIT(3)
+#define PWR_CLK_DIS	BIT(4)
+
+/* clk-mt6771-pg.c:102-103 */
+#define STA_POWER_DOWN	0
+#define STA_POWER_ON	1
+
+/* SPM registers, offset into DT reg[1] (0x10006000) - clk-mt6771-pg.c:168-178 */
+#define SPM_PWR_STATUS		0x0180
+#define SPM_PWR_STATUS_2ND	0x0184
+#define SPM_VDE_PWR_CON		0x0300
+#define SPM_VEN_PWR_CON		0x0304
+#define SPM_DIS_PWR_CON		0x030C
+
+/* INFRA_AO registers, offset into DT reg[0] (0x10001000) - clk-mt6771-pg.c:198-208 */
+#define INFRA_TOPAXI_PROTECTEN		0x0220
+#define INFRA_TOPAXI_PROTECTEN_STA1	0x0228
+#define INFRA_TOPAXI_PROTECTEN_1	0x0250
+#define INFRA_TOPAXI_PROTECTEN_STA1_1	0x0258
+#define INFRA_TOPAXI_PROTECTEN_SET	0x02A0
+#define INFRA_TOPAXI_PROTECTEN_CLR	0x02A4
+#define INFRA_TOPAXI_PROTECTEN_1_SET	0x02A8
+#define INFRA_TOPAXI_PROTECTEN_1_CLR	0x02AC
+
+/* SMI_COMMON registers, offset into DT reg[5] (0x14019000) - clk-mt6771-pg.c:233-235 */
+#define SMI_COMMON_SMI_CLAMP		0x03C0
+#define SMI_COMMON_SMI_CLAMP_SET	0x03C4
+#define SMI_COMMON_SMI_CLAMP_CLR	0x03C8
+
+/* bus protect masks - clk-mt6771-pg.c:273-284, 315, 369-370 */
+#define DIS_PROT_STEP1_0_MASK	(BIT(16) | BIT(17))
+#define DIS_PROT_STEP2_0_MASK	(BIT(10) | BIT(11))
+#define DIS_PROT_STEP2_1_MASK	(BIT(0) | BIT(1) | BIT(2) | BIT(3) | \
+				 BIT(4) | BIT(5) | BIT(6) | BIT(7))
+#define VEN_PROT_STEP2_0_MASK	BIT(1)
+#define VDE_PROT_STEP2_0_MASK	BIT(7)
+
+/* power status masks - clk-mt6771-pg.c:376, 387, 396 */
+#define DIS_PWR_STA_MASK	BIT(3)
+#define VEN_PWR_STA_MASK	BIT(21)
+#define VDE_PWR_STA_MASK	BIT(31)
+
+/* SRAM power-down bits - clk-mt6771-pg.c:422-424, 444-449, 482-484 */
+#define DIS_SRAM_PDN		BIT(8)
+#define DIS_SRAM_PDN_ACK	BIT(12)
+#define DIS_SRAM_PDN_ACK_BIT0	BIT(12)
+#define VEN_SRAM_PDN		(0xF << 8)
+#define VEN_SRAM_PDN_ACK	(0xF << 12)
+#define VEN_SRAM_PDN_ACK_BIT0	BIT(12)
+#define VEN_SRAM_PDN_ACK_BIT1	BIT(13)
+#define VEN_SRAM_PDN_ACK_BIT2	BIT(14)
+#define VEN_SRAM_PDN_ACK_BIT3	BIT(15)
+#define VDE_SRAM_PDN		BIT(8)
+#define VDE_SRAM_PDN_ACK	BIT(12)
+#define VDE_SRAM_PDN_ACK_BIT0	BIT(12)
+
+/* Upper bound for one wait. The vendor loops forever; this does not. */
+#define A3_PG_WAIT_US		100
+#define A3_PG_WAIT_MAX_US	(5 * USEC_PER_MSEC)
+
+struct a3_scpsys {
+	struct device *dev;
+	struct clk_hw_onecell_data *onecell;
+	void __iomem *infra;	/* reg[0] 0x10001000 */
+	void __iomem *spm;	/* reg[1] 0x10006000 */
+	void __iomem *smi;	/* reg[5] 0x14019000 */
+	struct mutex lock;
+};
+
+struct a3_pg {
+	struct clk_hw hw;
+	struct a3_scpsys *sys;
+	int (*ctrl)(struct a3_scpsys *sys, int state);
+};
+
+static struct a3_scpsys *a3_sys;
+
+static inline u32 reg_read(void __iomem *base, u32 off)
+{
+	return readl(base + off);
+}
+
+static inline void reg_write(void __iomem *base, u32 off, u32 val)
+{
+	writel(val, base + off);
+}
+
+/*
+ * Bounded versions of the vendor's open-coded busy waits.
+ *
+ * Vendor: `while ((spm_read(REG) & MASK) != MASK) ;`  (clk-mt6771-pg.c:3134 etc)
+ * Here: the same condition with a timeout, so a domain that refuses to change
+ * state shows up as a failed probe instead of a hung CPU.
+ */
+#define WAIT_SET(base, off, mask)					\
+	do {								\
+		unsigned int _us = 0;					\
+		while ((reg_read(base, off) & (mask)) != (mask)) {	\
+			if (_us >= A3_PG_WAIT_MAX_US)			\
+				return -ETIMEDOUT;			\
+			udelay(A3_PG_WAIT_US);				\
+			_us += A3_PG_WAIT_US;				\
+		}							\
+	} while (0)
+
+#define WAIT_CLR(base, off, mask)					\
+	do {								\
+		unsigned int _us = 0;					\
+		while (reg_read(base, off) & (mask)) {			\
+			if (_us >= A3_PG_WAIT_MAX_US)			\
+				return -ETIMEDOUT;			\
+			udelay(A3_PG_WAIT_US);				\
+			_us += A3_PG_WAIT_US;				\
+		}							\
+	} while (0)
+
+/* ------------------------------------------------------------------ VDE ---
+ * Copied from spm_mtcmos_ctrl_vde(), clk-mt6771-pg.c:3124.
+ */
+static int a3_mtcmos_vde(struct a3_scpsys *s, int state)
+{
+	u32 v;
+
+	if (state == STA_POWER_DOWN) {
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_SET, VDE_PROT_STEP2_0_MASK);
+		WAIT_SET(s->smi, SMI_COMMON_SMI_CLAMP, VDE_PROT_STEP2_0_MASK);
+
+		reg_write(s->spm, SPM_VDE_PWR_CON,
+			  reg_read(s->spm, SPM_VDE_PWR_CON) | VDE_SRAM_PDN);
+		WAIT_SET(s->spm, SPM_VDE_PWR_CON, VDE_SRAM_PDN_ACK);
+
+		v = reg_read(s->spm, SPM_VDE_PWR_CON);
+		v |= PWR_ISO;
+		v |= PWR_CLK_DIS;
+		v &= ~PWR_RST_B;
+		v &= ~PWR_ON;
+		v &= ~PWR_ON_2ND;
+		reg_write(s->spm, SPM_VDE_PWR_CON, v);
+
+		WAIT_CLR(s->spm, SPM_PWR_STATUS, VDE_PWR_STA_MASK);
+		WAIT_CLR(s->spm, SPM_PWR_STATUS_2ND, VDE_PWR_STA_MASK);
+	} else {
+		v = reg_read(s->spm, SPM_VDE_PWR_CON);
+		v |= PWR_ON;
+		v |= PWR_ON_2ND;
+		reg_write(s->spm, SPM_VDE_PWR_CON, v);
+
+		WAIT_SET(s->spm, SPM_PWR_STATUS, VDE_PWR_STA_MASK);
+		WAIT_SET(s->spm, SPM_PWR_STATUS_2ND, VDE_PWR_STA_MASK);
+
+		v = reg_read(s->spm, SPM_VDE_PWR_CON);
+		v &= ~PWR_CLK_DIS;
+		v &= ~PWR_ISO;
+		v |= PWR_RST_B;
+		v &= ~BIT(8);
+		reg_write(s->spm, SPM_VDE_PWR_CON, v);
+
+		WAIT_CLR(s->spm, SPM_VDE_PWR_CON, VDE_SRAM_PDN_ACK_BIT0);
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_CLR, VDE_PROT_STEP2_0_MASK);
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ VEN ---
+ * Copied from spm_mtcmos_ctrl_ven(), clk-mt6771-pg.c:1468.
+ * The vendor releases the four SRAM banks one at a time, each followed by its
+ * own ack wait; the order is kept.
+ */
+static int a3_mtcmos_ven(struct a3_scpsys *s, int state)
+{
+	u32 v;
+
+	if (state == STA_POWER_DOWN) {
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_SET, VEN_PROT_STEP2_0_MASK);
+		WAIT_SET(s->smi, SMI_COMMON_SMI_CLAMP, VEN_PROT_STEP2_0_MASK);
+
+		reg_write(s->spm, SPM_VEN_PWR_CON,
+			  reg_read(s->spm, SPM_VEN_PWR_CON) | VEN_SRAM_PDN);
+		WAIT_SET(s->spm, SPM_VEN_PWR_CON, VEN_SRAM_PDN_ACK);
+
+		v = reg_read(s->spm, SPM_VEN_PWR_CON);
+		v |= PWR_ISO;
+		v |= PWR_CLK_DIS;
+		v &= ~PWR_RST_B;
+		v &= ~PWR_ON;
+		v &= ~PWR_ON_2ND;
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+
+		WAIT_CLR(s->spm, SPM_PWR_STATUS, VEN_PWR_STA_MASK);
+		WAIT_CLR(s->spm, SPM_PWR_STATUS_2ND, VEN_PWR_STA_MASK);
+	} else {
+		v = reg_read(s->spm, SPM_VEN_PWR_CON);
+		v |= PWR_ON;
+		v |= PWR_ON_2ND;
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+
+		WAIT_SET(s->spm, SPM_PWR_STATUS, VEN_PWR_STA_MASK);
+		WAIT_SET(s->spm, SPM_PWR_STATUS_2ND, VEN_PWR_STA_MASK);
+
+		v = reg_read(s->spm, SPM_VEN_PWR_CON);
+		v &= ~PWR_CLK_DIS;
+		v &= ~PWR_ISO;
+		v |= PWR_RST_B;
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+
+		/* one bank at a time, ack after each - clk-mt6771-pg.c:1534-1565 */
+		v = reg_read(s->spm, SPM_VEN_PWR_CON) & ~BIT(8);
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+		WAIT_CLR(s->spm, SPM_VEN_PWR_CON, VEN_SRAM_PDN_ACK_BIT0);
+
+		v = reg_read(s->spm, SPM_VEN_PWR_CON) & ~BIT(9);
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+		WAIT_CLR(s->spm, SPM_VEN_PWR_CON, VEN_SRAM_PDN_ACK_BIT1);
+
+		v = reg_read(s->spm, SPM_VEN_PWR_CON) & ~BIT(10);
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+		WAIT_CLR(s->spm, SPM_VEN_PWR_CON, VEN_SRAM_PDN_ACK_BIT2);
+
+		v = reg_read(s->spm, SPM_VEN_PWR_CON) & ~BIT(11);
+		reg_write(s->spm, SPM_VEN_PWR_CON, v);
+		WAIT_CLR(s->spm, SPM_VEN_PWR_CON, VEN_SRAM_PDN_ACK_BIT3);
+
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_CLR, VEN_PROT_STEP2_0_MASK);
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ DIS ---
+ * Copied from spm_mtcmos_ctrl_dis(), clk-mt6771-pg.c:881.
+ * DIS is the parent of VEN and VDE; it is the only one that also uses the
+ * INFRA_TOPAXI protect registers.
+ */
+static int a3_mtcmos_dis(struct a3_scpsys *s, int state)
+{
+	u32 v;
+
+	if (state == STA_POWER_DOWN) {
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_1_SET,
+			  DIS_PROT_STEP1_0_MASK);
+		WAIT_SET(s->infra, INFRA_TOPAXI_PROTECTEN_STA1_1,
+			 DIS_PROT_STEP1_0_MASK);
+
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_SET,
+			  DIS_PROT_STEP2_0_MASK);
+		WAIT_SET(s->infra, INFRA_TOPAXI_PROTECTEN_STA1,
+			 DIS_PROT_STEP2_0_MASK);
+
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_SET,
+			  DIS_PROT_STEP2_1_MASK);
+		WAIT_SET(s->smi, SMI_COMMON_SMI_CLAMP, DIS_PROT_STEP2_1_MASK);
+
+		reg_write(s->spm, SPM_DIS_PWR_CON,
+			  reg_read(s->spm, SPM_DIS_PWR_CON) | DIS_SRAM_PDN);
+		WAIT_SET(s->spm, SPM_DIS_PWR_CON, DIS_SRAM_PDN_ACK);
+
+		v = reg_read(s->spm, SPM_DIS_PWR_CON);
+		v |= PWR_ISO;
+		v |= PWR_CLK_DIS;
+		v &= ~PWR_RST_B;
+		v &= ~PWR_ON;
+		v &= ~PWR_ON_2ND;
+		reg_write(s->spm, SPM_DIS_PWR_CON, v);
+
+		WAIT_CLR(s->spm, SPM_PWR_STATUS, DIS_PWR_STA_MASK);
+		WAIT_CLR(s->spm, SPM_PWR_STATUS_2ND, DIS_PWR_STA_MASK);
+	} else {
+		v = reg_read(s->spm, SPM_DIS_PWR_CON);
+		v |= PWR_ON;
+		v |= PWR_ON_2ND;
+		reg_write(s->spm, SPM_DIS_PWR_CON, v);
+
+		WAIT_SET(s->spm, SPM_PWR_STATUS, DIS_PWR_STA_MASK);
+		WAIT_SET(s->spm, SPM_PWR_STATUS_2ND, DIS_PWR_STA_MASK);
+
+		v = reg_read(s->spm, SPM_DIS_PWR_CON);
+		v &= ~PWR_CLK_DIS;
+		v &= ~PWR_ISO;
+		v |= PWR_RST_B;
+		reg_write(s->spm, SPM_DIS_PWR_CON, v);
+
+		v = reg_read(s->spm, SPM_DIS_PWR_CON) & ~BIT(8);
+		reg_write(s->spm, SPM_DIS_PWR_CON, v);
+		WAIT_CLR(s->spm, SPM_DIS_PWR_CON, DIS_SRAM_PDN_ACK_BIT0);
+
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_CLR,
+			  DIS_PROT_STEP2_0_MASK);
+		reg_write(s->smi, SMI_COMMON_SMI_CLAMP_CLR,
+			  DIS_PROT_STEP2_1_MASK);
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_1_CLR,
+			  DIS_PROT_STEP1_0_MASK);
+	}
+	return 0;
+}
+
+/* -------------------------------------------------------------- clk ops --- */
+
+static int a3_pg_enable(struct clk_hw *hw)
+{
+	struct a3_pg *pg = container_of(hw, struct a3_pg, hw);
+	struct a3_scpsys *s = pg->sys;
+	int ret;
+
+	mutex_lock(&s->lock);
+	ret = pg->ctrl(s, STA_POWER_ON);
+	mutex_unlock(&s->lock);
+
+	if (ret)
+		dev_err(s->dev, "%s: power on failed %d\n",
+			clk_hw_get_name(hw), ret);
+	return ret;
+}
+
+static void a3_pg_disable(struct clk_hw *hw)
+{
+	struct a3_pg *pg = container_of(hw, struct a3_pg, hw);
+	struct a3_scpsys *s = pg->sys;
+	int ret;
+
+	mutex_lock(&s->lock);
+	ret = pg->ctrl(s, STA_POWER_DOWN);
+	mutex_unlock(&s->lock);
+
+	if (ret)
+		dev_err(s->dev, "%s: power off failed %d\n",
+			clk_hw_get_name(hw), ret);
+}
+
+/*
+ * Report "enabled" from the hardware status register rather than from a
+ * software flag: the whole point of this provider is to tell the drivers
+ * whether the domain is really up.
+ */
+static int a3_pg_is_enabled(struct clk_hw *hw)
+{
+	struct a3_pg *pg = container_of(hw, struct a3_pg, hw);
+	struct a3_scpsys *s = pg->sys;
+	u32 mask;
+
+	if (pg->ctrl == a3_mtcmos_dis)
+		mask = DIS_PWR_STA_MASK;
+	else if (pg->ctrl == a3_mtcmos_ven)
+		mask = VEN_PWR_STA_MASK;
+	else
+		mask = VDE_PWR_STA_MASK;
+
+	return !!(reg_read(s->spm, SPM_PWR_STATUS) & mask);
+}
+
+static const struct clk_ops a3_pg_ops = {
+	.enable = a3_pg_enable,
+	.disable = a3_pg_disable,
+	.is_enabled = a3_pg_is_enabled,
+};
+
+struct a3_pg_desc {
+	int id;			/* DT binding id, see mt6771-clk.h */
+	const char *name;
+	const char *parent;
+	int (*ctrl)(struct a3_scpsys *sys, int state);
+};
+
+/*
+ * Only the three subsystems VDEC/VENC need. The vendor table
+ * (clk-mt6771-pg.c:3897) also has VPU_TOP and the two VPU cores, plus MFG, ISP,
+ * CAM, AUDIO, MD1 and CONN; they are left out on purpose - see the file header.
+ */
+static const struct a3_pg_desc a3_pg_descs[] = {
+	{ SCP_SYS_DIS, "pg_dis", NULL,     a3_mtcmos_dis },
+	{ SCP_SYS_VEN, "pg_ven", "pg_dis", a3_mtcmos_ven },
+	{ SCP_SYS_VDE, "pg_vde", "pg_dis", a3_mtcmos_vde },
+};
+
+#define A3_PG_NUM ARRAY_SIZE(a3_pg_descs)
+
+
+static int a3_scpsys_probe(struct platform_device *pdev)
+{
+	struct a3_scpsys *s;
+	struct clk_hw *hw;
+	int i, ret;
+
+	if (a3_sys)
+		return -EBUSY;
+
+	s = devm_kzalloc(&pdev->dev, sizeof(*s), GFP_KERNEL);
+	if (!s)
+		return -ENOMEM;
+
+	s->dev = &pdev->dev;
+	mutex_init(&s->lock);
+
+	/*
+	 * 6.18 made hws[] a flexible array member (it used to be a pointer), so
+	 * the table has to be allocated rather than statically initialised.
+	 */
+	s->onecell = devm_kzalloc(&pdev->dev,
+				  struct_size(s->onecell, hws, SCP_NR_SYSS),
+				  GFP_KERNEL);
+	if (!s->onecell)
+		return -ENOMEM;
+	s->onecell->num = SCP_NR_SYSS;
+
+	/* Same reg order as the vendor node: clk-mt6771-pg.c:4085 get_reg(node, N) */
+	s->infra = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(s->infra))
+		return dev_err_probe(&pdev->dev, PTR_ERR(s->infra), "reg[0] infracfg\n");
+
+	s->spm = devm_platform_ioremap_resource(pdev, 1);
+	if (IS_ERR(s->spm))
+		return dev_err_probe(&pdev->dev, PTR_ERR(s->spm), "reg[1] spm\n");
+
+	s->smi = devm_platform_ioremap_resource(pdev, 5);
+	if (IS_ERR(s->smi))
+		return dev_err_probe(&pdev->dev, PTR_ERR(s->smi), "reg[5] smi common\n");
+
+	for (i = 0; i < A3_PG_NUM; i++) {
+		const struct a3_pg_desc *d = &a3_pg_descs[i];
+		struct a3_pg *pg;
+		struct clk_init_data init = {};
+
+		pg = devm_kzalloc(&pdev->dev, sizeof(*pg), GFP_KERNEL);
+		if (!pg)
+			return -ENOMEM;
+
+		pg->sys = s;
+		pg->ctrl = d->ctrl;
+
+		init.name = d->name;
+		init.ops = &a3_pg_ops;
+		init.flags = CLK_SET_RATE_PARENT;
+		init.parent_names = d->parent ? &d->parent : NULL;
+		init.num_parents = d->parent ? 1 : 0;
+
+		pg->hw.init = &init;
+		hw = &pg->hw;
+
+		ret = devm_clk_hw_register(&pdev->dev, hw);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "register %s\n", d->name);
+
+		s->onecell->hws[d->id] = hw;
+	}
+
+	/* ids we do not provide must be holes, not garbage pointers */
+	for (i = 0; i < SCP_NR_SYSS; i++)
+		if (!s->onecell->hws[i])
+			s->onecell->hws[i] = ERR_PTR(-ENOENT);
+
+	ret = devm_of_clk_add_hw_provider(&pdev->dev, of_clk_hw_onecell_get,
+					  s->onecell);
+	if (ret)
+		return ret;
+
+	a3_sys = s;
+	platform_set_drvdata(pdev, s);
+
+	dev_info(&pdev->dev,
+		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d)\n",
+		 SCP_SYS_DIS, SCP_SYS_VEN, SCP_SYS_VDE);
+	return 0;
+}
+
+static const struct of_device_id a3_scpsys_of_match[] = {
+	{ .compatible = "mediatek,scpsys" },
+	{ .compatible = "mediatek,a3-scpsys" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, a3_scpsys_of_match);
+
+static struct platform_driver a3_scpsys_driver = {
+	.probe = a3_scpsys_probe,
+	.driver = {
+		.name = "a3-scpsys",
+		.of_match_table = a3_scpsys_of_match,
+	},
+};
+module_platform_driver(a3_scpsys_driver);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("MT6771 MTCMOS power gates exposed as clocks (vendor sequences)");

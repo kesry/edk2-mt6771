@@ -47,6 +47,18 @@ config MTK_A3_VPU
 	  This is a character-device driver (/dev/vpu) with an algorithm request
 	  queue, not a video decoder.
 
+config MTK_A3_SCPSYS
+	tristate "MT6771 MTCMOS power gates as clocks (vendor sequences)"
+	help
+	  The vendor device tree models every subsystem of the SoC as a clock of
+	  the mediatek,scpsys node, and the vendored drivers fetch
+	  MT_SCP_SYS_DIS/MT_SCP_SYS_VDE/MT_SCP_SYS_VEN with devm_clk_get before
+	  touching any register. This module provides exactly those gates, using
+	  the MTCMOS sequences copied from the vendor clk-mt6771-pg.c.
+
+	  Without it, VDEC/VENC and VPU probe defer forever and their register
+	  windows read 0x00000000.
+
 config MTK_A3_VIDEOCODEC
 	tristate "VDEC/VENC (vendor driver)"
 	help

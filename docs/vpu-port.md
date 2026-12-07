@@ -286,3 +286,68 @@ lib/modules/<ver>/extra/a3-videocodec.ko
 2. 补 mt6771 的 pm-domain 与时钟表（上面的 1/2），这是两个驱动能不能 probe 的前提。
 3. `modprobe a3-videocodec`，看 probe 走到哪一步失败——失败信息就是下一个缺口。
 4. 只有在 3 通了之后，才谈 V4L2 前端。
+
+---
+
+## 8. Phase 1：MTCMOS 电源门控作为时钟（2026-12-07）
+
+P1 实测（`docs/vpu-p0-report.md` §3）显示 VPU/VDEC/VENC 所有窗口读回 `0x00000000` —— 不是坏地址，
+是**电源域关着**。厂商把这套建模成"时钟"：`scpsys` 节点是 `#clock-cells` provider，驱动用
+`devm_clk_get("MT_SCP_SYS_VDE")` + `clk_prepare_enable()`，**开时钟 = 开域**。
+
+### 8.1 新增内容
+
+```
+kernel/6.18/vpu/vendor/scpsys/clk-mt6771-pg.c     142 910 B  原样拷贝（仅作参考，不参与编译）
+kernel/6.18/vpu/vendor/scpsys/clk-mt6771-pg.h       1 930 B  原样拷贝（enum subsys_id）
+kernel/6.18/vpu/vendor/scpsys/ORIGIN.md                      来源与"为什么不编译它"
+kernel/6.18/vpu/compat/scpsys/a3-scpsys.c            522 行  兼容层实现（新代码）
+kernel/6.18/vpu/compat/scpsys/include/dt-bindings/clock/mt6771-clk.h
+                                                             SCP_SYS_* 的 DT id（DIS=3 VEN=6 VDE=13）
+```
+
+`a3-scpsys.c` 的做法：`compatible = "mediatek,scpsys"` 的平台驱动，把
+`SCP_SYS_DIS / SCP_SYS_VEN / SCP_SYS_VDE` 注册成 `clk_hw` 门控时钟，enable/disable 时调用
+**从厂商 `clk-mt6771-pg.c` 逐行抄来的 MTCMOS 序列**（`spm_mtcmos_ctrl_dis`:881、`_ven`:1468、
+`_vde`:3124），每个常量都带 `clk-mt6771-pg.c:LINE` 出处注释。父域关系按厂商：`pg_ven`/`pg_vde`
+的父是 `pg_dis`。
+
+**唯一有意偏离**：厂商的等待是无界忙等（`while (spm_read(...) & mask);`），我们改成**带超时**
+（5 ms，返回 `-ETIMEDOUT`）。理由：模块挂在启动路径上，无界等在设备上就是死机；文件头写明了这一点。
+
+未实现（有意）：`SYS_VPU_TOP`、`SYS_VPU_CORE0/1_DORMANT/SHUTDOWN`、MFG/ISP/CAM/AUDIO/MD1/CONN。
+一期只需要 VDEC/VENC 的三个域，没消费者的电源序列没人 review 就是纯粹的风险。
+
+### 8.2 构建接线
+
+| 位置 | 改动 |
+|---|---|
+| `kernel/6.18/vpu/Kconfig` | 新增 `config MTK_A3_SCPSYS`（tristate，位于 `if MTK_A3_HWCODEC_VENDOR` 内）|
+| `kernel/6.18/vpu/Makefile` | `obj-$(CONFIG_MTK_A3_SCPSYS) += a3-scpsys.o`，`a3-scpsys-y := compat/scpsys/a3-scpsys.o`，`-I$(src)/compat/scpsys/include` |
+| `Tools/build-kernel.sh` | `--module MTK_A3_SCPSYS`；`olddefconfig` 后校验 `CONFIG_MTK_A3_SCPSYS=m`；导入完整性检查加 `compat/scpsys/include` |
+
+### 8.3 已验证
+
+单文件编译（对已 prepare 的 6.18.58 树，`make M=... modules`）：
+
+```
+CC [M]  a3-scpsys.o
+LD [M]  a3-scpsys.ko        (18 168 B)
+```
+
+首轮编译抓到一个真实错误：6.18 把 `struct clk_hw_onecell_data.hws` 从指针改成了**柔性数组**，
+静态初始化会编译失败。已改为 `devm_kzalloc(..., struct_size(..., hws, SCP_NR_SYSS))`。
+
+> modpost 的 "undefined symbol" 警告是预期的：这棵工作树没有跑过整核 `make`，没有
+> `Module.symvers`，用 `KBUILD_MODPOST_WARN=1` 即可（与 `Tools/vendor-shim-test.sh` 同因）。
+
+### 8.4 下一轮验收
+
+刷新的 CI 构建后：
+
+```sh
+dmesg | grep -i "MTCMOS gates as clocks"      # provider 注册成功
+ls /sys/bus/platform/devices/*scpsys*/        # 有 driver 软链接
+sudo busybox devmem 0x16020000 32             # 应变成非 0（VDEC 可访问）
+dmesg | grep -i "a3-videocodec\|EPROBE_DEFER"  # probe 走到哪一步
+```
