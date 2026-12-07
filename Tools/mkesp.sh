@@ -180,6 +180,24 @@ menuentry "C) Boot an ISO stored on an eMMC partition" {
 menuentry "D) UEFI Shell" {
     exit
 }
+
+# ---------------------------------------------------------------------------
+# E) Reboot, F) Power off.
+#
+# Both go through the firmware's runtime services: GRUB's 'reboot' calls
+# ResetSystem(EfiResetCold) and 'halt' calls ResetSystem(EfiResetShutdown) on
+# EFI, so whether F really removes power depends on this board's UEFI
+# implementation. If the machine only stops instead of powering down, the
+# screen goes dark and a long power-button press finishes the job - the entry
+# still does something useful, so it is worth having.
+# ---------------------------------------------------------------------------
+menuentry "E) Reboot" {
+    reboot
+}
+
+menuentry "F) Power off" {
+    halt
+}
 GRUBCFG
 
 # The ESP only carries its own kernel when -A was given; without it the menu
@@ -198,14 +216,26 @@ else
     MODOPT="--directory=$GRUB_MODULE_DIR"
     echo "   modules from: $GRUB_MODULE_DIR"
   fi
-  # shellcheck disable=SC2086
-  grub-mkstandalone \
-    -O arm64-efi \
-    -o "$WORK/BOOTAA64.EFI" \
-    $MODOPT \
-    --modules="normal linux devicetree part_gpt part_msdos fat ext2 iso9660 loopback search search_label configfile echo test" \
-    --locales="" --themes="" --fonts="" \
-    "boot/grub/grub.cfg=$WORK/grub.cfg"
+  # reboot and halt back menu entries E and F. They are ordinary GRUB modules,
+  # but a GRUB build without them would fail here rather than at runtime, so
+  # fall back to the base list and say so instead of aborting the ESP build.
+  MODS_BASE="normal linux devicetree part_gpt part_msdos fat ext2 iso9660 loopback search search_label configfile echo test"
+  MODS_POWER="$MODS_BASE reboot halt"
+  build_grub() {
+    # shellcheck disable=SC2086
+    grub-mkstandalone \
+      -O arm64-efi \
+      -o "$WORK/BOOTAA64.EFI" \
+      $MODOPT \
+      --modules="$1" \
+      --locales="" --themes="" --fonts="" \
+      "boot/grub/grub.cfg=$WORK/grub.cfg"
+  }
+  if ! build_grub "$MODS_POWER"; then
+    echo "   warning: GRUB build without reboot/halt failed, retrying without them" >&2
+    echo "   warning: entries E (reboot) and F (power off) will not work" >&2
+    build_grub "$MODS_BASE"
+  fi
 fi
 
 echo "== creating ${SIZE_MB}MB FAT32 image: $OUT =="
