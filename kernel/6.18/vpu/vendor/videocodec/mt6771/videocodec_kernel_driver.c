@@ -3221,6 +3221,19 @@ static int vcodec_probe(struct platform_device *dev)
 	if (ret)
 		pr_debug("[ERROR] Can't add Vcodec Device\n");
 
+	/*
+	 * A3 edit (see compat/videocodec/VENDOR-EDITS.md #4): probe is not
+	 * idempotent. The first attempt creates the class and /dev nodes and then
+	 * returns -EPROBE_DEFER because MT_CG_VDEC has no provider yet, the retry
+	 * calls class_create again and dies with -EEXIST (-17), which makes the
+	 * driver permanently fail instead of retrying. Guard the creation so a
+	 * deferred probe can actually retry.
+	 */
+	if (vcodec_class) {
+		pr_debug("[VCODEC] device nodes already created, skipping\n");
+		return 0;
+	}
+
 	vcodec_class = class_create(THIS_MODULE, VCODEC_DEVNAME);
 	if (IS_ERR(vcodec_class)) {
 		ret = PTR_ERR(vcodec_class);

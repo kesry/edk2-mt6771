@@ -118,3 +118,33 @@ out-of-tree users.
   `compat/videocodec/ccflags.inc` restores the vendor's build configuration
   (they always defined it through `CONFIG_MTK_QOS_SUPPORT`) and needs no source
   change.
+
+## 4. `mt6771/videocodec_kernel_driver.c` — 让 probe 幂等
+
+**位置**：`vcodec_probe()`，`vcodec_class = class_create(THIS_MODULE, VCODEC_DEVNAME);` 之前。
+
+**问题（真机 2026-12-07 观测）**：
+
+```
+sysfs: cannot create duplicate filename '/class/Vcodec'
+kobject: kobject_add_internal failed for Vcodec with -EEXIST
+Vcodec 16000000.vdec_gcon: probe with driver Vcodec failed with error -17
+```
+
+第一次 probe 建好 class 与 `/dev/Vcodec`、`/dev/Vcodec2` 之后，在后面的
+`devm_clk_get("MT_CG_VDEC")` 处拿不到时钟返回 `-EPROBE_DEFER`（那个时钟目前没有
+provider，见 `docs/vpu-port.md` Phase 2）；内核随后重试 probe，第二次执行
+`class_create("Vcodec")` 必然 `-EEXIST`，于是驱动**永久失败**而不是继续重试。
+
+**改法**（机械改动，语义不变）：
+
+```c
+if (vcodec_class) {
+        pr_debug("[VCODEC] device nodes already created, skipping\n");
+        return 0;
+}
+```
+
+**为什么不做成兼容层**：这是 probe 内部的控制流，没有 API 形状变化可以拦截；改的是厂商
+代码本身，所以记录在此。等 Phase 2 把 `MT_CG_VDEC` 等时钟补齐后，这段保护不再被触发，
+届时可以选择回退。

@@ -122,6 +122,20 @@ struct a3_pg {
 
 static struct a3_scpsys *a3_sys;
 
+/*
+ * Bring DIS/VEN/VDE up at probe time. Off by default - a driver that powers the
+ * video hardware just by loading is not something to ship - but it is the only
+ * way to prove the copied MTCMOS sequences before the codec driver can run,
+ * because nothing else enables these clocks yet:
+ *
+ *     insmod a3-scpsys.ko power_on_at_probe=1
+ *     busybox devmem 0x16020000 32      # must become non-zero
+ */
+static bool power_on_at_probe;
+module_param(power_on_at_probe, bool, 0444);
+MODULE_PARM_DESC(power_on_at_probe,
+		 "power on DIS/VEN/VDE during probe, for hardware validation");
+
 static inline u32 reg_read(void __iomem *base, u32 off)
 {
 	return readl(base + off);
@@ -538,6 +552,22 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 	dev_info(&pdev->dev,
 		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d)\n",
 		 SCP_SYS_DIS, SCP_SYS_VEN, SCP_SYS_VDE);
+
+	if (power_on_at_probe) {
+		dev_info(&pdev->dev, "power_on_at_probe: bringing up DIS, VEN, VDE\n");
+		ret = a3_mtcmos_dis(s, STA_POWER_ON);
+		if (ret)
+			dev_err(&pdev->dev, "power on DIS failed %d\n", ret);
+		ret = a3_mtcmos_ven(s, STA_POWER_ON);
+		if (ret)
+			dev_err(&pdev->dev, "power on VEN failed %d\n", ret);
+		ret = a3_mtcmos_vde(s, STA_POWER_ON);
+		if (ret)
+			dev_err(&pdev->dev, "power on VDE failed %d\n", ret);
+		dev_info(&pdev->dev, "power_on_at_probe done, PWR_STATUS=%#x %#x\n",
+			 reg_read(s->spm, SPM_PWR_STATUS),
+			 reg_read(s->spm, SPM_PWR_STATUS_2ND));
+	}
 	return 0;
 }
 
