@@ -27,6 +27,7 @@
  * register reads 1 for off.
  */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -35,6 +36,20 @@
 #include <linux/slab.h>
 
 #include <dt-bindings/clock/mt6771-clk.h>
+
+/*
+ * Enable every gate we register, purely for hardware bring-up.
+ *
+ * The alternative would be writing 1 into /sys/kernel/debug/clk/<name>/clk_prepare_enable,
+ * but that file is 0444 unless CONFIG_CLOCK_ALLOW_WRITE_DEBUGFS is set - on the
+ * device it answered "Permission denied" even through sudo. A module parameter
+ * has no such dependency:
+ *
+ *     modprobe a3-gcon enable_at_init=1
+ */
+static bool enable_at_init;
+module_param(enable_at_init, bool, 0444);
+MODULE_PARM_DESC(enable_at_init, "enable all registered gates at load time");
 
 #define A3_VDEC_NR_CLK		3
 #define A3_VENC_GCON_NR_CLK	VENC_GCON_NR_CLK
@@ -163,6 +178,16 @@ static int a3_register_gates(struct device_node *node,
 	}
 
 	pr_info("a3-gcon: registered %u gates for %pOF\n", n, node);
+
+	if (enable_at_init) {
+		for (i = 0; i < n; i++) {
+			struct clk_hw *hw = clk_data->hws[descs[i].id];
+
+			ret = clk_prepare_enable(hw->clk);
+			pr_info("a3-gcon: %s -> %d\n", descs[i].name, ret);
+			ret = 0;
+		}
+	}
 	return 0;
 
 err_free:

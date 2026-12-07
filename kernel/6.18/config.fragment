@@ -198,3 +198,9 @@ CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
 CONFIG_MAGIC_SYSRQ=y
 CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1
+
+# Let debugfs drive clocks by hand during bring-up:
+#   echo 1 > /sys/kernel/debug/clk/<name>/clk_prepare_enable
+# Without this the file is created 0444 and even root gets EACCES, which is what
+# happened on 2026-12-07 while trying to power the VDEC gates by hand.
+CONFIG_CLOCK_ALLOW_WRITE_DEBUGFS=y
