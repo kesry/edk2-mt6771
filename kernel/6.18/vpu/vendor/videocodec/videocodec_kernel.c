@@ -38,13 +38,26 @@
 #endif
 #define pr_fmt(fmt) "["KBUILD_MODNAME"]" fmt
 
+/*
+ * A3 port: replace the vendor's hand-rolled pgd/pud/pmd/pte walk.
+ *
+ * The original code called pte_offset_map(current->mm, va) and read pte_val()
+ * directly. On 6.18 pte_offset_map() is a macro that calls ___pte_offset_map(),
+ * which is not exported to modules, so a module cannot walk page tables at all
+ * (the build fails in modpost with `"___pte_offset_map" undefined`).
+ *
+ * get_user_pages_fast() is the exported, supported way to turn a user address
+ * into a struct page; page_to_phys() then gives the physical address the
+ * hardware needs. Behavioural difference the caller must be aware of: the page
+ * is pinned only for the duration of this call. That matches what the vendor
+ * code relied on (the buffer is already mapped and owned by userspace for the
+ * lifetime of the job), and it cannot be stronger here anyway - the physical
+ * address is what gets programmed into VDEC/VENC.
+ */
 unsigned long pmem_user_v2p_video(unsigned long va)
 {
 	unsigned long pageOffset = (va & (PAGE_SIZE - 1));
-	pgd_t *pgd;
-	pud_t *pud;
-	pmd_t *pmd;
-	pte_t *pte;
+	struct page *page = NULL;
 	unsigned long pa;
 
 	if (current == NULL) {
@@ -58,32 +71,14 @@ unsigned long pmem_user_v2p_video(unsigned long va)
 		return 0;
 	}
 
-	pgd = pgd_offset(current->mm, va);  /* what is tsk->mm */
-	if (pgd_none(*pgd) || pgd_bad(*pgd)) {
-		pr_info("[ERROR] v2p, va=0x%lx, pgd invalid!\n", va);
+	if (get_user_pages_fast(va & PAGE_MASK, 1, 0, &page) != 1) {
+		pr_info("[ERROR] v2p, va=0x%lx, no page (not mapped or not a normal page)!\n",
+				va);
 		return 0;
 	}
 
-	pud = pud_offset(pgd, va);
-	if (pud_none(*pud) || pud_bad(*pud)) {
-		pr_info("[ERROR] v2p, va=0x%lx, pud invalid!\n", va);
-		return 0;
-	}
-
-	pmd = pmd_offset(pud, va);
-	if (pmd_none(*pmd) || pmd_bad(*pmd)) {
-		pr_info("[ERROR] v2p(), va=0x%lx, pmd invalid!\n", va);
-		return 0;
-	}
-
-	pte = pte_offset_map(pmd, va);
-	if (pte_present(*pte)) {
-		pa = (pte_val(*pte) & PHYS_MASK & (PAGE_MASK)) | pageOffset;
-		pte_unmap(pte);
-		return pa;
-	}
-
-	pr_info("[ERROR] v2p, va=0x%lx, pte invalid!\n", va);
-	return 0;
+	pa = page_to_phys(page) | pageOffset;
+	put_page(page);
+	return pa;
 }
 EXPORT_SYMBOL(pmem_user_v2p_video);

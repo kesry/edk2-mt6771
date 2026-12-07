@@ -195,6 +195,15 @@ lib/modules/<ver>/extra/a3-videocodec.ko
 > 说明：`vendor-shim-test.sh` 用 `KBUILD_MODPOST_WARN=1`。这不是绕过错误——没有跑过
 > `make Image` 的树没有 `Module.symvers`，modpost 会把 `free_irq` 这种符号也报成 undefined。
 > 编译错误仍然会让脚本失败；真正的链接检查交给 CI 的整核构建。
+
+> CI 首轮（构建 #952，分支 `vpu-port`，commit `1bee29d`）的结论：
+> **整核 `Image` 与两个模块都编过了**，失败点在 `modpost`，只有一个符号解析不了：
+> `ERROR: modpost: "___pte_offset_map" [a3-videocodec.ko] undefined!`。
+> 原因是厂商 `videocodec_kernel.c` 自己走 `current->mm` 的页表
+> （`pte_offset_map()` 在 6.18 是宏，展开成未导出的 `___pte_offset_map`，
+> 模块里用不了）。已按 `get_user_pages_fast()` + `page_to_phys()` 改写，
+> 记在 `compat/videocodec/VENDOR-EDITS.md` #3；本地模块级编译已验证，
+> 整核链接由下一轮 CI 验证。
 ## 6. 还差什么（诚实清单）
 
 按"挡在哪一步"排序，全部来自看代码得到的结论，不是猜测：

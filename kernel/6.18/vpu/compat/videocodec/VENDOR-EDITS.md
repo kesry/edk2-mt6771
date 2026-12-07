@@ -61,6 +61,51 @@ standard mechanical 5.18 port of every platform driver.
 
 ---
 
+## 3. `videocodec_kernel.c:41-85` — user VA to PA without a page-table walk
+
+The vendor `pmem_user_v2p_video()` walked `current->mm` itself
+(`pgd_offset` / `pud_offset` / `pmd_offset` / `pte_offset_map`, then
+`pte_val()`). On 6.18 `pte_offset_map()` is a macro that expands to
+`___pte_offset_map()`, which is not exported to modules, so the whole module
+fails to link:
+
+```
+ERROR: modpost: "___pte_offset_map" [a3-videocodec.ko] undefined!
+```
+
+Observed on the first real CI build of this branch (#952), and it is the only
+symbol in the entire port that could not be resolved against 6.18's exports.
+
+```diff
+-	pgd = pgd_offset(current->mm, va);
+-	...
+-	pte = pte_offset_map(pmd, va);
+-	if (pte_present(*pte)) {
+-		pa = (pte_val(*pte) & PHYS_MASK & (PAGE_MASK)) | pageOffset;
+-		pte_unmap(pte);
+-		return pa;
+-	}
++	if (get_user_pages_fast(va & PAGE_MASK, 1, 0, &page) != 1)
++		return 0;
++	pa = page_to_phys(page) | pageOffset;
++	put_page(page);
++	return pa;
+```
+
+Why it cannot be a shim: the walk is the body of a function defined in vendor
+code, and no macro can turn an unexported internal (`___pte_offset_map`) into an
+exported one. `get_user_pages_fast()` is `EXPORT_SYMBOL_GPL` and this module is
+GPL, so the replacement is a supported call.
+
+Behavioural difference: the page is pinned only for the duration of the call,
+whereas the vendor's walk never pinned anything at all. The caller programmes
+VDEC/VENC with the physical address and relies on userspace keeping the buffer
+mapped for the lifetime of the job, which is what the vendor code assumed too.
+`EXPORT_SYMBOL(pmem_user_v2p_video)` is kept: the vendor exports it for its own
+out-of-tree users.
+
+---
+
 ## Not edited, on purpose
 
 * `videocodec_kernel_driver.c` `#if 0` blocks, the stale `mmsys_cg_check` /

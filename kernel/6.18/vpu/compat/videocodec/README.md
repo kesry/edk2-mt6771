@@ -15,9 +15,10 @@ Compiled units (from `Tools/vendor-shim-test.sh`):
 
 It is **not** an IOMMU/M4U/ION port: this driver has no M4U, no ION, no
 firmware, no MET/CMDQ. Buffers are allocated by userspace and handed in as
-physical addresses; the driver only mmaps them (`remap_pfn_range`) and
-translates user VA->PA by walking `current->mm` page tables
-(`videocodec_kernel.c: pmem_user_v2p_video()`).
+physical addresses; the driver only mmaps them (`remap_pfn_range`) and turns
+a user VA into a PA with `get_user_pages_fast()` + `page_to_phys()`
+(`videocodec_kernel.c: pmem_user_v2p_video()`; the vendor version walked
+`current->mm` itself, which a module cannot do on 6.18 - VENDOR-EDITS.md #3).
 
 ## Reproducing
 
@@ -176,7 +177,7 @@ against it, and give the native handler a kernel-pointer variant — the shape
 
 **5. The buffer path assumes "physical address == what the HW sees".** The
 driver maps user PAs straight into the VDEC/VENC command queues
-(`pmem_user_v2p_video()`: page-table walk, `remap_pfn_range()` for mmap) with no
+(`pmem_user_v2p_video()`: one-shot GUP + `page_to_phys()`, `remap_pfn_range()` for mmap) with no
 pinning, no IOMMU, no dma-buf. That is correct only on a system where LARB1/4
 are *not* behind an IOMMU and the userspace buffer is physically contiguous and
 never migrated: a swapped-out or COW-broken PTE yields a stale/garbage PA, and
