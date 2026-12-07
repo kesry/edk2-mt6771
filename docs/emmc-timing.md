@@ -670,3 +670,156 @@ drivers/mmc/host/mediatek/ComboA/
 继续推进 HS400 只有一条路：**移植 autok 的校准流程与参数表**（或等价地在启动时实测扫描，即
 `0008` 补丁正在做的事 1024 组组合）。如果该扫描报告 `no HS400 window found`，就说明仅靠
 DT 可控的旋钮不足以找到窗口，必须引入 autok 的 TX/RX 校准维度（`AUTOK_PLAT_PARA_TX` 里的 TX 延时与 txskew）。
+
+## 19. 厂商 HS400 完整流程（从本机出厂驱动栈挖出，行号级）
+
+**关键前提**：这台机器跑的不是上游 `drivers/mmc/host/mtk-sd.c`，而是 MediaTek 的
+`drivers/mmc/host/mediatek/ComboA/`。两个仓库（`oppo-source/A3-8.1-kernel-source` 与
+`Winkmoon/android_kernel_xinran_oppo_mt6771` 分支 `android10`）的
+`execute_online_tuning_hs400()` **逐行一致**，差异仅为内存分配方式与错误跳转风格。
+
+### 19.1 调用链
+
+```
+mmc_select_hs400()
+ ├─ prepare_hs400_tuning()            = sd.c 仅置 host->hs400_mode = true（不写任何寄存器）
+ ├─ 切换到 HS400 时钟后                = sd.c set_ios 里 timing==MMC_TIMING_MMC_HS400 时：
+ │      msdc_execute_tuning(host->mmc, MMC_SEND_TUNING_BLOCK_HS200)
+ │      mmc_retune_disable()
+ └─ 厂商没有 execute_hs400_tuning 这个 op
+```
+
+`msdc_execute_tuning()`（sd.c:4229）依次做：
+
+```c
+msdc_ungate_clock(host);
+msdc_init_tune_path(host, mmc->ios.timing);      /* 按 timing 配置 pad/path */
+autok_msdc_tx_setting(host, &mmc->ios);          /* 按 timing 写 TX 延时 */
+host->tuning_in_progress = true;
+msdc_pmic_force_vcore_pwm(true);                 /* 校准时 PMIC 强制 PWM */
+ret = emmc_execute_dvfs_autok(host, opcode);     /* 内部：hs400_execute_tuning() */
+msdc_pmic_force_vcore_pwm(false);
+```
+
+### 19.2 `execute_online_tuning_hs400()` 的 13 步（autok.c:3489-3707）
+
+| 步 | 动作 | 关键点 |
+|---|---|---|
+| 0 | `autok_init_hs400()` | 通路配置，见 19.3 |
+| 1 | 回填 11 个 TX 平台参数 | **MT6771 全为 0，且不扫描**（`AUTOK_EMMC_OFFLINE_TUNE_TX_ENABLE = 0`）|
+| 2 | `autok_tuning_parameter_init()` | 29 参数整表落盘（避免残留脏值）|
+| 3 | CMD 路径双缘扫描 | 每缘 **64 tap**，每 tap **`AUTOK_CMD_TIMES/2 = 10`** 次探测，命令 = **CMD13**；任一次失败即判 fail |
+| 4 | 选边 + 取延迟 | 规则：**取"最优延迟更小"的那一缘**（`autok.c:1872-1883`）|
+| 5 | `DLY3 = ds_dly3_hs400 = 20` | **固定，不扫描**（`DS_DLY3_SCAN = 0`）|
+| 6 | 再次整表落盘 | |
+| 7 | CMD13 查 device status | CQ 模式下再读 QSR（仅打印）|
+| 8 | DAT pad 扫描 0..31 | 每 tap **5** 次（`/4`），命令 = **CMD8 (SEND_EXT_CSD)**；**找到第一个失败 tap 就停在那里** |
+| 9 | 整表落盘 | |
+| 10 | DS pad 扫描 0..31 | 每 tap **5** 次 CMD8，记 fail 位图 |
+| 11 | 高 32 位强制 fail | 把窗口限制在 0..31 |
+| 12 | `autok_window_apply(DS_DATA_WIN)` | → `autok_ds_dly_sel()`：**取最宽 PASS 窗中心** |
+| 13 | 整表落盘 + dump + 版本号 | |
+
+### 19.3 `autok_init_hs400()` + `autok_path_sel()` 的寄存器终态（MT6771）
+
+| 寄存器 | 值 |
+|---|---|
+| `EMMC_TOP_CONTROL`(top+0x00) | `SDC_RX_ENH_EN`(bit15)=**1**、`DATA_K_VALUE_SEL`=0、`PAD_RXDLY_SEL`=0 |
+| `MSDC_PATCH_BIT2` | `CRCSTSENSEL`[31:29]=0、`RESPSTENSEL`[18:16]=0、`CFGCRCSTS`=0、`CFGRESP`=0、`POPENCNT`=8 |
+| `MSDC_PATCH_BIT1` | `WRDAT_CRCS_TA_CNTR`=0、`CMD_RSP_TA_CNTR`=0、`GET_BUSY_MA`=1、`STOP_DLY_SEL`=3、bits[20:19]=3 |
+| `EMMC50_CFG0` | `CRC_STS_SEL`(bit4)=**1**、`CMD_RESP_SEL`=0、`PADCMD_LATCHCK`=0、`CRC_STS_EDGE`=0、`READ_DAT_CNT`[23:21]=1、`END_BIT_CHK_CNT`[8:5]=3、`TXSKEW_SEL`(bit29)=0 |
+| `EMMC50_CFG1` | `CKSWITCH_CNT`[10:8]=4、`DSCFG`=0 |
+| `MSDC_IOCON` | `R_D_SMPL_SEL`=0、`W_D_SMPL_SEL`=0、`DDLSEL`=0 |
+| `SDC_FIFO_CFG` | `WR_VALID_SEL`=0、`RD_VALID_SEL`=0（`multi_sync=1` 分支）|
+| `MSDC_PATCH_BIT0` | `CKGEN_MSDC_DLY_SEL`[14:10]=0（`ckgen_val=0`）|
+| `TOP_EMMC50_PAD_CTL0`(top+0x08) | `PAD_CLK_TXDLY`=0、`DCC_SEL`=0、`HL_SEL`=0 |
+| `MSDC_CFG` | `CKMOD`=3、`CKMOD_HS400`(bit22)=**1**、`CKDIV`=0（400MHz→200MHz）、**`START_BIT`[24:23]=2（双沿）** |
+
+### 19.4 MT6771 平台参数（`mt6771/autok_cust.h`）
+
+```
+TX: clktx/cmdtx/dat0..7tx/txskew 全 0；msdc0_ddr_ckd = 1
+RX: ckgen_val=0；cmd_ta_val=0；crc_ta_val=0；busy_ma_val=1
+    read_dat_cnt_hs400=1；end_bit_chk_cnt_hs400=3；latchck_switch_cnt_hs400=4
+    ds_dly3_hs400=20（无 ds_dly2_hs400）
+func: new_path_*=1；multi_sync=1；rx_enhance=1；bypass_duty_modify=1
+top_ctrl: msdc0_rx_enhance_top=1
+无任何按 chip_hw_ver 的偏移表（该字段未被赋值，msdc 侧无调用者）
+```
+
+### 19.5 阈值常量
+
+| 常量 | 值 | 位置 |
+|---|---|---|
+| `AUTOK_CMD_TIMES` | 20（CMD 路径用 /2=10，DAT/DS 用 /4=5）| `autok.c:43` |
+| `AUTOK_TUNING_INACCURACY` | 10 tap | `autok.c:45` |
+| `AUTOK_MERGE_MIN_WIN` | 10 | `autok_dvfs.c:32` |
+| 失败判定 | **任一次失败即 fail 并 break**（不是统计通过率）| `autok.c:3562` |
+
+## 20. 我方位移清单与两个已修的真实错误
+
+### 20.1 错误 ①：CMD 接收延时写错寄存器（rev ≤35）
+
+```c
+/* 旧（无效）：*/ writel(v, host->base + PAD_CMD_TUNE);        /* 0x18c，仅无 top 块时使用 */
+/* 厂商实际：*/  EMMC_TOP_CMD(0x11f50004).PAD_CMD_RXDLY[9:5] / RXDLY2[4:0] + 选择位
+```
+→ 该段扫描此前**完全没生效**，日志中的 `cmd rx dly` 结论不可信。
+
+### 20.2 错误 ②：DS 延时写到了主块
+
+厂商 HS400 走 **top 块** `TOP_EMMC50_PAD_DS_TUNE = 0x11f5000c`：
+`DLY3[4:0]`、`DLY2[9:5]`、`DLY1[14:10]`、`DLY2_SEL bit15`、`DLY_SEL bit16`。
+主块 `0x188` 是**另一套布局**，在本 SoC 的 HS400 路径上不生效。
+
+### 20.3 我们"多做"的（均为厂商 HS400 不做的事，已删除）
+
+| 项 | 厂商依据 |
+|---|---|
+| TX 延时扫描 | `AUTOK_EMMC_OFFLINE_TUNE_TX_ENABLE = 0`，平台值恒 0 |
+| DLY3 扫描 | `DS_DLY3_SCAN = 0`，固定 20 |
+| 逐 lane TX 精调 | 同上 |
+| `PAD_DS_TUNE` 写 `hs400_ds_delay`（0）| 厂商 HS400 分支不碰主块 0x188 |
+
+## 21. rev 36 的实现（当前版本）
+
+```c
+/* 走主线自带的 top 块感知 helper，避免手写错寄存器 */
+msdc_set_cmd_delay(host, dly);    /* → EMMC_TOP_CMD.PAD_CMD_RXDLY */
+msdc_set_data_delay(host, dly);   /* → EMMC_TOP_CONTROL.PAD_DAT_RD_RXDLY */
+
+顺序（= 厂商）：
+  TX = 0                                    /* 不扫 */
+  CMD 双缘 64 tap × 10 次 CMD13，取最优延迟更小的一缘
+  DLY3 = 20 固定（top+0x0c）
+  DAT pad 延迟走到第一个失败 tap（5 次 CMD8 判定）
+  DS DLY1 0..31 扫描，5 次 CMD8 判定，取最宽窗口中心
+  最终 5 次 CMD8 校验
+```
+
+### 21.1 构建/产物自检（每次出包必做）
+
+```sh
+# 1) 补丁是否真的应用
+grep -E "applied 000|skipped 000" <job log>
+# 2) 三阶段哨兵（构建脚本内置，缺失即失败）
+grep "sentinel in" <job log>        # .o / vmlinux / arch/arm64/boot/Image 均应为 1
+# 3) 产物字符串核对
+for s in "HS400 cmd edge=" "dat pad delay parked at" "HS400 DS dly1=" "HS400 tuning complete at"; do
+  grep -ac "$s" boot/Image; done     # 均应为 1
+for s in "cmd rx dly=" "A3: HS400 tx window" "per-lane TX refined"; do
+  grep -ac "$s" boot/Image; done     # 均应为 0（旧实现已移除）
+```
+
+run 948（commit `a241118`）已按上述三步核对通过：
+`applied 0002` ✅、三阶段哨兵 1/1/1 ✅、新串全 1 / 旧串全 0 ✅。
+
+### 21.2 判读要点
+
+| 日志 | 含义 |
+|---|---|
+| `A3: HS400 cmd edge=E dly=D (rise R, fall F)` | CMD 路径结果；`-1` 表示该缘无窗口 |
+| `A3: HS400 dat pad delay parked at N` | DAT 延迟落在第一个失败点上（厂商行为）|
+| `A3: HS400 DS dly1=N window A..B run=L` | DS 采样窗；`run` 是宽度，厂商要求 ≥10 |
+| `A3: HS400 tuning complete at 200000000 Hz` | 全部通过最终校验 |
+| `A3: mmc error #N: ... DAT_CRC / RSP_CRC / CMD_TMO` | 真实流量错误（2 的幂限流打印）|
