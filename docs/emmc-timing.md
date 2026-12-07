@@ -886,3 +886,67 @@ Groups 707-14908 (Blocks 11583488-...)    : No Write Protection            ← p
 - **HS200 侧没有遗留问题**：200 MHz / timing 9 / 8-bit / 1.8 V，读 108 MB/s、写 72.8 MB/s
 - 之前所有"HS200 偶发 I/O 错误"均由此写保护区导致，与 mtk-sd 驱动、HS400 试验无关
 - 教训：**在 eMMC 上新建分区/swap 前，先跑 `mmc writeprotect user get` 确认目标 LBA 未被厂商保护**
+
+## 23. p41/p42 写入失败的真因：eMMC 上电写保护区（2026-12-07）
+
+### 23.1 GPT 名字揭示了被锁对象
+
+`lsblk -o NAME,PARTLABEL,SIZE,START` 输出与 `mmc writeprotect user get` 对照：
+
+| WP 组 | 块范围 | 对应分区（PARTLABEL）|
+|---|---|---|
+| group 34 | 557056–573439 | **`seccfg`**（p17，正好 8 MiB = 1 个 WP 组）|
+| groups 41–706 | 671744–11583487 | **`sec1`(p19) 起 → `system`(p42) 止**，即 `sec1 / proinfo / md1img / spmfw / scp1-2 / sspm_1-2 / cam_vpu1-3 / gz1-2 / nvram / lk / lk2 / boot / logo / odmdtbo / tee1-2 / odm / vendor / system` |
+
+即：**被锁的是 Android 的安全分区 + 系统分区整段**（外加 `seccfg` 单独一组）。这是厂商防篡改设计。
+
+### 23.2 我们踩的坑
+
+我们曾把 swap 建在 **p41 = `vendor`** / **p42 = `system`** 上 —— 正好落在禁区内，所以：
+
+- 读正常（分区内容可读）
+- 写全部失败（`I/O error, dev mmcblk0, sector 4636672 op 0x1:(WRITE)`），任何偏移、任何请求大小都失败
+- 驱动层不打印具体错误（HS200 内核里 `msdc_track_cmd_data()` 用 `dev_warn`，`loglevel=4` 吞掉）
+- 表现上像是"HS200 偶发 I/O 错误"，实际与 HS200、与 HS400 试验**毫无关系**
+
+### 23.3 已排除的假设
+
+| 假设 | 证据 |
+|---|---|
+| eMMC 磨损 | `LIFE_TIME_EST A/B = 0x04`（30–40%）、`PRE_EOL = 0x01`（正常） |
+| 整盘写保护 | `USER_WP = 0x00` |
+| 增强区/分区属性 | `PARTITIONS_ATTRIBUTE=0`、`ENH_SIZE_MULT=0` |
+| 分区表错位 | p42 首扇区与整盘同偏移 md5 一致（`bf619eac…`）|
+| RAID 占用 | `md0` 成员只有 p45 |
+| 请求尺寸 | 4 KiB 与 512 KiB 都失败 |
+| 大突发/DMA | p44 写 72.8 MB/s、读 108 MB/s 正常 |
+
+### 23.4 处置
+
+1. p41/p42 **弃用**（它们本来就是 Android 的 vendor/system 分区）
+2. `/etc/fstab` 中对应 swap 行删除
+3. swap 改用 **zram**（内核缺 lzo，需 `ALGO=zstd`，配置文件 `/etc/default/zramswap`）
+   或放在 **p45（`data`，102 GB，完全在保护区外）** 的 LVM 逻辑卷里
+4. 若要在 eMMC 上新建任何分区/swap，**先跑 `mmc writeprotect user get`** 确认目标 LBA 不在保护区内
+
+### 23.5 待验证（用户实验进行中）
+
+用户已删除 p41/p42 并在该空间重建了一个 swap 分区，重启后观察：
+
+- `mkswap` 成功 → 说明 **LK 按分区表推导保护范围**，删分区即释放该区域
+- `mkswap` 失败（I/O error）→ 说明保护与分区表无关（卡片固件级/永久），软件无法解除
+- p41/p42 变回 `vendor`/`system` → 说明 **LK 用内嵌分区表覆盖了 GPT**，此时只能改 LK
+
+### 23.6 LK 侧线索（供后续）
+
+`lk.bin`（5 MiB，`md5 be18a0a519a0db211eba4e539426e2c9`）分析结果：
+
+- 镜像头 0x200 + ARM 跳转表 @0x200 + **Thumb-2 代码 @0x400**
+- 内嵌分区表 @`0xb8140`（46 条 × 0x50 字节：index + name[32] + name2[32] + 尾部）
+- WP 相关符号字符串：`set_write_prot_by_groups`、`mmc_set_write_protect_by_group`、
+  `mmc_clr_write_protect_by_group`、`mmc_set_user_wp`、`mmc_set_boot_wp`、
+  `[SD%d] EXT_CSD_ERASE_GRP_DEF is On/Off, wp_size = %dKB`、`write protect Done!`
+- **加载基址 = `0x57000000`**（由 kaeru 自动探测得到，见 `docs/kaeru.md`）
+- 该 LK 为**完全 PC 相对寻址**：7856 个字符串探针 × 全基址扫描命中率 ≈0.9%；715 个 `movw/movt`
+  常量无法反推一致基址 ⇒ **静态 xref 不可行**，定位"设 WP 的调用点"必须用 Ghidra 手工分析
+  或运行时 hook
