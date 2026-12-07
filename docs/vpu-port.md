@@ -1,0 +1,240 @@
+# MT6771 硬件编解码：厂商驱动移植（分支 `vpu-port`）
+
+> 起点：`docs/vpu-mainline-analysis.md`（P0 分析）。
+> 参考实现：`Winkmoon/android_kernel_xinran_oppo_mt6771` 分支 `android10`，
+> 当前 tip = `ba49de4a2bcb3234586bdcbd6442907b408f2d21`（"power: supply: restore R15 stock
+> VOOC firmware filename"），即本机出厂内核那一套。
+> 本机 clone `/workspace/test/ref-a10` 的工作树停在 `8a55af5`（比 tip 落后 3 个 commit），
+> 已核对 `8a55af5..ba49de4` 的 diff：这 3 个 commit 只动 camera / power supply / m4u，
+> 落在采集范围内的只有两个头文件（`ion/mtk/mtk_ion.h`、`m4u/2.4/m4u_v2_ext.h`），
+> 已按 tip 覆盖，其余（`vpu/` `videocodec/` `apusys/` `media/`）两个 commit 完全相同。
+> 逐文件来源见 `docs/vpu-port-inventory.md` §1 与 `vendor/headers/ORIGIN.md`。
+> 方针：**原样拷厂商代码，差距全放在兼容层里**。
+
+---
+
+## 0. 先纠正 P0 分析里的一个事实错误
+
+`docs/vpu-mainline-analysis.md` 的结论是"VDEC/VENC 由 VPU 固件执行，所以必须先有 VPU 驱动"。
+**在 MT6771 上这不成立。** 证据全部来自同一棵厂商树：
+
+| 证据 | 位置 | 说明 |
+|---|---|---|
+| 出厂 defconfig 没有 V4L2 | `arch/arm64/configs/oppo6771_defconfig` | 无 `CONFIG_MEDIA_SUPPORT`、无 `CONFIG_VIDEO_MEDIATEK_VCODEC`，`grep -c '^CONFIG_MEDIA_SUPPORT'` = 0 |
+| 出厂 defconfig 打开的是这两项 | 同上:237-238 | `CONFIG_MTK_VIDEOCODEC_DRIVER=y`、`CONFIG_MTK_VPU_SUPPORT=y` |
+| V4L2 那套根本没有 mt6771 平台目录 | `drivers/media/platform/mtk-vcodec/` 只有 `mt6768 mt6779 mt6785 mt6853 mt6873 mt6885` | `MTK_PLATFORM=mt6771` 无目录可编，所以在 MT6771 上 `mtk-vcodec` 编都编不出来 |
+| `vdec_vpu_if.c` 只在 `CONFIG_VIDEO_MEDIATEK_VPU` 下参与编译 | `drivers/media/platform/mtk-vcodec/Makefile:19-24` | 而这项在 MT6771 上没开 |
+| 真正跑的是这个 | `drivers/misc/mediatek/videocodec/mt6771/videocodec_kernel_driver.c`（3673 行） | 设备名 `"Vcodec"` / `"Vcodec2"`（:94-95），字符设备 `/dev/Vcodec`（:3212-3233） |
+| 它是纯寄存器驱动 | 同上:200-245 | `VENC_BASE 0x17020000`、`VDEC_BASE_PHY 0x16000000`，`ioremap` 后直接 `writel`；全文没有 `ipi`/`firmware`/`request_firmware` |
+| VPU 2.0 是另一个东西 | `drivers/misc/mediatek/vpu/2.0/` + `mt6771/` | 字符设备 `/dev/vpu`，算法请求队列（`vpu_drv.h` 的 port/algo/request 模型），44 MB 固件由 LK 预载 |
+
+所以正确的分层是：
+
+```
+VDEC 0x16020000 / VENC 0x17020000   ← drivers/misc/mediatek/videocodec  (纯寄存器 + IOMMU)
+VPU 0x19100000 / 0x19200000         ← drivers/misc/mediatek/vpu/2.0      (两个 DSP 核, 44 MB 固件, apusys/AI 用)
+```
+
+两者互不依赖：`vpu/2.0` 和 `vpu/mt6771` 里没有任何 `apusys` 调用（`grep -rn apusys` 为 0 命中），
+所以 Kconfig 里 `select MTK_APUSYS_VPU` 只是"apusys 会消费 vpu"，不是"vpu 需要 apusys"——
+**这套 VPU 驱动可以脱离 apusys 单独编**。
+
+对后续路线的影响：
+
+- `docs/vpu-mainline-analysis.md` §5 里"只要导出 `vpu_load_firmware`/`vpu_ipi_send` 给主线
+  codec 用"这条路在 MT6771 上无效：主线 `mtk_vcodec_fw_vpu.c` 要的是 mt8173 那代 VPU 的 API，
+  而 MT6771 的 VPU 2.0 是字符设备 + 算法队列，压根没有 IPI 接口（`grep -c ipi` = 0）。
+- 想让 `ffmpeg -hwaccel v4l2m2m` 跑起来，要么给 `videocodec` 写一个 V4L2 前端，要么把厂商
+  HAL/VAL/DRV 换掉重写。这是 P3 之后的事，见 §6。
+
+---
+
+## 1. 分支与工作流
+
+```
+vpu-port      本分支，从 wink-port@0afc826（P0 分析提交）拉出
+main          未改动，一个字节都没碰
+```
+
+`vpu-port` 上新增的全部内容：
+
+```
+kernel/6.18/vpu/                    厂商驱动 + 兼容层（唯一新增目录）
+kernel/6.18/patches/0003-a3-hwcodec.patch   内核树侧的两处 hook + MT6771 DT
+Tools/build-kernel.sh               + 导入步骤、配置校验、patch 依赖检查
+Tools/vendor-shim-test.sh           新增：只编这两个栈，几秒钟一轮
+docs/vpu-port.md                    本文
+docs/vpu-port-inventory.md          每个文件的来源与依赖清单
+```
+
+为什么驱动源码不进 patch 而进目录：9 MB 的厂商代码做 diff 没有可读性，CI 里也无法 review。
+patch 只放"内核树自己需要改的东西"（`drivers/misc/Kconfig`、`drivers/misc/Makefile`、
+MT6771 设备树），源码由 `Tools/build-kernel.sh` 拷进 `drivers/misc/mediatek-a3codec/`。
+这和已经上线的 connectivity 栈是同一套做法（`kernel/6.18/connectivity/`）。
+
+### 1.1 两个栈默认以模块（`=m`）构建
+
+这两个驱动的 `probe()` 会写时钟门控、MTCMOS 电源域、IOMMU 端口。这些时序**没有在本机验证过**，
+一旦 `=y`，开机就会在没人看着的情况下动视频硬件和 DSP 电源域。所以：
+
+```
+CONFIG_MTK_A3_HWCODEC_VENDOR=y   只负责让内核进入这个目录
+CONFIG_MTK_A3_VPU=m              /dev/vpu，要 modprobe 才加载
+CONFIG_MTK_A3_VIDEOCODEC=m       /dev/Vcodec，要 modprobe 才加载
+```
+
+`A3_HWCODEC=0 Tools/build-kernel.sh ...` 可以整块跳过（源码不拷、符号不开、目录不下降），
+用于"怀疑是这两个 driver 导致的问题"时二分。
+
+### 1.2 稳定内核不受影响
+
+`drivers/misc/Makefile` 的下降是 `obj-$(CONFIG_MTK_A3_HWCODEC_VENDOR) += mediatek-a3codec/`，
+即**条件下降**：patch 在树上但目录不在（或 `A3_HWCODEC=0`）时，kbuild 根本不会进这个目录，
+开机路径与 main 完全一致。
+
+---
+
+## 2. 拷了什么
+
+来源全部是 `Winkmoon/android_kernel_xinran_oppo_mt6771` @ `android10`，
+原样拷贝、保留相对路径，逐文件清单与大小见 `docs/vpu-port-inventory.md`。
+
+```
+kernel/6.18/vpu/vendor/vpu/           drivers/misc/mediatek/vpu/            148 文件 / 4.8 MB
+                                      2.0/ 是驱动核心，mt6771/ 是本 SoC 的硬件层
+                                      另外 mt6768/mt6785/... 是别的 SoC，为了保持
+                                      "原样"一起拷了，不参与编译
+kernel/6.18/vpu/vendor/videocodec/    drivers/misc/mediatek/videocodec/     480 KB
+                                      真正驱动 VDEC/VENC 的那个（见 §0）
+kernel/6.18/vpu/vendor/mtk-vpu/       drivers/media/platform/mtk-vpu/       40 KB
+                                      只是参考：mt8173 那代 VPU，主线已有同样的文件
+kernel/6.18/vpu/vendor/mtk-vcodec/    drivers/media/platform/mtk-vcodec/    1.1 MB
+                                      参考用：V4L2 前端长什么样，MT6771 不编
+kernel/6.18/vpu/vendor/apusys/        drivers/misc/mediatek/apusys/         3.0 MB
+                                      参考用：谁消费 VPU，本期不编
+```
+
+`header/`（厂商私有头）没有单独拷：它们在被拷目录的 `include/` 里，
+或者由兼容层按需提供（§3）。
+
+---
+
+## 3. 兼容层
+
+两个栈共用一套机制，各自目录互不干扰：
+
+```
+kernel/6.18/vpu/compat/common/include/      两边都用的东西
+kernel/6.18/vpu/compat/vpu/include/         VPU 栈的影子头（ion.h / m4u.h / mach/mt_iommu.h ...）
+kernel/6.18/vpu/compat/videocodec/include/  videocodec 栈的影子头（mt-plat/ / mach/mt_clkmgr.h ...）
+kernel/6.18/vpu/compat/<stack>/objs.inc     需要独立 .o 的 shim
+kernel/6.18/vpu/compat/<stack>/ccflags.inc  -I / -D
+```
+
+三条规则：
+
+1. **厂商代码原样不动**。缺什么头就在 `compat/<stack>/include/` 里放一个同名影子头，
+   用 `-I` 排在厂商 include 之前。厂商的 `#include <m4u.h>` 因此拿到我们的实现。
+2. **API 变了形状就用宏**（宏不会自我重入展开）。例如
+   `class_create(THIS_MODULE, name)` → `class_create(name)`、
+   `access_ok(type, addr, size)` → `access_ok(addr, size)`。
+3. **必须改厂商代码时**，每处都记进 `compat/<stack>/VENDOR-EDITS.md`（文件:行、改了什么、
+   为什么不能做成 shim）。只允许机械改动，不允许顺手修 bug、改风格。
+
+每个 shim 到底"真的能跑"还是"只是编过"，逐条列在：
+
+- `kernel/6.18/vpu/compat/vpu/README.md`
+- `kernel/6.18/vpu/compat/videocodec/README.md`
+
+---
+
+## 4. 怎么编
+
+### 4.1 只编这两个栈（开发用，秒级）
+
+```sh
+cd edk2-mt6771
+./Tools/vendor-shim-test.sh vpu            # 或 videocodec / all
+```
+
+它把 `kernel/6.18/vpu/` 拷到 `/workspace/vendor-build/<stack>/`，用
+`make ARCH=arm64 M=... modules` 编译。目录结构与真正导入后的
+`drivers/misc/mediatek-a3codec/` 一致，所以相对 include 路径行为相同。
+
+### 4.2 整内核 + 产物（真编）
+
+```sh
+. /workspace/toolchain/env.sh        # 本机没有系统 gcc，工具链从这里来
+cd edk2-mt6771
+Tools/build-kernel.sh              # 见 workflow/manual-build.md
+```
+
+产物里会多出：
+
+```
+lib/modules/<ver>/extra/a3-vpu.ko
+lib/modules/<ver>/extra/a3-videocodec.ko
+```
+
+---
+
+## 5. 当前状态
+
+> shim 的逐条真假程度以 `compat/vpu/README.md`、`compat/videocodec/README.md` 为准，本节只给结论。
+
+| 项 | 状态 |
+|---|---|
+| 工具链（本机无 root、无系统 gcc） | ✅ 可用，`/workspace/toolchain/env.sh`（gcc 12.2 aarch64，Debian deb 拼装） |
+| 厂商源码入库存档 | ✅ 1018 个文件 / 12.5 MB，逐文件来源见 `docs/vpu-port-inventory.md` §1 |
+| 兼容层 + 开发循环脚本 | ✅ `Tools/vendor-shim-test.sh`，一轮几秒 |
+| VPU 2.0 栈编译（6 个 .c） | ✅ `./Tools/vendor-shim-test.sh vpu` 退出 0 |
+| videocodec 栈编译（6 个 .c） | ✅ `./Tools/vendor-shim-test.sh videocodec` 退出 0 |
+| 整内核 Image + 两个 .ko | ⏳ 交给 GitHub Actions 编译（本机按要求不做整核构建），见提交与 CI 运行记录 |
+| 硬件实测（probe / 解码） | ❌ 未做，需要设备 |
+
+> 说明：`vendor-shim-test.sh` 用 `KBUILD_MODPOST_WARN=1`。这不是绕过错误——没有跑过
+> `make Image` 的树没有 `Module.symvers`，modpost 会把 `free_irq` 这种符号也报成 undefined。
+> 编译错误仍然会让脚本失败；真正的链接检查交给 CI 的整核构建。
+## 6. 还差什么（诚实清单）
+
+按"挡在哪一步"排序，全部来自看代码得到的结论，不是猜测：
+
+1. **MT6771 没有电源域描述**。`drivers/pmdomain/mediatek/` 在 6.18 里没有 mt6771/mt6779
+   的域表（`mtk-pm-domains.c` 的数据表里只有 mt6795/8167/8173/8183/8186/8188/8192/8195/8365）。
+   VDEC 在 `SCP_SYS_VDE` 域里，VPU 在 `SCP_SYS_VPU_TOP/CORE0_*/CORE1_*` 域里。
+   数据来源：厂商树没有 `mt_spm_mtcmos.c`（整棵 android10 树 79340 个文件里 `grep -i mtcmos`
+   零命中），MTCMOS 是被当成**时钟**暴露的 —— `drivers/clk/mediatek/clk-mt6771-pg.c`
+   加上设备树里那一串 `mtcmos_dis` / `mtcmos_vde` / `mtcmos_vpu_top` /
+   `mtcmos_vpu_core0_dormant` / ... 的 clock-name（`mt6771-oppo-a3.dts` 的
+   `vpu_core0@0x19100000` 与 `smi_larb1` 节点里都是这么写的）。
+   主线要照这套写 `mt6771-pm-domains.h`，不能靠猜寄存器。
+2. **MT6771 没有时钟驱动**。主线只有 `clk-mt6779-*`（`clk-mt6779-vdec.c` 的 ID 与 mt6771 逐值相同，
+   `docs/vpu-p2-spec.md` §1.3 已经核对过）。这和兼容层里"按名字 `clk_get`"的做法是同一个缺口。
+3. **VPU 的 MVA 是近似的**。兼容层把厂商的 `m4u_alloc_mva`（VPU 栈里 179 个调用点）
+   落到了 DMA/IOMMU API 上：语义接近，但不是厂商那套 `m4u` 的 port/域模型。
+   DSP 真要跑起来，这一层必须验证或重写。
+   注意这条**只针对 VPU**：`videocodec` 完全没有 MVA/IOMMU 调用（`grep -c 'm4u\|MVA'` = 0），
+   VDEC/VENC 用的是物理地址，用户态负责分配。
+4. **固件位置未实测**。44 MB 系统镜像由 LK 放到 `0x9d5f0000`：`lk-vendor.dtb` 里确实有
+   `bin-phy-addr = 0x9d5f0000` / `bin-size = 0x2a10000`（内核 DTS 里**没有**这两个属性，
+   所以 `0003` 补丁必须补上，否则厂商 probe 直接 `-ENODEV`，见 `vpu/2.0/vpu_drv.c:1490`），
+   但本机还没有在设备上 `mm 0x9d5f0000` 验证过。`0003` 同时把这块内存 `no-map` 保留起来
+   （不保留的话页分配器会把固件踩掉）。
+5. **没有 V4L2 前端**。`videocodec` 是字符设备 + 自己的 HAL/VAL/DRV，
+   主线用户态（ffmpeg v4l2m2m、GStreamer）用不上。要么写前端把 V4L2 请求翻成
+   `videocodec` 的 ioctl，要么重写。
+6. **DSP 电源域顺序未验证**。UEFI Shell 的 P1 读数（`docs/vpu-p0-report.md` §3）
+   仍然没做，这决定了 driver 里那段"先开 DIS/VDE 再碰寄存器"是不是对的。
+7. **主线的 MT8183 VDEC 路线仍然不可用**：MT6771 的 VDEC 寄存器布局与 mt8183 几乎一致，
+   但 `mtk-vcodec` 缺 mt6771 的 pdata、缺 VMMU 处理，而且（§0）本机固件世界里 VDEC 不经过固件。
+   如果将来想走主线 V4L2，这是最干净的方向，但要先把 1/2 做掉。
+
+---
+
+## 7. 下一步
+
+1. 设备上做 P1 读数（`mm 0x9d5f0000`、`mm 0x19100000`、`mm 0x16020000`），
+   把 `docs/vpu-p0-report.md` §3 的表格填掉。
+2. 补 mt6771 的 pm-domain 与时钟表（上面的 1/2），这是两个驱动能不能 probe 的前提。
+3. `modprobe a3-videocodec`，看 probe 走到哪一步失败——失败信息就是下一个缺口。
+4. 只有在 3 通了之后，才谈 V4L2 前端。
