@@ -39,39 +39,14 @@ enum {
 	SMI_LARB20,
 };
 
-static inline bool smi_mm_first_get(void)
-{
-	return true;
-}
+bool smi_mm_first_get(void);
 
-static inline s32 smi_bus_prepare_enable(const u32 id, const char *user)
-{
-	pr_info_once("a3codec-compat: SMI stub - larb %u (%s) clock NOT enabled\n",
-		     id, user ? user : "?");
-	return 0;
-}
+s32 smi_bus_prepare_enable(const u32 id, const char *user);
 
-static inline s32 smi_bus_disable_unprepare(const u32 id, const char *user)
-{
-	(void)id;
-	(void)user;
-	return 0;
-}
+s32 smi_bus_disable_unprepare(const u32 id, const char *user);
 
-static inline s32 smi_debug_bus_hang_detect(const bool gce, const char *user)
-{
-	(void)gce;
-	(void)user;
-	return 0;
-}
+s32 smi_debug_bus_hang_detect(const bool gce, const char *user);
 
-static inline s32 smi_sysram_enable(const u32 master_id, const bool enable,
-				    const char *user)
-{
-	(void)master_id;
-	(void)enable;
-	(void)user;
-	return 0;
-}
+s32 smi_sysram_enable(const u32 master_id, const bool enable, const char *user);
 
 #endif /* __SMI_PUBLIC_H__ */

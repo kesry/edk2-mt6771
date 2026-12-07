@@ -22,6 +22,9 @@ a3-scpsys-y := compat/scpsys/a3-scpsys.o
 obj-$(CONFIG_MTK_A3_GCON) += a3-gcon.o
 a3-gcon-y := compat/gcon/a3-gcon.o
 
+obj-$(CONFIG_MTK_A3_SMI) += a3-smi.o
+a3-smi-y := compat/smi/a3-smi.o
+
 obj-$(CONFIG_MTK_A3_VIDEOCODEC) += a3-videocodec.o
 a3-videocodec-y := vendor/videocodec/videocodec_kernel.o \
                    vendor/videocodec/mt6771/videocodec_kernel_driver.o \

@@ -70,6 +70,16 @@ config MTK_A3_GCON
 	  Gate tables are copied from the vendor clk-mt6771.c and match mainline
 	  clk-mt6779-vdec.c gate for gate.
 
+config MTK_A3_SMI
+	tristate "MT6771 SMI LARB control (vendor tables)"
+	help
+	  The codec power path calls smi_bus_prepare_enable(SMI_LARB1, "VDEC")
+	  before it enables the module clock; without the LARB the IP has no memory
+	  path and its registers read zero. This provides the real implementation
+	  (clocks from the board device tree plus the per-LARB values copied from
+	  the vendor mt6771/smi_conf.h) where the compat layer used to answer with
+	  a no-op stub.
+
 config MTK_A3_VIDEOCODEC
 	tristate "VDEC/VENC (vendor driver)"
 	help

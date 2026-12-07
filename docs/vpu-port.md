@@ -427,3 +427,72 @@ for c in pg_dis pg_vde pg_ven vdec_cken vdec_larb1_cken; do
 done
 sudo busybox devmem 0x16020000 32              # ★ 期望非 0
 ```
+
+---
+
+## 10. Phase 3：SMI LARB（`a3-smi`）—— 为什么寄存器一直读 0
+
+### 10.1 卡点的真因
+
+厂商的上电路径里，**在打开模块时钟之前**必须先让 LARB 通：
+
+```c
+/* videocodec_kernel_driver.c:567 (vdec) / :670 (venc) */
+smi_bus_prepare_enable(SMI_LARB1, "VDEC");
+```
+
+而我们的 `compat/common/include/smi_public_union.h` 里它是 **inline no-op 存根**
+（`compat/videocodec/README.md:62` 标为 "stub (functional gap #2)"）。LARB 没起来 ⇒ VDEC/VENC
+没有到内存的通路 ⇒ **无论电源域和门控时钟开没开，寄存器窗口都读回 `0x00000000`**。
+这就是 Phase 1/2 之后仍然全 0 的原因，不是复位问题。
+
+### 10.2 抄了什么
+
+```
+kernel/6.18/vpu/vendor/smi/smi_drv.c        42 441 B  原样拷贝（参考，不编译）
+kernel/6.18/vpu/vendor/smi/smi_reg.h         5 027 B  原样拷贝
+kernel/6.18/vpu/vendor/smi/smi_public.h      1 507 B  原样拷贝
+kernel/6.18/vpu/vendor/smi/mt6771/smi_conf.h 12 061 B 原样拷贝（每 LARB 配置值）
+kernel/6.18/vpu/vendor/smi/mt6771/smi_hw.h   1 053 B  原样拷贝（子系统→LARB 映射）
+kernel/6.18/vpu/vendor/smi/mt6771/smi_port.h 1 183 B  原样拷贝
+```
+
+`vendor/smi/ORIGIN.md` 写明为什么 `smi_drv.c` 不编译：它依赖厂商自己的 `smi_dev[]` 设备模型、
+MMPROFILE、MMDVFS 钩子，在 6.18 上要一大层 shim。
+
+### 10.3 实现（`compat/smi/a3-smi.c`，238 行）
+
+复现厂商 `smi_bus_prepare_enable()`（`smi_drv.c:189`）的语义：
+
+1. 从 DT 找 `smi_larbN` / `smi-common` 节点（`of_find_node_by_name` + `of_find_device_by_node`）
+2. 用节点自己的 `clock-names` 批量 `clk_bulk_prepare_enable()`（`devm_clk_bulk_get_optional`）
+3. 写每 LARB 的配置寄存器（值抄 `mt6771/smi_conf.h`）：
+   - LARB1/2/4/5：`CMD_THRT_CON`(0x24)=`0x300246`，`SW_FLAG`(0x40)=`0x1`
+   - LARB0/3/6：`SW_FLAG`=0x1
+4. 引用计数（`users`），`smi_bus_disable_unprepare()` 归零时关时钟
+
+导出与厂商**同名同签名**的符号，所以 vendored 编解码驱动**一行都不用改**：
+
+```c
+s32 smi_bus_prepare_enable(const u32 id, const char *user);
+s32 smi_bus_disable_unprepare(const u32 id, const char *user);
+s32 smi_debug_bus_hang_detect(const bool gce, const char *user);
+s32 smi_sysram_enable(const u32 master_id, const bool enable, const char *user);
+bool smi_mm_first_get(void);
+```
+
+`compat/common/include/smi_public_union.h` 里对应的 inline 存根已改为 **extern 声明**，
+两个 vendor 栈（vpu / videocodec）都重新验证编译通过。
+
+### 10.4 验收
+
+```sh
+sudo modprobe a3-smi
+dmesg | grep -i "a3-smi"          # 期望每个 smi_larbN ready (N clocks)
+sudo modprobe a3-scpsys power_on_at_probe=1
+sudo modprobe a3-gcon enable_at_init=1
+sudo busybox devmem 0x16020000 32   # ★ 期望非 0
+```
+
+若这次仍为 0，下一个嫌疑才是复位序列（厂商 `venc_break()` @`:784` 的 `VENC_SW_HRST_N`(0xA8)/
+`VENC_SW_PAUSE`(0xAC)，以及 VDEC 侧 `VLD` 的 software reset @`:766`）。
