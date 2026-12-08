@@ -589,6 +589,20 @@ else
   echo "   a3wcn missing: the bundle will not bring WiFi up" >&2
 fi
 
+
+# VDEC verification tool. The board has no compiler, so it ships prebuilt with
+# the bundle, the same way a3wcn does. It maps the VDEC window through the
+# driver and issues VCODEC_LOCKHW, which is the only path that powers the block
+# (videocodec_kernel_driver.c:1234 -> :818 -> :540) - every earlier attempt read
+# an unpowered block, which is why the registers always looked dead.
+if [ -f "$SELF_ROOT/Tools/a3-vdec-lockhw.c" ]; then
+  if $KCC -O2 -o "$STAGE/a3-vdec-lockhw" "$SELF_ROOT/Tools/a3-vdec-lockhw.c" 2>/dev/null; then
+    echo "   a3-vdec-lockhw built"
+  else
+    echo "   a3-vdec-lockhw failed to build (tool will be missing)" >&2
+  fi
+fi
+
 # Per-device WiFi calibration (MAC, country code, TX power table). Dumped from
 # this phone's own nvdata, so it is not in the repository: drop 1026 bytes at
 # Platform/OPPO/A3Pkg/Firmware/APRDEB_WIFI to have it shipped.
@@ -744,6 +758,10 @@ esac
 # The userspace half of the stack (wmt_loader + wmt_launcher replacement) sits
 # next to this script in the bundle.
 PKGDIR=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$PKGDIR/a3-vdec-lockhw" ]; then
+  install -D -m 0755 "$PKGDIR/a3-vdec-lockhw" "$R/usr/sbin/a3-vdec-lockhw"
+  echo "a3-vdec-lockhw installed to /usr/sbin/a3-vdec-lockhw"
+fi
 if [ -f "$PKGDIR/a3wcn" ]; then
   install -D -m 0755 "$PKGDIR/a3wcn" "$R/usr/sbin/a3wcn"
   echo "a3wcn installed to /usr/sbin/a3wcn"
