@@ -987,3 +987,37 @@ pdata，用 `v4l2-compliance` + 短视频验证；失败再回到 vendor 路线�
 2. 若差异确实是修复，则把我们 vendored 的驱动换成 Android 11 版（同样走 compat 层，接口未变）
 3. 同时吸收他们的 `vendor/vcodec/tools/ionshim.c`（memfd 实现）与
    `patches/0080/0081/0082`（SCP+VDEC 使能、LARB1 MMU bypass、DEC done 轮询）
+
+### 11.23 Android10 vs Android11 驱动：差异是**表面**的（实测）
+
+| 版本 | 行数 | 大小 | md5 |
+|---|---|---|---|
+| android10（我们现在 vendored）| 3685 | 73 685? | `eb0c49d4…` |
+| **android11 原版**（`oppo-source/android_kernel_oppo_mt6771` @ `oppo/mt6771_r_11`）| 3682 | 105 315 | `7ea5d802…` |
+| t1100 移植版 | 3928 | 109 361 | `38dea903…` |
+
+android10 → android11 的实质差异只有 **69 行**，且全是无关紧要的：
+`u4Temp{Dec,Enc}ISRCount` 局部变量、`(void)(eVideoSetEvent(...))` 类型修饰。
+**没有任何针对 `vcodec_lockhw()` / 电源 / ISR 的修复。**
+
+⇒ **换驱动版本解决不了我们的 `LOCKHW=255`**，我之前那个推测是错的。
+
+### 11.24 **真正的宝藏：t1100 对驱动的移植改动**（+246 行）
+
+diff `t1100_vc.c` vs android11 原版，关键改动如下（这正是我们缺的东西）：
+
+| 改动 | 作用 | 对我们的意义 |
+|---|---|---|
+| **`vcodec_lockhw_kernel()` / `vcodec_unlockhw_kernel()`** | 新增**内核侧**锁 API，绕开用户态那套等待事件协议 | ★ 直接解决我们 `LOCKHW=255` |
+| **`vcodec_vdec_genpd_get()`** | 用 **genpd（电源域）**做 VDEC 上电，替代 `clk_prepare_enable(MT_SCP_SYS_DIS/VDE)` | ★ 我们把电源域做成 clock，他们做成了 genpd |
+| `vdec_power_on: no VDEC genpd (%d), not touching clocks` | 没拿到 genpd 时**不碰时钟**（否则会踩坏）| 安全策略 |
+| `VCODEC_IRQ_ENABLE(id)` 加 `if (id > 0)` | IRQ 未申请时不要 `enable_irq` | 我们 probe 时 IRQ 可能无效 |
+| `VCODEC_CLK_ENABLE(c)` 判空 | 时钟为 NULL 时跳过 | compat 层时钟可能解析失败 |
+| `vcodec_nc_alloc()/vcodec_nc_free()` | NC 缓冲用 `alloc_pages` 拿**真实物理地址** | ION 缺失时的替代 |
+| `vcodec_compat_lockhw/pwr_user/waitisr/frame_info` | 32 位 compat ioctl 的逐字段转换 | 32 位用户态必需 |
+| `vcodec_class_create()` | class 创建包裹 | 我们为 `-EEXIST` 打过类似补丁 |
+| 删除 `vcodec_remove()`、`get_uptr_to_32()` | 模块不可卸载 | 与我们的处理一致 |
+
+**结论：应该直接吸收 t1100 的驱动移植版**（`38dea903…`），而不是继续维护我们自己的
+android10 + compat 层。他们的改动正是"在 mainline 上把它跑起来"所需的全部内容，且已在
+同 SoC 上实机验证过（`LOCKHW ret=0`、NC 分配拿到真实 PA、mmap 加 `pgprot_writecombine` 解决 SIGBUS）。
