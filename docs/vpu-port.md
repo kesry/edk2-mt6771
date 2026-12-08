@@ -686,3 +686,36 @@ bit1 `PWR_ISO`=0、bit4 `PWR_CLK_DIS`=0、**bits[11:8] SRAM_PDN = 0xE**。
 3. **LK**：Android 启动时 LK 会初始化 VDEC（至少给它上电/复位），Linux 侧从没做过对应动作
 
 下一步：定位 8.1 的 vcodec 驱动与 `mt6771_clkmgr.c`，重点找 **VDEC 主块的复位/时钟使能写序列**。
+
+### 11.9 8.1 仓库是**部分**源码，拿不到 vcodec（2026-12-08）
+
+探测结果：
+
+| 路径 | 结果 |
+|---|---|
+| `drivers/misc/mediatek/` | 只有 `vpu/`，**没有 `vcodec/`** |
+| `drivers/media/platform/` | 33 项，**没有任何 mtk/mediatek 目录** |
+| `drivers/media/` | 18 项，同样无 |
+| `drivers/clk/mediatek/` | 完整（`clk-mt6771.c` 82 947 B、`clk-mt6771-pg.c` 144 877 B、`clkdbg_mt6771.c`、`mt6771_clkmgr.c`）|
+
+也就是说 `A3-8.1-kernel-source` 只公开了**时钟子系统**（和 VPU），媒体/编解码驱动没有开源。
+`mt6771_clkmgr.c` 里也**没有任何 VDEC/VENC 字样**（`grep -c VDEC` = 0）。
+
+结论：**"VDEC 主块需要什么才能被访问"这个信息，公开源码里没有**。已收集到的静态证据到此为止：
+
+- android10 与 8.1 的时钟、MTCMOS 完全一致（§11.8）
+- 厂商 vcodec 驱动的上电只做「时钟 + SMI」，没有主块复位写序列（`videocodec_kernel_driver.c:540-590`）
+- 8.1 的媒体驱动未公开
+
+### 11.10 因此只剩两条路
+
+1. **动态取证**：让 Android 跑一次（用现有 `vendor.img`/`system.img` 恢复 Android 分区即可，不必等官方包），
+   在 Android 里 dump `0x16000000`/`0x16020000`，拿到"已知可用状态"作参照。
+   风险：恢复 Android 会动分区（`pgpt` 已验证可救）。
+2. **直接走 B（用户态 HAL）**：把 android10 的 `vendor/mediatek/proprietary/hardware/vcodec`（HAL/VAL）
+   移植过来，用真正的解码流程去触发硬件。这条路**不依赖寄存器可读性**——硬件只在收到完整解码请求时
+   才需要寄存器，而 HAL 的初始化本身会做该做的事。如果 VDEC 主块真的需要某个我们不知道的写序列，
+   HAL 里会有。
+
+> 建议走 2：它是产品目标的必经之路，且顺带回答"寄存器为什么读 0"——如果 HAL 跑起来能解码，
+> 说明那只是"空闲时读 0"的正常行为。
