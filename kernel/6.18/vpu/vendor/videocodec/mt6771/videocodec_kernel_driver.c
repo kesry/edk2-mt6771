@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/types.h>
+#include <linux/list.h>
 #include <linux/device.h>
 #include <linux/kdev_t.h>
 #include <linux/fs.h>
@@ -1963,6 +1964,114 @@ static long vcodec_set_frame_info(unsigned long arg)
 	return 0;
 }
 
+/*
+ * Non-cache buffers for the codec.
+ *
+ * The 64-bit ioctl dispatch had these two commands as empty cases: a 64-bit client
+ * asking for a bitstream or work buffer got nothing back and the dispatch returned
+ * whatever its uninitialised ret held. The 32-bit compat path forwards to this same
+ * function, so implementing it here fixes both. Until now only memory handed in from
+ * userspace worked, which is enough for a register dump but not for decoding.
+ *
+ * dma_alloc_coherent gives a kernel VA plus the physical address the hardware needs,
+ * and Add_NonCacheMemoryList registers the pair so that pmem_user_v2p_video() can
+ * translate the handle the driver later receives from userspace.
+ */
+struct vcodec_nc_alloc {
+	struct list_head list;
+	struct device *dev;
+	void *kva;
+	dma_addr_t pa;
+	size_t size;
+};
+
+static LIST_HEAD(vcodec_nc_allocs);
+static DEFINE_MUTEX(vcodec_nc_lock);
+
+static long vcodec_nc_alloc(struct VAL_MEMORY_T *m)
+{
+	struct vcodec_nc_alloc *a;
+	struct device *dev;
+	unsigned int tid = current->pid;
+	size_t size;
+	void *kva;
+	dma_addr_t pa;
+
+	if (!m)
+		return -EINVAL;
+
+	size = PAGE_ALIGN((size_t)m->u4MemSize);
+	if (!size)
+		return -EINVAL;
+
+	dev = vcodec_pdev ? &vcodec_pdev->dev : NULL;
+	if (!dev) {
+		pr_info("[VCODEC] ALLOC_NON_CACHE_BUFFER: no VDEC device\n");
+		return -ENODEV;
+	}
+
+	kva = dma_alloc_coherent(dev, size, &pa, GFP_KERNEL);
+	if (!kva) {
+		pr_info("[VCODEC] ALLOC_NON_CACHE_BUFFER: dma_alloc_coherent(%zu) failed\n",
+			size);
+		return -ENOMEM;
+	}
+
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a) {
+		dma_free_coherent(dev, size, kva, pa);
+		return -ENOMEM;
+	}
+
+	a->dev = dev;
+	a->kva = kva;
+	a->pa = pa;
+	a->size = size;
+
+	mutex_lock(&vcodec_nc_lock);
+	list_add_tail(&a->list, &vcodec_nc_allocs);
+	mutex_unlock(&vcodec_nc_lock);
+
+	Add_NonCacheMemoryList((unsigned long)kva, (unsigned long)pa,
+		       (unsigned long)size, 1, &tid);
+
+	m->pvMemVa = kva;
+	m->pvMemPa = (void *)(uintptr_t)pa;
+
+	pr_info("[VCODEC] NC alloc size=%zu va=%p pa=%pad\n", size, kva, &pa);
+	return 0;
+}
+
+static long vcodec_nc_free(struct VAL_MEMORY_T *m)
+{
+	struct vcodec_nc_alloc *a, *found = NULL;
+
+	if (!m)
+		return -EINVAL;
+
+	mutex_lock(&vcodec_nc_lock);
+	list_for_each_entry(a, &vcodec_nc_allocs, list) {
+		if (a->kva == m->pvMemVa || (void *)(uintptr_t)a->pa == m->pvMemPa) {
+			found = a;
+			break;
+		}
+	}
+	if (found)
+		list_del(&found->list);
+	mutex_unlock(&vcodec_nc_lock);
+
+	if (!found) {
+		pr_info("[VCODEC] NC free: buffer not tracked\n");
+		return -EINVAL;
+	}
+
+	Free_NonCacheMemoryList((unsigned long)found->kva, (unsigned long)found->pa);
+	dma_free_coherent(found->dev, found->size, found->kva, found->pa);
+	pr_info("[VCODEC] NC free size=%zu\n", found->size);
+	kfree(found);
+	return 0;
+}
+
 static long vcodec_unlocked_ioctl(struct file *file,
 		unsigned int cmd, unsigned long arg)
 {
@@ -1989,12 +2098,24 @@ static long vcodec_unlocked_ioctl(struct file *file,
 	break;
 
 	case VCODEC_ALLOC_NON_CACHE_BUFFER:
-	{
-	}
-	break;
-
 	case VCODEC_FREE_NON_CACHE_BUFFER:
 	{
+		struct VAL_MEMORY_T rMem;
+
+		if (copy_from_user(&rMem, (void __user *)arg, sizeof(rMem)))
+			return -EFAULT;
+
+		if (cmd == VCODEC_ALLOC_NON_CACHE_BUFFER)
+			ret = vcodec_nc_alloc(&rMem);
+		else
+			ret = vcodec_nc_free(&rMem);
+
+		if (copy_to_user((void __user *)arg, &rMem, sizeof(rMem)))
+			return -EFAULT;
+
+		pr_info("[VCODEC] %s ret=%ld\n",
+			cmd == VCODEC_ALLOC_NON_CACHE_BUFFER ? "ALLOC_NC" : "FREE_NC",
+			ret);
 	}
 	break;
 
