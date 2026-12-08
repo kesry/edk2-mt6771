@@ -398,7 +398,7 @@ jobs:
           timeout 300 sudo apt-get update $APT_OPTS
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             build-essential bc bison flex libssl-dev libelf-dev xz-utils \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
             kmod cpio rsync git curl ca-certificates device-tree-compiler python3
 
       - name: Cache upstream kernel tarball
