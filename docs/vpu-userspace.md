@@ -82,3 +82,39 @@ chmod +x a3vdec32 && sudo ./a3vdec32
 ```
 
 程序只用到 open/ioctl/mmap/close，与 libc 无关，所以静态链接不影响结论。
+
+### 提取脚本已可用（2026-12-09）
+
+```sh
+Tools/a3-extract-vcodec32.sh <vendor.img> <system.img> <outdir>
+```
+
+实跑结果（15 个文件，大小与镜像清单一致）：
+
+```
+    1004964  out/vendor/lib/libvcodecdrv.so      ← VAL/DRV 主体
+     417504  out/vendor/lib/libh264dec_sa.ca7.so
+     431032  out/vendor/lib/libHEVCdec_sa.ca7.android.so
+      80572  out/vendor/lib/libvcodec_utility.so  ← 唯一 open("/dev/Vcodec")
+      26212  out/vendor/lib/libvcodec_oal.so
+      …
+      58164  out/system/lib/libcutils.so
+      72308  out/system/lib/liblog.so
+      89280  out/system/lib/libutils.so
+     147044  out/system/lib/libui.so
+```
+
+实现方式：两个纯 node 辅助工具（`Tools/a3-ext4ls.js` 扫描镜像给 size+offset，
+`Tools/a3-ext4-copy.js` 按偏移拷贝），**不需要 root / mount / debugfs**。
+
+⚠️ **已知缺口**：`libc.so` / `libm.so` / `libdl.so` 在 `system.img` 里是**软链接**
+（真身在 APEX 扁平化目录 `com.android.runtime.release` 下），当前脚本按名字取不到。
+子代理报告的路径为：
+
+```
+…/com.android.runtime.release/lib/bionic/libc.so    918 512 @0x004ab7000
+…/com.android.runtime.release/bin/linker          1 158 240 @0x00252a000
+libm.so 141 028 @0x004b9c000   libdl.so 14 024 @0x004b98000
+```
+
+需要时把那三个路径加进 `SYSTEM_LIBS` 列表即可（脚本按路径取，不改逻辑）。
