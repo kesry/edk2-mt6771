@@ -1021,3 +1021,42 @@ diff `t1100_vc.c` vs android11 原版，关键改动如下（这正是我们缺�
 **结论：应该直接吸收 t1100 的驱动移植版**（`38dea903…`），而不是继续维护我们自己的
 android10 + compat 层。他们的改动正是"在 mainline 上把它跑起来"所需的全部内容，且已在
 同 SoC 上实机验证过（`LOCKHW ret=0`、NC 分配拿到真实 PA、mmap 加 `pgprot_writecombine` 解决 SIGBUS）。
+
+### 11.25 关键对比：他们卡在 SMI，而我们恰好做完了 SMI
+
+读 `PORT-NOTES.md`（已存档到 `docs/reference/t1100-vcodec-PORT-NOTES.md`）后，两边进度可精确对照：
+
+| 能力 | t1100（他们）| 我们 |
+|---|---|---|
+| 驱动 probe / `/dev/Vcodec` | ✅ | ✅ |
+| VDEC 电源域 | ✅ **genpd**（`vcodec_vdec_genpd_get`，DT `power-domains = <0x47 0x0a>`）| ✅ 但做成 **clock**（`a3-scpsys`）|
+| 内核侧锁 API | ✅ `vcodec_lockhw_kernel()`，compat `LOCKHW ret=0` | ❌ 用户态 ioctl 返回 255 超时 |
+| NC 缓冲（真实 PA）| ✅ `alloc_pages` | ❌ 未做 |
+| mmap 寄存器窗口 | ✅ 加 `pgprot_writecombine` 解决 SIGBUS | ✅ 已验证可读写 |
+| **SMI `smi_bus_prepare_enable`** | ❌ **仍是 stub**（他们自己写明）| ✅ **已实现**（LARB 时钟 + `CMD_THRT_CON`/`SW_FLAG` 配置）|
+| **VDEC 复位序列** | ❌ 未做（只有 HAL 内的） | ✅ **已实现并实测有效**（`MISC+0x004` 读回 `0x10`）|
+| IRQ | ⚠️ 注册了 IRQ 400 但**计数为 0**（硬件不产生中断）| ❌ 未处理 |
+| 解码出帧 | ❌ `Fail to parse Slice header` | ❌ |
+
+**他们的工作假设原文**：
+
+> "VDEC 不开始工作（或无法读比特流），是因为 **SMI/LARB 路径未启用** 和/或
+> 寄存器窗口在电源域关闭时被写入。在继续挖 HAL 之前，需要先检查 `vdec_power_on`
+> 之后 VDEC 寄存器的非零值。"
+
+而我们**已经把这两条都做完了**：`a3-smi` 真正打开了 LARB1（时钟 + 配置寄存器），
+`a3-gcon` 的厂商复位序列让 `MISC` 从全 0 变成有效值并保持。
+
+⇒ **两边的缺口正好互补**，这是本项目当前最有价值的结论。
+
+### 11.26 采纳计划（方案 A：跟 genpd）
+
+1. **驱动层**：采用他们的 `vendor/vcodec/`（3928 行移植版 + `compat/` + 内核侧锁 API），
+   替换我们现有的 android10 + compat 层
+2. **电源域**：把 `a3-scpsys` 从"时钟 provider"扩展为**同时注册 genpd**
+   （VDEC/VENC 域），供 `vcodec_vdec_genpd_get()` 使用；MTCMOS 序列保持不变
+3. **SMI**：保留我们的 `a3-smi`（比他们 stub 强），接到他们驱动的 `smi_bus_prepare_enable()` 上
+4. **VDEC 复位**：保留 `a3-gcon` 的 `vdec_reset` 序列，在 `vdec_power_on()` 之后执行
+5. **IRQ**：VDEC 用 **GIC SPI 250**（他们搞到的 400 是 sysirq 映射后的结果，需核对
+   `mtk-vcodec-dec` 是否占用；我们没启用那个驱动，所以 IRQ 250 应可独占申请）
+6. 验收顺序：`LOCKHW ret=0` → 寄存器非零 → IRQ 计数 > 0 → 一帧 YUV
