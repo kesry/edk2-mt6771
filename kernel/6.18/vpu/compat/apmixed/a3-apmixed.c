@@ -66,70 +66,6 @@ enum {
 };
 
 static const struct mtk_pll_data a3_plls[] = {
-	{
-		.id = A3_APMIXED_MAINPLL,
-		.name = "mainpll",
-		.reg = 0x0220,
-		.pwr_reg = 0x022C,
-		.en_mask = 0x1,
-		.flags = HAVE_RST_BAR,
-		.rst_bar_mask = BIT(24),
-		.pcwbits = 22,
-		.pcwibits = 8,
-		.pd_reg = 0x0224,
-		.pd_shift = 24,
-		.pcw_reg = 0x0224,
-		.pcw_shift = 0,
-	}, {
-		.id = A3_APMIXED_UNIV2PLL,
-		.name = "univ2pll",
-		.reg = 0x0230,
-		.pwr_reg = 0x023C,
-		.en_mask = 0x1,
-		.flags = HAVE_RST_BAR,
-		.rst_bar_mask = BIT(24),
-		.pcwbits = 22,
-		.pcwibits = 8,
-		.pd_reg = 0x0234,
-		.pd_shift = 24,
-		.pcw_reg = 0x0234,
-		.pcw_shift = 0,
-	}, {
-		.id = A3_APMIXED_MFGPLL,
-		.name = "mfgpll",
-		.reg = 0x0240,
-		.pwr_reg = 0x024C,
-		.en_mask = 0x1,
-		.pcwbits = 22,
-		.pcwibits = 8,
-		.pd_reg = 0x0244,
-		.pd_shift = 24,
-		.pcw_reg = 0x0244,
-		.pcw_shift = 0,
-	}, {
-		.id = A3_APMIXED_MSDCPLL,
-		.name = "msdcpll",
-		.reg = 0x0250,
-		.pwr_reg = 0x025C,
-		.en_mask = 0x1,
-		.pcwbits = 22,
-		.pcwibits = 8,
-		.pd_reg = 0x0254,
-		.pd_shift = 24,
-		.pcw_reg = 0x0254,
-		.pcw_shift = 0,
-	}, {
-		.id = A3_APMIXED_TVDPLL,
-		.name = "tvdpll",
-		.reg = 0x0260,
-		.pwr_reg = 0x026C,
-		.en_mask = 0x1,
-		.pcwbits = 22,
-		.pcwibits = 8,
-		.pd_reg = 0x0264,
-		.pd_shift = 24,
-		.pcw_reg = 0x0264,
-		.pcw_shift = 0,
 	}, {
 		.id = A3_APMIXED_MMPLL,
 		.name = "mmpll",
@@ -183,7 +119,7 @@ static const struct mtk_pll_data a3_plls[] = {
  *    2 syspll_d3                  3 univpll_d2_d2
  *    4 syspll_d2_d2               5 syspll_d3_d2
  */
-static int mm_mux_idx = 0;
+static int mm_mux_idx = -1;
 module_param_named(mm_mux, mm_mux_idx, int, 0444);
 MODULE_PARM_DESC(mm_mux, "mm_sel parent index (vendor order), -1 = leave alone");
 
