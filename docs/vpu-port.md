@@ -1135,3 +1135,31 @@ dmesg | grep -E "\[VCODEC\] (ioctl cmd|LOCKHW|UNLOCKHW)"
 | 有 `ioctl cmd=0x40044d0d` + `LOCKHW enter`，`ret=0` | ✅ 锁成功 | 继续 IRQ 与解码 |
 | 有 `ioctl cmd=...` 但 **没有** `LOCKHW enter` | cmd 未命中 case | 核对内核头与工具常量的编译期取值 |
 | 连 `ioctl cmd=` 都没有 | 不是我们的驱动在处理该 fd | 查 `/proc/devices` 与 `/dev/Vcodec` 的 major |
+
+### 11.31 DTB 接线真正生效（#1026 / `897b245`）
+
+连续两个 bug 让前两版 bundle 的 DTB **根本没有** power-domains 和 interrupts：
+
+| # | bug | 后果 |
+|---|---|---|
+| 1 | 缓存键只含 `kernel/**`、`fnnas/kmod/**`、`Tools/build-kernel.sh` | 改 `Tools/fdt_merge.js` 不触发重建，bundle 从缓存取旧 DTB |
+| 2 | 两个接线调用写在 `main()` 的 `return 0;` **之后**，且位置在 `serialize()` **之后** | 即使执行也写不进 DTB（死代码）|
+
+修法：`fdt_merge.js` 的两处调用移到 `fs.writeFileSync(outP, serialize(ours))` **之前**；
+缓存键加入 `Tools/fdt_merge.js`、`Tools/patch-bundle-dtb.sh`。
+
+CI 实证（build 日志）：
+
+```
+   vdec_gcon -> power-domain 1 (VDE)
+   venc_gcon -> power-domain 2 (VEN)
+   vdec_gcon -> SPI 250
+   venc_gcon -> SPI 247
+merged 22 region(s), skipped 3 duplicate(s); reserved-memory now has 25 children
+```
+
+⇒ 从 #1026 起，bundle 里的 `a3.dtb` 才真正带上：`#power-domain-cells`、`vdec_gcon` 的
+`power-domains`/`interrupts`、`venc_gcon` 的对应属性。
+
+**教训（已写进目标纪律）**：改 DTB 生成脚本必须**验证它出现在构建日志里**，
+不能只看"代码已提交"。前两轮就是被这个静默失效拖住的。
