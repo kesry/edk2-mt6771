@@ -1966,7 +1966,7 @@ static long vcodec_set_frame_info(unsigned long arg)
 static long vcodec_unlocked_ioctl(struct file *file,
 		unsigned int cmd, unsigned long arg)
 {
-	long ret;
+	long ret = 0;
 	unsigned char *user_data_addr;
 	struct VAL_VCODEC_CORE_LOADING_T rTempCoreLoading;
 	struct VAL_VCODEC_CPU_OPP_LIMIT_T rCpuOppLimit;
@@ -1979,6 +1979,8 @@ static long vcodec_unlocked_ioctl(struct file *file,
 	P_VCODEC_DRV_CMD_T cmd_queue = VAL_NULL;
 	unsigned int u4Size, uValue, nCount;
 #endif
+
+	pr_info("[VCODEC] ioctl cmd=0x%08x arg=0x%lx\n", cmd, arg);
 
 	switch (cmd) {
 	case VCODEC_SET_THREAD_ID:
@@ -2099,7 +2101,14 @@ static long vcodec_unlocked_ioctl(struct file *file,
 
 	case VCODEC_LOCKHW:
 	{
+		/* pr_info, not pr_debug: this is how we find out whether the ioctl
+		 * number reached the case at all, and what the lock path returned. The
+		 * tool reported 255 for every one of its three ioctls, which is the
+		 * signature of an uninitialised 'ret' escaping through an unmatched
+		 * command - guessing further without this line cost several rounds. */
+		pr_info("[VCODEC] LOCKHW enter arg=0x%lx\n", arg);
 		ret = vcodec_lockhw(arg);
+		pr_info("[VCODEC] LOCKHW ret=%ld\n", ret);
 		if (ret) {
 			pr_debug("[ERROR] VCODEC_LOCKHW failed! %lu\n", ret);
 			return ret;
@@ -2109,13 +2118,17 @@ static long vcodec_unlocked_ioctl(struct file *file,
 
 	case VCODEC_UNLOCKHW:
 	{
+		pr_info("[VCODEC] UNLOCKHW enter\n");
 		ret = vcodec_unlockhw(arg);
+		pr_info("[VCODEC] UNLOCKHW ret=%ld\n", ret);
 		if (ret) {
 			pr_debug("[ERROR] VCODEC_UNLOCKHW failed! %lu\n", ret);
 			return ret;
 		}
 	}
 		break;
+
+
 
 	case VCODEC_INC_PWR_USER:
 	{
