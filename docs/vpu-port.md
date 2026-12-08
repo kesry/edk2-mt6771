@@ -1371,3 +1371,35 @@ VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_CG_VDEC, "MT_CG_VDEC");
 **这条改动可能是本轮最关键的**：如果 probe 一直因为某个时钟名解析失败而整体失败，
 那 `/dev/Vcodec` 根本不存在，而工具里的 ioctl 返回 255 就解释得通了 —— 现在 dmesg 会直接列出
 哪些时钟名解析成功、哪些失败、错误码是什么。
+
+### 11.43 时钟解析链核实：按索引，不是按名字（静态，2026-12-09）
+
+一度怀疑"驱动请求 `MT_CG_VDEC` 而我们注册的是 `vdec_cken`，名字对不上导致 probe 失败"。
+**核查后否定**：
+
+`devm_clk_get(dev, name)` 的解析方式是 —— 用 `name` 在 **DT 的 `clock-names`** 里定位序号，
+再用**同位置的 `clocks` 条目**（phandle + 参数）向 provider 取时钟。provider 注册时用的**名字无关紧要**，
+**索引（参数）才关键**。
+
+我们的 DT（`mt6771-oppo-a3.dts:2896-2897`）：
+
+```
+clocks      = <0x2e 0x03  0x2e 0x0d  0x2e 0x06  0x48 0x01  0x49 0x02>;
+clock-names = "MT_SCP_SYS_DIS" "MT_SCP_SYS_VDE" "MT_SCP_SYS_VEN" "MT_CG_VDEC" "MT_CG_VENC";
+```
+
+| 名字 | provider | 索引 | 我们 provider 里的对应项 |
+|---|---|---|---|
+| MT_SCP_SYS_DIS | 0x2e（scpsys）| 3 | `SCP_SYS_DIS` |
+| MT_SCP_SYS_VDE | 0x2e | 13 | `SCP_SYS_VDE` |
+| MT_SCP_SYS_VEN | 0x2e | 6 | `SCP_SYS_VEN` |
+| MT_CG_VDEC | 0x48（**vdec_gcon 自己**）| 1 | `VDEC_LARB1`（厂商同名映射，索引一致）|
+| MT_CG_VENC | 0x49（venc_gcon）| 2 | 对应项 |
+
+⇒ **索引与厂商 DT 一致，解析链没有问题**，`pg_dis`/`vdec_cken` 这些名字只是我们内部标识，
+不影响消费者。
+
+**结论**：probe 失败假说被排除。剩下真正待验证的是实机上 `vdec_power_on()` 执行后寄存器是否非零，
+以及中断是否注册成功 —— 这必须靠设备输出，本机无法再进一步。
+
+（记录这条的意义：避免下一轮又去"修名字"这种看着像问题、实际无影响的地方。）
