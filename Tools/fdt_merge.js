@@ -681,6 +681,10 @@ function main() {
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   const mmctop = wireMsdcTopBase(ours.root);
+  /* these must run before serialisation, or the properties never reach the DTB */
+  wireScpsysPowerDomains(ours.root);
+  wireVdecInterrupts(ours.root);
+
   fs.writeFileSync(outP, serialize(ours));
   const total = oursRM.children.length;
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
@@ -691,8 +695,6 @@ function main() {
   console.log(`emmc timing   : ${mmc}`);
   console.log(`emmc top base : ${mmctop}`);
   return 0;
-  wireScpsysPowerDomains(root);
-  wireVdecInterrupts(root);
 }
 
 process.exit(main());
