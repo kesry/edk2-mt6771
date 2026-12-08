@@ -64,6 +64,21 @@
    - 也就是说：现在 GPU 能用完全靠 vendor DT；**一旦切到 `a3-mainline.dtb` 或其它由板级 DTS 生成的 DTB，GPU 会立刻失效**，症状是「莫名没有 `/dev/dri`」，很难查
 
    GPU 节点补全（参照 mainline 的 `mt8183.dtsi`）之前，不要把板级 DTS 当可用产物。
+9. **飞牛不识别 GPU，「硬件加速」不可用**：`panfrost` 在 `card2` / `renderD128` 上工作正常（`/sys/class/drm/card2/device/uevent` 显示 `DRIVER=panfrost`），但飞牛的加速设备发现只认四条路径，我们一条都不满足：
+
+   | 路径 | 依据（`/usr/trim/bin/ai_manager` 内） | 我们 |
+   |---|---|---|
+   | SoC 白名单 | `a311y3 rk3588 rk3582 rk3566 rk3568 rk3562 rk3572 rk3576` | 无联发科 |
+   | PCI ID | `%04x:%02x:%02x.%d`、`json:"pciId"` | 无 PCI 设备 |
+   | `clinfo`（OpenCL） | `Number of platforms` | **0 个平台**（panfrost 无 OpenCL，也没有 rusticl） |
+   | 厂商私有节点 | `/dev/mali0`、`/sys/class/kgsl`、`/dev/rknpu3`、`/dev/adla0`、`/dev/kfd` | 全不存在 |
+
+   结果：系统设置 → 硬件加速 → 提示「没有可用的硬件加速设备」，视频硬转码和 AI 推理都开不了。
+   `ai_manager` 里的 `/dev/dri/renderD*` 是给运行时容器透传用的，**不是发现入口**。
+
+   **这是飞牛侧限制，改内核无效**。作为对照：骁龙能识别是因为 Qualcomm 在白名单内（走 `/usr/share/qcom` + QNN）；RK3399 平台名虽不在白名单，但 lima 有 OpenCL，走通了 `clinfo` 分支。
+
+   GPU 本身可用：容器透传 `/dev/dri/renderD128` 即可做 OpenGL ES / Vulkan 3D 加速。
 
 ---
 

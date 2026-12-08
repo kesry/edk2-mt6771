@@ -62,6 +62,20 @@ Last verified: **2026-12-08** (HEAD `a218449`). Each row is one of three states 
    - so the GPU works today only because of the vendor DT; **booting `a3-mainline.dtb` or any DTB built from the board DTS makes the GPU disappear**, and the symptom is a missing `/dev/dri` with no obvious cause
 
    Until that GPU node is completed (use mainline `mt8183.dtsi` as the reference), do not treat the board DTS as a usable artifact.
+9. **fnOS does not recognise the GPU, so "hardware acceleration" stays unavailable**: `panfrost` works fine on `card2` / `renderD128` (`/sys/class/drm/card2/device/uevent` reports `DRIVER=panfrost`), but fnOS discovers acceleration devices through exactly four paths and we satisfy none of them:
+
+   | Path | Evidence (inside `/usr/trim/bin/ai_manager`) | Ours |
+   |---|---|---|
+   | SoC whitelist | `a311y3 rk3588 rk3582 rk3566 rk3568 rk3562 rk3572 rk3576` | no MediaTek |
+   | PCI IDs | `%04x:%02x:%02x.%d`, `json:"pciId"` | no PCI devices |
+   | `clinfo` (OpenCL) | `Number of platforms` | **0 platforms** (panfrost has no OpenCL, and there is no rusticl) |
+   | Vendor-private nodes | `/dev/mali0`, `/sys/class/kgsl`, `/dev/rknpu3`, `/dev/adla0`, `/dev/kfd` | none present |
+
+   Result: Settings → Hardware acceleration reports "no available hardware acceleration device", so hardware video transcoding and AI inference cannot be enabled. The `/dev/dri/renderD*` string in `ai_manager` is for passing the device node into runtime containers - **not** a discovery path.
+
+   **This is a fnOS-side limitation; no kernel change will fix it.** For comparison: Snapdragon is recognised because Qualcomm is whitelisted (via `/usr/share/qcom` + QNN); RK3399 is not in the whitelist either, but lima has OpenCL, so it gets through the `clinfo` branch.
+
+   The GPU itself is usable: pass `/dev/dri/renderD128` into a container for OpenGL ES / Vulkan 3D acceleration.
 
 ---
 
