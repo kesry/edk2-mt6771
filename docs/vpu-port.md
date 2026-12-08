@@ -909,3 +909,42 @@ patches/0082-vcodec-poll-dec-done.patch
 
 **下一步首选**：按 t1100 的建议做"受限实验"——给 `mtk-vcodec-dec` 加 MT6771 的 DT 节点与
 pdata，用 `v4l2-compliance` + 短视频验证；失败再回到 vendor 路线补 SMI/GED/BWC。
+
+### 11.19 更正：t1100 项目**就是同一颗芯片**（其硬件文档自述）
+
+`docs/hardware.md` 原文：
+
+```
+# Железо: Fplus T1100 (MT6771 / MT8788)
+| Маркировка | MT6771V/C (/proc/device-tree/model), mediatek,mt6771 |
+| Идентичность | MT8788 = MT6771 = Helio P60/P70 — один кристалл (TSMC 12nm FinFET) |
+| CPU | 4× Cortex-A73 + 4× Cortex-A53 (big.LITTLE), aarch64 |
+```
+
+即：**MT8788、MT6771、Helio P60、Helio P70 是同一颗 die 的不同商品名**（平板 SKU 叫 MT8788）。
+所以"它那台是不是 P70"和"能不能抄"是两件事 —— **SoC 层面同源，`vendor/vcodec/mt6771/` 直接适用**；
+差异只在外围（面板、触控、音频 codec、机型 DTS）。
+
+他们的 DTS 参考文件也印证：`refs/stock-mt6771.dts`、`refs/mt6771-next/mt8788-fplus-t1100.dts`、
+`patches/0001-arm64-dts-mediatek-add-minimal-MT6771-SoC-description.patch`。
+
+### 11.20 更正：他们的结论是"走 mainline SCP + mtk-vcodec-dec"，不是单纯"改走 V4L2"
+
+读 `docs/adr/0003` 与 `docs/adr/0004` 后修正 §11.17 的表述：
+
+| ADR | 内容 |
+|---|---|
+| **0003**（已被取代）| 硬件解码**推迟**：主线 `mediatek,mt8183-vcodec-dec` 需要 rproc（`mediatek,scp`/`mediatek,vpu`）提供 `AP_IPIMSG_DEC_*` 服务，而**原厂 SCP 固件 `scp_a`(p21) 里完全没有 `vdec`/`codec`/`h264`/`hevc`/`vp9` 字样**；SCP 块本身与 MT8183 相同（`0x10500000`、IRQ 174、tinysys+IPI v02），VDEC 寄存器也与 MT8183 相同（`0x16020000…`、IRQ 250）|
+| **0004**（生效，2026-11-20）| **SCP 路线已证明**：主线 `mtk_scp` 能让 MT8183 固件在 MT6771 上跑起来，`mtk-vcodec-dec` 正在 probe |
+
+他们列过的四条路（含否决理由）：
+
+| 方案 | 否决/状态 |
+|---|---|
+| 直接用 `mt8183-vcodec-dec` | 需要 SCP 固件里的 vdec IPI 服务，原厂 `scp_a` 没有 |
+| 自写 VDEC 驱动（移植厂商 VAL）| 无 TRM、无用户态源码，数周高风险 |
+| GPU 解码（panfrost/Mali-G72）| 无视频块，Vulkan Video 不支持 |
+| **软解** | 当前实用方案（1080p 舒适，4K 代价高）|
+
+⇒ **对我们最有价值的两份材料**：他们的 `docs/vcodec-bringup.md`、`docs/scp-bringup.md` 与
+`patches/0001/0002`（MT6771 SoC + 板级 DTS）。若能复用，主线解码比厂商 HAL 路线短得多。
