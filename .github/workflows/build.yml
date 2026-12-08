@@ -99,6 +99,25 @@ jobs:
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             python3 python3-pip make git curl ca-certificates \
             uuid-dev libssl-dev llvm clang iasl mono-complete ca-certificates-mono
+
+      # Debug tools are built here because this job already installs the aarch64
+      # cross compiler and the target libc headers; a separate job would repeat a
+      # 45 MB apt install for a two second compile (run 998 timed out doing it).
+      - name: Build the debug tools
+        run: |
+          set -eu
+          mkdir -p out-tools
+          aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-vdec-lockhw \
+            Tools/a3-vdec-lockhw.c
+          file out-tools/a3-vdec-lockhw
+          ls -l out-tools
+
+      - name: Upload the debug tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: a3-tools-${{ github.run_number }}
+          path: out-tools/
+          if-no-files-found: error
           timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             android-sdk-libsparse-utils \
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
@@ -315,42 +334,6 @@ jobs:
   # reflashing, so it is packaged on its own and takes about two minutes rather
   # than waiting for a kernel build.
   # ---------------------------------------------------------------------
-  tools:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      # Cross toolchain plus the target libc headers. The kernel job needs only
-      # the compiler, but a userspace binary needs bits/wordsize.h from
-      # libc6-dev-arm64-cross - without it gcc silently falls back to the host
-      # glibc headers and fails on the first include.
-      - name: Install cross toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-
-      # These tools are debug helpers, not part of the boot path, so they are
-      # built and shipped separately: a change here must not invalidate the
-      # kernel bundle cache and cost a 35 minute rebuild.
-      - name: Build the debug tools
-        run: |
-          set -eu
-          mkdir -p out-tools
-          aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-vdec-lockhw \
-            Tools/a3-vdec-lockhw.c
-          file out-tools/a3-vdec-lockhw
-          ls -l out-tools
-
-      - name: Upload the tools
-        uses: actions/upload-artifact@v4
-        with:
-          name: a3-tools-${{ github.run_number }}
-          path: out-tools/
-          if-no-files-found: error
-
   wifi-userspace:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
