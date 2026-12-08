@@ -97,6 +97,7 @@ jobs:
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             mtools dosfstools p7zip-full device-tree-compiler \
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
             python3 python3-pip make git curl ca-certificates \
             uuid-dev libssl-dev llvm clang iasl mono-complete ca-certificates-mono
           timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
@@ -113,6 +114,14 @@ jobs:
           aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-vdec-lockhw \
             Tools/a3-vdec-lockhw.c
           file out-tools/a3-vdec-lockhw
+
+          # The vendor decoder stack is 32-bit only, so the userspace phase runs
+          # 32-bit processes and every ioctl takes the driver's compat path - a
+          # different code path that has never executed. This program exercises it
+          # without any vendor library: allocate, map by physical address, free.
+          arm-linux-gnueabihf-gcc -O2 -Wall -o out-tools/a3vdec32 \
+            Tools/a3-vcodec-32/a3vdec32.c
+          file out-tools/a3vdec32
           ls -l out-tools
 
       - name: Upload the debug tools
