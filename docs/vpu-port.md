@@ -1163,3 +1163,48 @@ merged 22 region(s), skipped 3 duplicate(s); reserved-memory now has 25 children
 
 **教训（已写进目标纪律）**：改 DTB 生成脚本必须**验证它出现在构建日志里**，
 不能只看"代码已提交"。前两轮就是被这个静默失效拖住的。
+
+### 11.32 NC 缓冲分配器（关键缺口，`5ac0c47`）
+
+发现：**64 位 ioctl 分发里 `ALLOC_NON_CACHE_BUFFER` / `FREE_NON_CACHE_BUFFER` 是空 case**
+（`case ...: { } break;`），而 32 位 compat 路径是转发到同一个函数的 —— 所以**两条路径都是死的**。
+
+后果：用户态只能用自己的内存（足够读寄存器，**不够解码**，因为解码需要硬件能访问的比特流/工作缓冲）。
+
+实现（照 t1100）：
+
+```c
+dma_alloc_coherent(dev, size, &pa, GFP_KERNEL)   →  内核 VA + 真实物理地址
+Add_NonCacheMemoryList(kva, pa, size, 1, &tid)   →  让 pmem_user_v2p_video() 之后能反查
+链表按 kva/pa 双向索引                            →  free 能找到
+```
+
+同时把 1 MiB 分配/释放测试加进 `Tools/a3-vdec-lockhw.c`（ioctl `0x40044d22` / `0x40044d23`），
+这样实机一跑就能验证。
+
+### 11.33 构建状态
+
+| run | commit | 结果 |
+|---|---|---|
+| #1026 | `897b245` | ✅ DTB 接线首次真正生效（power-domains + SPI 250/247）|
+| #1029 | `5ac0c47` | ✅ NC 分配器编译通过 |
+| #1030 | `cbd5156` | ✅ 工具带 NC 测试，artifact 已出 |
+
+### 11.34 实机验证清单（刷 #1030 的包 + `a3-tools-1030`）
+
+```sh
+dmesg | grep -E "a3-scpsys: registered|VDEC genpd|req success"
+sudo ./a3-vdec-lockhw
+dmesg | grep -E "\[VCODEC\] (ioctl cmd|LOCKHW|NC )"
+```
+
+期望（首次同时具备电源域 + 中断 + NC 分配）：
+
+```
+a3-scpsys: registered 3 power domains (DIS, VDE, VEN)
+[VCODEC] VDEC genpd on
+[VCODEC] ioctl cmd=0x40044d0d arg=0x...
+[VCODEC] LOCKHW enter arg=...
+[VCODEC] NC alloc size=1048576 va=... pa=...
+== ioctl(ALLOC_NON_CACHE_BUFFER 1 MiB) = 0 va=... pa=...
+```
