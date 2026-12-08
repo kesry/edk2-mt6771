@@ -229,11 +229,71 @@ static void dump_codec_irqs(void)
 		printf("   (none: the driver never registered its IRQ)\n");
 }
 
+/*
+ * Preflight: what the system looks like before this tool does anything.
+ *
+ * When the driver did not probe, the register dump and every ioctl below are
+ * meaningless and there is nothing to read from dmesg either, because pr_debug is
+ * compiled out. These few reads answer the first question instead: is there a
+ * /dev/Vcodec at all, which driver owns the node, and does the device tree even
+ * carry the properties the driver needs.
+ */
+static void preflight(void)
+{
+	static const char *const paths[] = {
+		"/sys/bus/platform/drivers/mediatek-vdec",
+		"/sys/bus/platform/drivers/vcodec",
+	};
+	char buf[256];
+	FILE *f;
+	size_t i;
+
+	printf("== preflight\n");
+
+	f = fopen("/proc/version", "r");
+	if (f) {
+		if (fgets(buf, sizeof(buf), f))
+			printf("   kernel: %s", buf);
+		fclose(f);
+	}
+
+	if (access("/dev/Vcodec", F_OK) == 0)
+		printf("   /dev/Vcodec present\n");
+	else
+		printf("   /dev/Vcodec MISSING - the driver did not create it\n");
+
+	for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+		if (access(paths[i], F_OK) == 0)
+			printf("   driver bound at %s\n", paths[i]);
+	}
+
+	f = fopen("/proc/device-tree/vdec_gcon@16000000/clock-names", "r");
+	if (f) {
+		int n = (int)fread(buf, 1, sizeof(buf) - 1, f);
+		int j;
+
+		fclose(f);
+		buf[n > 0 ? n : 0] = 0;
+		for (j = 0; j < n; j++)
+			if (!buf[j])
+				buf[j] = '|';
+		printf("   dt clock-names: %s\n", buf);
+	} else {
+		printf("   dt node vdec_gcon@16000000 not found\n");
+	}
+
+	if (access("/proc/device-tree/vdec_gcon@16000000/interrupts", F_OK) == 0)
+		printf("   dt interrupts: present\n");
+	else
+		printf("   dt interrupts: MISSING - request_irq cannot work\n");
+}
 int main(void)
 {
 	struct val_hw_lock arg;
 	volatile uint32_t *reg;
 	int fd, ret;
+
+	preflight();
 
 	fd = open("/dev/Vcodec", O_RDWR);
 	if (fd < 0) {
