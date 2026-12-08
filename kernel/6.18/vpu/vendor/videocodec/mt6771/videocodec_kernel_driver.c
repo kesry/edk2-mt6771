@@ -117,6 +117,26 @@ static struct clk *clk_MT_CG_SMI_COMMON;      /* MM_DISP0_SMI_COMMON */
 static struct clk *clk_MT_CG_GALS_VDEC2MM;   /* CLK_MM_GALS_VDEC2MM */
 static struct clk *clk_MT_CG_GALS_VENC2MM;   /* CLK_MM_GALS_VENC2MM */
 #endif
+/*
+ * Acquire a clock if the device tree provides it.
+ *
+ * The vendor probe treats every clock as mandatory and returns on the first one
+ * devm_clk_get() cannot resolve, so a single missing clock means no /dev/Vcodec at
+ * all and nothing else can be tested. The T1100 port makes them optional and logs
+ * what it got, which is also how you find out which names this board actually
+ * supplies. Logging at pr_info because pr_debug is compiled out here.
+ */
+#define VCODEC_GET_CLK_OPT(dev, var, name) do { \
+		var = devm_clk_get((dev), (name)); \
+		if (IS_ERR(var)) { \
+			pr_info("[VCODEC] clock %-16s unavailable (%ld)\n", \
+				(name), PTR_ERR(var)); \
+			var = NULL; \
+		} else { \
+			pr_info("[VCODEC] clock %-16s ok\n", (name)); \
+		} \
+	} while (0)
+
 static struct clk *clk_MT_CG_VDEC;            /* VDEC */
 
 static struct clk *clk_MT_CG_VENC_VENC;         /* VENC_VENC */
@@ -626,6 +646,7 @@ static void vcodec_vdec_genpd_put(void)
 		} \
 	} while (0)
 #define VCODEC_IRQ_ENABLE(id) do { if ((id) > 0) enable_irq(id); } while (0)
+#define VCODEC_CLK_DISABLE(c) do { if (c) clk_disable_unprepare(c); } while (0)
 
 /*
  * Skip the wait-event handshake when acquiring the hardware lock.
@@ -731,12 +752,12 @@ void vdec_power_off(void)
 	} else {
 		vdec_polling_status();
 		gu4VdecPWRCounter--;
-		clk_disable_unprepare(clk_MT_CG_VDEC);
-		clk_disable_unprepare(clk_MT_SCP_SYS_VDE);
+		VCODEC_CLK_DISABLE(clk_MT_CG_VDEC);
+		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_VDE);
 
 		smi_bus_disable_unprepare(SMI_LARB1, "VDEC");
 
-		clk_disable_unprepare(clk_MT_SCP_SYS_DIS);
+		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_DIS);
 
 		/* Release the domain only when the last user is gone. Calling it on
 		 * every power-off, as an earlier version did, drops the domain out
@@ -770,28 +791,13 @@ void venc_power_on(void)
 
 	pr_debug("[VCODEC] %s +\n", __func__);
 
-	ret = clk_prepare_enable(clk_MT_SCP_SYS_DIS);
-	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR] SCP_SYS_DIS not enabled %d\n",
-			ret);
-	}
+	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
 
 	smi_bus_prepare_enable(SMI_LARB4, "VENC");
 
-	ret = clk_prepare_enable(clk_MT_SCP_SYS_VEN);
-	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR] SCP_SYS_VEN not enabled %d\n",
-			ret);
-	}
+	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VEN);
 
-	ret = clk_prepare_enable(clk_MT_CG_VENC_VENC);
-	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR][%s] clk VENC not enabled %d\n",
-			__func__, ret);
-	}
+	VCODEC_CLK_ENABLE(clk_MT_CG_VENC_VENC);
 
 	pr_debug("[VCODEC] %s -\n", __func__);
 }
@@ -805,12 +811,12 @@ void venc_power_off(void)
 		gu4VencPWRCounter--;
 		pr_debug("[VCODEC] %s +\n", __func__);
 
-		clk_disable_unprepare(clk_MT_CG_VENC_VENC);
-		clk_disable_unprepare(clk_MT_SCP_SYS_VEN);
+		VCODEC_CLK_DISABLE(clk_MT_CG_VENC_VENC);
+		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_VEN);
 
 		smi_bus_disable_unprepare(SMI_LARB4, "VENC");
 
-		clk_disable_unprepare(clk_MT_SCP_SYS_DIS);
+		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_DIS);
 
 		pr_debug("[VCODEC] %s -\n", __func__);
 	}
@@ -3562,35 +3568,15 @@ static int vcodec_probe(struct platform_device *dev)
 #endif
 #endif
 
-	clk_MT_CG_VDEC = devm_clk_get(&dev->dev, "MT_CG_VDEC");
-	if (IS_ERR(clk_MT_CG_VDEC)) {
-		pr_debug("[VCODEC][ERROR] Unable to devm_clk_get MT_CG_VDEC\n");
-		return PTR_ERR(clk_MT_CG_VDEC);
-	}
+	VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_CG_VDEC, "MT_CG_VDEC");
 
-	clk_MT_CG_VENC_VENC = devm_clk_get(&dev->dev, "MT_CG_VENC");
-	if (IS_ERR(clk_MT_CG_VENC_VENC)) {
-		pr_debug("[VCODEC][ERROR] Unable to devm_clk_get MT_CG_VENC_VENC\n");
-		return PTR_ERR(clk_MT_CG_VENC_VENC);
-	}
+	VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_CG_VENC_VENC, "MT_CG_VENC");
 
-	clk_MT_SCP_SYS_VDE = devm_clk_get(&dev->dev, "MT_SCP_SYS_VDE");
-	if (IS_ERR(clk_MT_SCP_SYS_VDE)) {
-		pr_debug("[VCODEC][ERROR] Unable to devm_clk_get MT_SCP_SYS_VDE\n");
-		return PTR_ERR(clk_MT_SCP_SYS_VDE);
-	}
+	VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_SCP_SYS_VDE, "MT_SCP_SYS_VDE");
 
-	clk_MT_SCP_SYS_VEN = devm_clk_get(&dev->dev, "MT_SCP_SYS_VEN");
-	if (IS_ERR(clk_MT_SCP_SYS_VEN)) {
-		pr_debug("[VCODEC][ERROR] Unable to devm_clk_get MT_SCP_SYS_VEN\n");
-		return PTR_ERR(clk_MT_SCP_SYS_VEN);
-	}
+	VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_SCP_SYS_VEN, "MT_SCP_SYS_VEN");
 
-	clk_MT_SCP_SYS_DIS = devm_clk_get(&dev->dev, "MT_SCP_SYS_DIS");
-	if (IS_ERR(clk_MT_SCP_SYS_DIS)) {
-		pr_debug("[VCODEC][ERROR] Unable to devm_clk_get MT_SCP_SYS_DIS\n");
-		return PTR_ERR(clk_MT_SCP_SYS_DIS);
-	}
+	VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_SCP_SYS_DIS, "MT_SCP_SYS_DIS");
 
 #if USE_WAKELOCK == 0
 	pm_notifier(vcodec_suspend_notifier, 0);
