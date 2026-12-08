@@ -46,6 +46,7 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -146,6 +147,72 @@ static const struct mtk_pll_data a3_plls[] = {
 	},
 };
 
+/*
+ * Select the parent of the video domain mux, using the vendor's bit layout.
+ *
+ * This is not optional decoration: mainline drives this board's topckgen with
+ * clk-mt6765.c, because the vendor DTB's topckgen node says
+ * "mediatek,mt6765-topckgen", and the two SoCs put mm_sel in different bits of
+ * the same register:
+ *
+ *   MT6771 (vendor clk-mt6771.c:762)  CLK_CFG_0 bits [10:8], update bit 1
+ *   MT6765 (mainline clk-mt6765.c:376) CLK_CFG_0 bits [18:16], update bit 2
+ *
+ * So the mt6765 driver writes and reads a field that on MT6771 belongs to
+ * img_sel, and the mux that actually feeds VDEC/VENC is left at whatever value
+ * firmware put there. Clock-framework bookkeeping cannot see this: it reports a
+ * rate for mm_sel computed from its own (wrong) parent table.
+ *
+ * Vendor parent order for mm_sel (clk-mt6771.c:413):
+ *   0 clk26m  1 mmpll_d7  2 syspll_d3  3 univpll_d2_d2
+ *   4 syspll_d2_d2  5 syspll_d3_d2
+ *
+ * Index 0 (clk26m) is the safe probe value: it is always running, so if VDEC
+ * becomes readable with it, the mux was the missing piece.
+ *
+ *     modprobe a3-apmixed mm_mux=0
+ */
+static int mm_mux_idx = -1;
+module_param_named(mm_mux, mm_mux_idx, int, 0444);
+MODULE_PARM_DESC(mm_mux, "mm_sel parent index (vendor order), -1 = leave alone");
+
+#define A3_TOPCKGEN_BASE	0x10000000UL
+#define A3_CK_CFG_0		0x40
+#define A3_CK_CFG_0_SET		0x44
+#define A3_CK_CFG_0_CLR		0x48
+#define A3_CLK_CFG_UPDATE	0x04
+#define A3_MM_SEL_SHIFT		8
+#define A3_MM_SEL_WIDTH		3
+#define A3_MM_SEL_UPDATE_BIT	1
+
+void a3_set_mm_mux(int idx)
+{
+	void __iomem *top;
+	u32 mask = ((1u << A3_MM_SEL_WIDTH) - 1) << A3_MM_SEL_SHIFT;
+
+	top = ioremap(A3_TOPCKGEN_BASE, 0x1000);
+	if (!top) {
+		pr_err("a3-apmixed: cannot ioremap topckgen\n");
+		return;
+	}
+
+	pr_info("a3-apmixed: mm_sel before=%08x (field %u)\n",
+		readl(top + A3_CK_CFG_0),
+		(readl(top + A3_CK_CFG_0) & mask) >> A3_MM_SEL_SHIFT);
+
+	/* clear the field, then set the new value, then commit */
+	writel(mask, top + A3_CK_CFG_0_CLR);
+	writel(((u32)idx << A3_MM_SEL_SHIFT) & mask, top + A3_CK_CFG_0_SET);
+	writel(BIT(A3_MM_SEL_UPDATE_BIT), top + A3_CLK_CFG_UPDATE);
+
+	pr_info("a3-apmixed: mm_sel after=%08x (field %u, asked %d)\n",
+		readl(top + A3_CK_CFG_0),
+		(readl(top + A3_CK_CFG_0) & mask) >> A3_MM_SEL_SHIFT, idx);
+
+	iounmap(top);
+}
+
+
 static int a3_apmixed_probe(struct platform_device *pdev)
 {
 	struct clk_hw_onecell_data *clk_data;
@@ -174,6 +241,17 @@ static int a3_apmixed_probe(struct platform_device *pdev)
 
 	dev_info(dev, "MT6771 apmixedsys PLLs registered (%zu PLLs)\n",
 		 ARRAY_SIZE(a3_plls));
+
+	/*
+	 * Set the video domain mux here, as part of clock bring-up, rather than
+	 * leaving it to a debug knob: mainline's mt6765 topckgen driver cannot do it
+	 * correctly on this SoC (different bit field), so whoever provides the PLLs
+	 * has to place the mux. Default -1 keeps the firmware value; pass
+	 * a3-apmixed.mm_mux=<idx> to override.
+	 */
+	if (mm_mux_idx >= 0)
+		a3_set_mm_mux(mm_mux_idx);
+
 	return 0;
 }
 

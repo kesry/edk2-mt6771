@@ -161,71 +161,6 @@ extern int a3_scpsys_power_on(void);
 extern s32 smi_bus_prepare_enable(const u32 id, const char *user);
 
 
-/*
- * Select the parent of the video domain mux, using the vendor's bit layout.
- *
- * This is not optional decoration: mainline drives this board's topckgen with
- * clk-mt6765.c, because the vendor DTB's topckgen node says
- * "mediatek,mt6765-topckgen", and the two SoCs put mm_sel in different bits of
- * the same register:
- *
- *   MT6771 (vendor clk-mt6771.c:762)  CLK_CFG_0 bits [10:8], update bit 1
- *   MT6765 (mainline clk-mt6765.c:376) CLK_CFG_0 bits [18:16], update bit 2
- *
- * So the mt6765 driver writes and reads a field that on MT6771 belongs to
- * img_sel, and the mux that actually feeds VDEC/VENC is left at whatever value
- * firmware put there. Clock-framework bookkeeping cannot see this: it reports a
- * rate for mm_sel computed from its own (wrong) parent table.
- *
- * Vendor parent order for mm_sel (clk-mt6771.c:413):
- *   0 clk26m  1 mmpll_d7  2 syspll_d3  3 univpll_d2_d2
- *   4 syspll_d2_d2  5 syspll_d3_d2
- *
- * Index 0 (clk26m) is the safe probe value: it is always running, so if VDEC
- * becomes readable with it, the mux was the missing piece.
- *
- *     modprobe a3-gcon enable_at_init=1 dump_regs=1 mm_mux=0
- */
-static int mm_mux = -1;
-module_param(mm_mux, int, 0444);
-MODULE_PARM_DESC(mm_mux, "program mm_sel to this vendor parent index (-1 = leave alone)");
-
-#define A3_TOPCKGEN_BASE	0x10000000UL
-#define A3_CK_CFG_0		0x40
-#define A3_CK_CFG_0_SET		0x44
-#define A3_CK_CFG_0_CLR		0x48
-#define A3_CLK_CFG_UPDATE	0x04
-#define A3_MM_SEL_SHIFT		8
-#define A3_MM_SEL_WIDTH		3
-#define A3_MM_SEL_UPDATE_BIT	1
-
-static void a3_set_mm_mux(int idx)
-{
-	void __iomem *top;
-	u32 mask = ((1u << A3_MM_SEL_WIDTH) - 1) << A3_MM_SEL_SHIFT;
-
-	top = ioremap(A3_TOPCKGEN_BASE, 0x1000);
-	if (!top) {
-		pr_err("a3-gcon: cannot ioremap topckgen\n");
-		return;
-	}
-
-	pr_info("a3-gcon: mm_sel before=%08x (field %u)\n",
-		readl(top + A3_CK_CFG_0),
-		(readl(top + A3_CK_CFG_0) & mask) >> A3_MM_SEL_SHIFT);
-
-	/* clear the field, then set the new value, then commit */
-	writel(mask, top + A3_CK_CFG_0_CLR);
-	writel(((u32)idx << A3_MM_SEL_SHIFT) & mask, top + A3_CK_CFG_0_SET);
-	writel(BIT(A3_MM_SEL_UPDATE_BIT), top + A3_CLK_CFG_UPDATE);
-
-	pr_info("a3-gcon: mm_sel after=%08x (field %u, asked %d)\n",
-		readl(top + A3_CK_CFG_0),
-		(readl(top + A3_CK_CFG_0) & mask) >> A3_MM_SEL_SHIFT, idx);
-
-	iounmap(top);
-}
-
 static struct clk_hw *a3_gate_hws[8];
 static int a3_gate_num;
 
@@ -447,9 +382,6 @@ static int __init a3_gcon_init(void)
 	} else {
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
 	}
-
-	if (mm_mux >= 0)
-		a3_set_mm_mux(mm_mux);
 
 	if (dump_regs) {
 		a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
