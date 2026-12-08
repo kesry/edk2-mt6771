@@ -172,7 +172,18 @@ static const struct mtk_pll_data a3_plls[] = {
  *
  *     modprobe a3-apmixed mm_mux=0
  */
-static int mm_mux_idx = -1;
+/*
+ * Default 0 = clk26m: the only mm_sel parent guaranteed to be running, so the
+ * video blocks get a real clock at boot without depending on the PLL having
+ * been programmed correctly first. Override with a3-apmixed.mm_mux=<idx> in
+ * /etc/modprobe.d/ - passing it on the modprobe command line does nothing,
+ * because this module has no exit path and is already loaded by then.
+ *
+ *   -1 leave the firmware value   0 clk26m      1 mmpll_d7
+ *    2 syspll_d3                  3 univpll_d2_d2
+ *    4 syspll_d2_d2               5 syspll_d3_d2
+ */
+static int mm_mux_idx = 0;
 module_param_named(mm_mux, mm_mux_idx, int, 0444);
 MODULE_PARM_DESC(mm_mux, "mm_sel parent index (vendor order), -1 = leave alone");
 
