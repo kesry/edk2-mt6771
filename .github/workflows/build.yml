@@ -119,7 +119,11 @@ jobs:
           # 32-bit processes and every ioctl takes the driver's compat path - a
           # different code path that has never executed. This program exercises it
           # without any vendor library: allocate, map by physical address, free.
-          arm-linux-gnueabihf-gcc -O2 -Wall -o out-tools/a3vdec32 \
+          # Static: the device runs an aarch64 rootfs with no armhf runtime, so a
+          # dynamically linked 32-bit binary would fail on /lib/ld-linux-armhf.so.3
+          # before printing anything. Statically linked, it runs as shipped and the
+          # compat ioctl path can be tested without adding a foreign architecture.
+          arm-linux-gnueabihf-gcc -O2 -Wall -static -o out-tools/a3vdec32 \
             Tools/a3-vcodec-32/a3vdec32.c
           file out-tools/a3vdec32
           ls -l out-tools
