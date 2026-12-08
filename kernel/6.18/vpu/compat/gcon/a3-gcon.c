@@ -67,6 +67,26 @@ static bool dump_regs;
 module_param(dump_regs, bool, 0444);
 MODULE_PARM_DESC(dump_regs, "read and print VDEC/VENC registers through ioremap");
 
+/*
+ * Write/readback probe, off by default.
+ *
+ * Reading a block that has no clock returns zeros, and so does reading a block
+ * whose registers are simply zero after reset - the two are indistinguishable
+ * from a read alone. The only way to tell them apart is to write a known value
+ * and read it back, which needs an in-kernel write because busybox devmem
+ * proved unreliable here (it returned 0 for a register our own driver reads as
+ * 0x80ffffdc).
+ *
+ * 0x16021108 is the VLD software-reset bit the vendor driver writes as 1 then 0
+ * (videocodec_kernel_driver.c:767), so it is a safe register to poke.
+ *
+ *     modprobe a3-gcon enable_at_init=1 probe_rw=1
+ */
+static bool probe_rw;
+module_param(probe_rw, bool, 0444);
+MODULE_PARM_DESC(probe_rw, "write/readback probe the VDEC VLD reset register");
+
+#define A3_PROBE_ADDR		0x16021108UL
 #define A3_DUMP_VDEC_MAIN	0x16020000UL
 #define A3_DUMP_VDEC_VLD	0x16021000UL
 #define A3_DUMP_VENC_MAIN	0x17020000UL
@@ -366,6 +386,25 @@ static int __init a3_gcon_init(void)
 		a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
 		a3_dump_block(A3_DUMP_VDEC_VLD,  "VDEC VLD");
 		a3_dump_block(A3_DUMP_VENC_MAIN, "VENC main");
+	}
+
+	if (probe_rw) {
+		void __iomem *b = ioremap(A3_PROBE_ADDR, 0x1000);
+		u32 before, after, back;
+
+		if (!b) {
+			pr_err("a3-gcon: cannot ioremap %#lx\n", A3_PROBE_ADDR);
+		} else {
+			before = readl(b);
+			writel(0x1, b);
+			after = readl(b);
+			writel(0x0, b);
+			back = readl(b);
+			pr_info("a3-gcon: rw probe @%#lx before=%08x wrote 1 -> %08x, wrote 0 -> %08x%s\n",
+				A3_PROBE_ADDR, before, after, back,
+				after == 0x1 ? " (BUS ALIVE)" : " (write did not stick)");
+			iounmap(b);
+		}
 	}
 
 	return 0;
