@@ -54,6 +54,14 @@ Last verified: **2026-12-08** (HEAD `a218449`). Each row is one of three states 
 5. **Linux display and touch unverified**: never treat the screen as a liveness indicator.
 6. **LK / kaeru is blocked**: stuck on reverse-engineering `CONFIG_BOOTMODE_ADDRESS`; no patched `lk.bin` has been built or flashed.
 7. **MT6771 does not exist upstream in EDK2**: this port reuses `Silicon/MediaTek/MT8183Pkg`; register-level differences must be checked item by item and must not be assumed away.
+8. **The board device tree is not ported yet** (`mt6771-oppo-a3.dts` in `kernel/6.18/patches/0001-...`): it is an **incomplete** DTS, and it is not what actually boots.
+
+   - what boots is `a3.dtb` (the vendor DTB with LK carve-outs merged in), which has the properties panfrost needs
+   - the board DTS's `mali@13040000` has **no `clocks` and no `mali-supply`**, and spells `interrupt-names` as upper-case `"GPU"/"MMU"/"JOB"`
+   - panfrost requires lower-case `"gpu"/"mmu"/"job"`, and its `clk_get(NULL)` is **mandatory**, not optional
+   - so the GPU works today only because of the vendor DT; **booting `a3-mainline.dtb` or any DTB built from the board DTS makes the GPU disappear**, and the symptom is a missing `/dev/dri` with no obvious cause
+
+   Until that GPU node is completed (use mainline `mt8183.dtsi` as the reference), do not treat the board DTS as a usable artifact.
 
 ---
 

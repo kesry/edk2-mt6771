@@ -56,6 +56,14 @@
 5. **Linux 显示与触控未验证**：屏幕不能当作存活指示。
 6. **LK / kaeru 改机受阻**：卡在 `CONFIG_BOOTMODE_ADDRESS` 逆向，未构建、未刷入任何改过的 `lk.bin`。
 7. **MT6771 在 EDK2 上游不存在**：本移植复用 `Silicon/MediaTek/MT8183Pkg`，寄存器级差异需逐项核对，不能假定一致。
+8. **板级 DTS 尚未移植完**（`kernel/6.18/patches/0001-...` 里的 `mt6771-oppo-a3.dts`）：它是一份**残缺的**设备树，不是当前实际启动的那份。
+
+   - 实际启动的是 `a3.dtb`（vendor DTB + LK carve-out 合并），属性齐全
+   - 板级 DTS 里的 `mali@13040000` **缺 `clocks` 和 `mali-supply`**，且 `interrupt-names` 写成了大写 `"GPU"/"MMU"/"JOB"`
+   - panfrost 要求小写 `"gpu"/"mmu"/"job"`，并且 `clk_get(NULL)` 是**必需**的
+   - 也就是说：现在 GPU 能用完全靠 vendor DT；**一旦切到 `a3-mainline.dtb` 或其它由板级 DTS 生成的 DTB，GPU 会立刻失效**，症状是「莫名没有 `/dev/dri`」，很难查
+
+   GPU 节点补全（参照 mainline 的 `mt8183.dtsi`）之前，不要把板级 DTS 当可用产物。
 
 ---
 
