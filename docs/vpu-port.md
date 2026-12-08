@@ -623,3 +623,42 @@ sudo busybox devmem 0x10000040 32     # topckgen CLK_CFG_0（mt6765 定义）
 ```
 
 > 记录一个判断：**在此之前，"VDEC 硬件坏"这个结论都不成立**——它从未在正确时钟下被访问过。
+
+### 11.6 VDEC 主块不可访问：已排除的层次（2026-12-08）
+
+设备实测，逐层排除：
+
+| 层 | 证据 | 结论 |
+|---|---|---|
+| topckgen | `0x10000040` 读写正常；`mm_sel` 字段从 1 改成 0 生效（`01010102` → `01010002`）| ✅ 可访问 |
+| VDEC gcon (`0x16000000`) | 写 `0x1` 到 `0x16000000` 后读回 `0x111`；写 `0x1` 到 `0x16000004` 后读回 `0x10` | ✅ **可读写，写入落地** |
+| VDEC 主块 (`0x16020000`) | 写 `0xDEADBEEF` 读回 `0`；写 `0x1` 到 `0x16021108` 读回 `0` | ❌ **写入丢失** |
+| VENC 主块 (`0x17020000`) | 同上 | ❌ 写入丢失 |
+| MTCMOS | `PWR_STATUS=0xC0FFFFDE`、`PWR_STATUS_2ND=0xC0F07FDE`；`VDE_PWR_CON=0x00000E0D`、`VEN_PWR_CON=0x0000000D`、`DIS_PWR_CON=0x00000E0D` | 见下 |
+
+`VDE_PWR_CON = 0xE0D` 解码：bit0 `PWR_RST_B`=1、bit2 `PWR_ON`=1、bit3 `ON_2ND`=1、
+bit1 `PWR_ISO`=0、bit4 `PWR_CLK_DIS`=0、**bits[11:8] SRAM_PDN = 0xE**。
+
+厂商 `clk-mt6771-pg.c` 里 VEN 的 `VEN_SRAM_PDN = (0xF << 8)`（4 个 bank，逐个清），
+而 VDE/DIS 只声明 `(0x1 << 8)` 且上电序列只清 bit8 → 残留 `0xE`。曾据此假设"SRAM 未上电导致主块不可访问"，
+于是手工把 `VDE_PWR_CON` 清成 `0x0D` 再测：
+
+```
+写 0x10006300 = 0x0000000D  → 读回 0x0000000D ✓
+再写 0x16020000 = 0xDEADBEEF → 读回 0x00000000 ✗
+```
+
+**结论：SRAM_PDN 不是原因。** 主块不可访问与以下都无关：topckgen mux、gcon 门控、SMI LARB、
+电源域 PWR_ON/RST_B、SRAM_PDN。
+
+### 11.7 仍未排除（下一步方向）
+
+1. **VDEC 主块需要独立的复位释放**：MTK VDEC 的 `VDEC_SW_RST` 可能不在 gcon，而在主块某个寄存器，
+   而该寄存器本身需要"先释放总线复位"才能写（鸡生蛋），厂商可能是由 **LK/ABL 在 Android 启动时**
+   完成的 —— 需要用 8.1 源码（`oppo-source/A3-8.1-kernel-source`）或 LK 源码交叉确认
+2. **主块的 APB 时钟与 gcon 不同源**：gcon 在 DIS 域可访问，主块可能在 VDE 域且需要
+   `vdec_sel`（厂商表里没有，但 8.1 可能有）
+3. **地址映射差异**：MT6771 的 VDEC 主块基址是否真的 `0x16020000`（厂商 DT 如此，但值得用
+   8.1 的 DTS 再核一次）
+
+> 记录原则：以上三条都必须**从源码取证**再动手，不再靠寄存器试错。
