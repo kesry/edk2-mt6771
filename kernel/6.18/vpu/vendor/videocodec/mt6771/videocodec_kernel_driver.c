@@ -725,7 +725,6 @@ vcodec_attr(vcodec_debug);
 
 void vdec_power_off(void)
 {
-	vcodec_vdec_genpd_put();
 	mutex_lock(&VdecPWRLock);
 	if (gu4VdecPWRCounter == 0) {
 		pr_debug("[VCODEC] gu4VdecPWRCounter = 0\n");
@@ -738,6 +737,14 @@ void vdec_power_off(void)
 		smi_bus_disable_unprepare(SMI_LARB1, "VDEC");
 
 		clk_disable_unprepare(clk_MT_SCP_SYS_DIS);
+
+		/* Release the domain only when the last user is gone. Calling it on
+		 * every power-off, as an earlier version did, drops the domain out
+		 * from under a client that still holds a reference, and the
+		 * pm_runtime_put_sync() pairs no longer balance.
+		 */
+		if (gu4VdecPWRCounter == 0)
+			vcodec_vdec_genpd_put();
 	}
 	mutex_unlock(&VdecPWRLock);
 	mutex_lock(&DecPMQoSLock);
