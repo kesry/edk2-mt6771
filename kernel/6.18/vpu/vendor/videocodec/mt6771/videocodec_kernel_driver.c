@@ -627,6 +627,23 @@ static void vcodec_vdec_genpd_put(void)
 	} while (0)
 #define VCODEC_IRQ_ENABLE(id) do { if ((id) > 0) enable_irq(id); } while (0)
 
+/*
+ * Skip the wait-event handshake when acquiring the hardware lock.
+ *
+ * vcodec_lockhw() serialises decoders through DecHWLockEvent: on the first use it
+ * skips the waits and grants immediately, afterwards it waits for a wake-up that the
+ * unlocking process is supposed to send. A single client that never went through the
+ * vendor open sequence therefore blocks on that wait and comes back with
+ * VAL_RESULT_INVALID_ISR, which is what our ioctl returned before this.
+ *
+ * Setting this forces the first-use path every time, so the lock is granted straight
+ * away. It is deliberately a parameter and off by default: with more than one decoder
+ * the handshake is what keeps them from using the hardware simultaneously.
+ */
+static bool vcodec_lock_kernel;
+module_param_named(lock_kernel, vcodec_lock_kernel, bool, 0644);
+MODULE_PARM_DESC(lock_kernel, "grant the HW lock without the wait-event handshake");
+
 void vdec_power_on(void)
 {
 	int ret = 0;
@@ -1164,6 +1181,13 @@ static long vcodec_lockhw(unsigned long arg)
 #endif
 
 	pr_debug("VCODEC_LOCKHW + tid = %d\n", current->pid);
+
+	if (vcodec_lock_kernel) {
+		mutex_lock(&DecHWLockEventTimeoutLock);
+		DecHWLockEvent.u4TimeoutMs = 1;
+		mutex_unlock(&DecHWLockEventTimeoutLock);
+		pr_info("[VCODEC] LOCKHW: handshake skipped (lock_kernel)\n");
+	}
 
 	user_data_addr = (unsigned char *)arg;
 	ret = copy_from_user(&rHWLock,
