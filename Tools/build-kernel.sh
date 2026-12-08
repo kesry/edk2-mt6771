@@ -590,21 +590,9 @@ else
 fi
 
 
-# VDEC verification tool. The board has no compiler, so it ships prebuilt with
-# the bundle, the same way a3wcn does. It maps the VDEC window through the
-# driver and issues VCODEC_LOCKHW, which is the only path that powers the block
-# (videocodec_kernel_driver.c:1234 -> :818 -> :540) - every earlier attempt read
-# an unpowered block, which is why the registers always looked dead.
-if [ -f "$SELF_ROOT/Tools/a3-vdec-lockhw.c" ]; then
-  # Do not swallow the compiler output: the first attempt hid the reason and the
-  # bundle simply shipped without the tool (CI run 993, "failed to build").
-  echo "   building a3-vdec-lockhw with: $KCC"
-  if $KCC -O2 -Wall -o "$STAGE/a3-vdec-lockhw" "$SELF_ROOT/Tools/a3-vdec-lockhw.c"; then
-    echo "   a3-vdec-lockhw built"
-  else
-    echo "   ERROR: a3-vdec-lockhw failed to build (see compiler output above)" >&2
-  fi
-fi
+# Debug tools (a3-vdec-lockhw) are built by the separate CI job "tools" and shipped
+# as their own artifact: they are not part of the boot path, and rebuilding the
+# kernel bundle for a change to one of them would cost 35 minutes for nothing.
 
 # Per-device WiFi calibration (MAC, country code, TX power table). Dumped from
 # this phone's own nvdata, so it is not in the repository: drop 1026 bytes at
