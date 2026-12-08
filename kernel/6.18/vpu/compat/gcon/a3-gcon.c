@@ -63,6 +63,10 @@ MODULE_PARM_DESC(enable_at_init, "enable all registered gates at load time");
  *
  *     modprobe a3-gcon enable_at_init=1 dump_regs=1
  */
+static bool vdec_reset;
+module_param(vdec_reset, bool, 0444);
+MODULE_PARM_DESC(vdec_reset, "run the vendor H264_HAL_ResetHW sequence at load");
+
 static bool dump_regs;
 module_param(dump_regs, bool, 0444);
 MODULE_PARM_DESC(dump_regs, "read and print VDEC/VENC registers through ioremap");
@@ -91,6 +95,60 @@ MODULE_PARM_DESC(probe_rw, "write/readback probe the VDEC VLD reset register");
 #define A3_DUMP_VDEC_VLD	0x16021000UL
 #define A3_DUMP_VENC_MAIN	0x17020000UL
 #define A3_DUMP_WORDS		8
+
+/*
+ * H264_HAL_ResetHW, recovered from the vendor userspace library.
+ *
+ * The decoder block reads 0x00000000 for every register until this sequence has
+ * run, which is why earlier attempts to program it did nothing. The sequence was
+ * disassembled out of libvcodecdrv.so (vendor.img): H264_HAL_ResetHW at 0x3d99c,
+ * called by H264_HAL_InitVDecHW at 0x3d948, which follows it with one extra write
+ * of 0x0065ff10 to MISC+0x160. Verified on the device: after the sequence
+ * MISC+0x000 reads 0xde801ee0 and MISC+0x004 reads back 0x10, the value step 15
+ * wrote, while every word read zero before.
+ *
+ * Windows: SYS 0x16000000, MISC 0x16020000, VLD 0x16021000.
+ */
+static void a3_vdec_reset_hw(void)
+{
+	void __iomem *sys, *misc, *vld;
+	int i;
+
+	sys = ioremap(0x16000000, 0x1000);
+	misc = ioremap(0x16020000, 0x1000);
+	vld = ioremap(0x16021000, 0x1000);
+	if (!sys || !misc || !vld) {
+		pr_err("a3-gcon: cannot map VDEC windows\n");
+		goto out;
+	}
+
+	writel(0x1, sys + 0x000);
+	for (i = 0; i < 50000; i++)
+		if (readl(vld + 0xf4) & (1u << 15))
+			break;
+
+	writel(0x101, vld + 0x108);
+	writel(0x00000002, misc + 0x084);
+	writel((readl(misc) & 0xff401ff0u) | 0x00800000u, misc);
+	writel(0x000001f7, misc + 0x0c8);
+	writel(0x13e3180, misc + 0x0cc);
+	writel(0xffffffe1, misc + 0x178);
+	writel(0x00000000, misc + 0x0f4);
+	writel(0x00000002, misc + 0x084);
+
+	writel(0x0, vld + 0x108);
+	writel(0x1, sys + 0x018);
+	writel(0x1, misc + 0x0ec);
+	writel(0x0065ff10, misc + 0x160);
+	writel(0x00000010, misc + 0x004);
+
+	pr_info("a3-gcon: VDEC reset done, MISC=%08x MISC+4=%08x\n",
+		readl(misc), readl(misc + 0x004));
+out:
+	if (sys) iounmap(sys);
+	if (misc) iounmap(misc);
+	if (vld) iounmap(vld);
+}
 
 static void a3_dump_block(unsigned long phys, const char *what)
 {
