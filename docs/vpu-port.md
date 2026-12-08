@@ -803,3 +803,25 @@ misc after reset: [00]=00800000 [04]=00000010 [08]=ffffffff ...
 
 ⇒ **VDEC 解码栈只有 32 位**，必须在 armhf 用户态里跑；而 **VENC(HEVC) 有 64 位 HAL**，
 可能反而是更短的路径（待核实其依赖）。
+
+### 11.15 工作规则：不在本机构建（2026-12-09）
+
+本仓库的构建**一律在 CI 完成**，本机（aarch64 沙箱）只做静态分析与镜像提取。
+
+原因：
+- 本机没有系统编译器，装一套要解若干 .deb，且此前多次出现 aarch64/amd64 混装、缺 libc 头（`bits/wordsize.h`）等问题
+- 内核/工具链构建耗时长、产物无意义（设备需要的是 CI 产出的 bundle/artifact）
+- 本机残留的 gcc、objdump、harness 与 core dump 会污染工作区（`/workspace/work` 已增长到 304 MB）
+
+允许：
+1. `node` 解析 `vendor.img`/`system.img`（ext4）提取文件
+2. 现成 `objdump`/`readelf` **只读** ELF（`-h/-p/-d/-s`，看 `.dynamic`、`.dynsym`），不编译任何代码
+3. 阅读仓库源码与文档
+
+禁止：
+1. 编译任何 C 代码（包括"最小验证程序"）
+2. 运行厂商二进制或自制 harness
+3. 在本机装 gcc 工具链
+
+> 例外：给设备用的验证工具（如 `Tools/a3-vdec-lockhw.c`）由 CI 的 `build` job 交叉编译并作为
+> `a3-tools-<run>` artifact 发布，本机不编译。
