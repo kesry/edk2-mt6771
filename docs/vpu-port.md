@@ -719,3 +719,35 @@ bit1 `PWR_ISO`=0、bit4 `PWR_CLK_DIS`=0、**bits[11:8] SRAM_PDN = 0xE**。
 
 > 建议走 2：它是产品目标的必经之路，且顺带回答"寄存器为什么读 0"——如果 HAL 跑起来能解码，
 > 说明那只是"空闲时读 0"的正常行为。
+
+### 11.11 突破：厂商 H264_HAL_ResetHW 序列让 VDEC 主块活了（2026-12-08）
+
+设备实测输出（`a3-vdec-lockhw`，非破坏性版本之前的最后一次）：
+
+```
+== H264_HAL_ResetHW (vendor sequence)
+   reset: vld+f4 after 50000 polls = 0
+misc after reset: [00]=de801ee0 [04]=00000010 [08]=ffffffff [0c]=ffffffff
+                  [10]=ffffffff [14]=ffffffff [18]=ffffffff [1c]=ffffffff
+```
+
+对照之前：执行该序列前 `misc` 全为 `0x00000000`。
+
+**关键判据**：`MISC+0x004 = 0x00000010` 正是序列第 15 步写入的值，
+说明**写入落地且被保持** —— VDEC 主块可访问了。
+
+结论修正（三条之前判断是错的）：
+
+1. **VDEC 主块不需要 `VCODEC_LOCKHW` 就能被编程**。之前推断"只有 LOCKHW 会
+   `pm_runtime_get_sync → vdec_power_on`，所以必须先上电"，这一段仍然正确，
+   但主块的可访问性并不依赖它。
+2. **缺的那一环是厂商的 15 步复位序列**（子代理从 `libvcodecdrv.so` 反汇编得到，
+   `H264_HAL_ResetHW` @0x3d99c + `H264_HAL_InitVDecHW` 的 MISC+0x160 额外一步）。
+   之前单独写第 3/12 步（`0x16021108`）无效，是因为缺少前后文。
+3. `vld+0xf4` bit15 轮询 50000 次仍未置位 —— 说明 VLD 侧还有状态未就绪，
+   但主块已可写，这条 poll 不阻塞后续。
+
+**事故记录**：该序列执行后，工具写了 `0xdeadbeef` 到 `MISC+0x000` 做"可访问性探针"，
+而此寄存器此时已是活的控制寄存器（`0xde801ee0`：时钟使能/复位释放/互联配置），
+写入把块卡死，看门狗复位了设备。**已改为非破坏性判据**：回读序列自己写入的
+`SYS+0x018`、`MISC+0x0ec`、`MISC+0x004`，不再向未知控制寄存器写垃圾值。

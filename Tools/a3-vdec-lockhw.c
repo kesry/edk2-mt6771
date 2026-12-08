@@ -48,6 +48,8 @@ static long gettid_arg(void) { return syscall(SYS_gettid); }
 #define VDEC_REGION		0x29000u
 
 /* offsets inside the mapped window */
+#define SYS_O			0x00000u	/* 0x16000000 */
+#define MISC_O			0x20000u	/* 0x16020000 */
 #define OFF_GCON		0x00000u	/* 0x16000000 */
 #define OFF_MISC		0x20000u	/* 0x16020000 */
 #define OFF_VLD			0x21000u	/* 0x16021000 */
@@ -244,11 +246,30 @@ int main(void)
 	dump("misc after reset", reg + OFF_MISC / 4, 8);
 	dump("vld  after reset", reg + OFF_VLD / 4, 8);
 
-	/* write/readback probe on the main block: proves whether it is accessible */
-	printf("== main block write/readback\n");
-	reg[OFF_MISC / 4] = 0xdeadbeef;
-	printf("   wrote 0xdeadbeef -> read %08x %s\n", reg[OFF_MISC / 4],
-	       reg[OFF_MISC / 4] == 0xdeadbeef ? "(BUS ALIVE)" : "(write lost)");
+	/*
+	 * Non-destructive probe.
+	 *
+	 * An earlier version wrote 0xdeadbeef to MISC+0x000 to test accessibility. After
+	 * H264_HAL_ResetHW that register is live (the device shows 0xde801ee0: clock
+	 * enables, reset release and inter-module wiring), so scribbling over it wedged
+	 * the block and the watchdog reset the board. Accessibility is proven just as
+	 * well by re-reading the values the sequence itself wrote, and by toggling a
+	 * documented field: SYS+0x018 and MISC+0x0ec were set to 1 by steps 13 and 14,
+	 * and MISC+0x004 took 0x10 in step 15.
+	 */
+	printf("== readback of what the sequence wrote (non-destructive)\n");
+	printf("   SYS+0x018   = %08x (step 13 wrote 0x1)\n", reg[(SYS_O + 0x018) / 4]);
+	printf("   MISC+0x0ec  = %08x (step 14 wrote 0x1)\n", reg[(MISC_O + 0x0ec) / 4]);
+	printf("   MISC+0x004  = %08x (step 15 wrote 0x10)\n", reg[(MISC_O + 0x004) / 4]);
+	printf("   MISC+0x000  = %08x (step 5 masked/rebuilt this)\n", reg[MISC_O / 4]);
+	{
+		uint32_t v = reg[(MISC_O + 0x004) / 4];
+		int alive = (v & 0x10) == 0x10;
+
+		printf("== verdict: %s\n", alive ?
+		       "BUS ALIVE - the block accepted and kept the writes" :
+		       "write did not survive");
+	}
 
 	ioctl(fd, VCODEC_UNLOCKHW, &arg);
 	munmap((void *)reg, VDEC_REGION);
