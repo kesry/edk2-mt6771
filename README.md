@@ -1,75 +1,178 @@
 # edk2-mt6771
 
-EDK2 (UEFI) port for MediaTek MT6771, currently targeting **OPPO A3 / PADT00**.
+面向 **OPPO A3 / PADT00（MediaTek MT6771）** 的 EDK2 (UEFI) 固件移植，附带一棵 Linux 6.18 主线内核移植。
 
-## Status (2026-11-26)
+**中文** | [English](README.en.md)
 
-- [x] Repository initialized from `linux-mediatek/edk2-mtk` `next` @ `fdb0ef928ac70ff0f2725b4cb302db4d25a55c47`
-- [x] Platform package `Platform/OPPO/A3Pkg` added (AARCH64, DEBUG/RELEASE)
-- [x] Boot/DT/PMIC facts extracted from the original `Android_boot.img` and reference repos
-- [x] GitHub Actions build workflow added
-- [x] UEFI firmware builds successfully in CI (run #9, 2026-11-26; see docs/ci)
-- [x] boot.img packaging passes in CI (run #11, 2026-11-26; 32 MiB, MTK header + AVB verified)
-- [ ] Runtime boot on device verified (TODO: needs physical device + backup)
-- [x] eMMC/MSDC0 host + MmcDxe added and compiled into firmware (run #18)
-- [ ] eMMC BlockIo / fs0: verified on real device (TODO)
-- [ ] Storage / display / input verified under UEFI (TODO)
+> 这是**会刷进真机**的固件。没有验证过的恢复路径和 boot 分区备份，不要上机。
 
-This is a **work in progress**. Do not flash to a device unless you have a
-verified recovery path and a backup of the boot partition.
+---
 
-## Sources
+## 当前状态
 
-- Base: <https://github.com/linux-mediatek/edk2-mtk>, branch `next`, commit `fdb0ef928ac70ff0f2725b4cb302db4d25a55c47`
-- Device/mainline Linux reference: <https://github.com/kesry/mainline-linux-mt6771>
-- Original boot image facts: local `Android_boot.img` (not committed; parsed offline)
+最后核对：**2026-12-08**（HEAD `a218449`）。状态按"实机验证 / 仅编译 / 未开始"三档区分，不混用。
 
-See [docs/porting.md](docs/porting.md) for the branch decision and all hardware facts.
+### 固件（EDK2 / UEFI）
 
-## Layout
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 编译 + 打包 | ✅ CI 通过 | 首次全绿是 **run #11**（`45781982228`，2026-11-26），产出 `A3_UEFI.fd` 7,340,032 B 与 32 MiB boot.img（MTK DTB 头 + AVB 已嫁接） |
+| 真机启动到 UEFI Shell | ✅ 已验证 | 自 **run #26** 起屏幕可见 Shell |
+| 显示 | ✅ 已验证 | Shell 与 GRUB 菜单正常渲染 |
+| 输入（USB 键盘） | ✅ 已验证 | 2026-11-28，run #122（commit `2ab1b44`），见 [docs/otg.md](docs/otg.md) |
+| 输入（实体按键） | ✅ 已验证 | 2026-12-06，run 891，音量上/下 + 电源可在 GRUB 选系统，见 [docs/keys.md](docs/keys.md) |
+| eMMC 读取 | ✅ 已验证 | 2026-11-28 build #152，`map -r` 列出全部 47 个 GPT 分区 |
+| eMMC 写入 | ❌ **桩实现** | `Mt6771MmcHostDxe` 的 `A3BlkWriteBlocks` 直接返回 `EFI_WRITE_PROTECTED` |
+| USB host（xHCI + VBUS） | ✅ 已验证 | xHCI 主机栈 + BQ24196 供 5V 可用 |
+| UEFI CDC-ACM 串口控制台 | ⬜ 未开始 | 仅有骨架 `Mt6771UsbAcmDxe`，未进 FDF |
+
+> 早期 run #18 的 `boot-uefi.img` 刷入后卡在原厂 logo，根因是 BootShim 的 arm64 Image 头不满足 LK 要求，
+> 已在 `BootShim/BootShim.S` 修正（`code0=b _Start`、`text_offset=0x80000`、`image_size=0x257f000`）。
+> 历史 run 记录见 [docs/ci/README.md](docs/ci/README.md)，该文件只记到 2026-11-26，之后未再更新。
+
+### 内核（Linux 6.18.58）
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 6.18.58 构建 | ✅ 通过 | `Tools/build-kernel.sh`，CI job `kernel` |
+| 6.18.58 真机启动 | ✅ 已验证 | 2026-12-02 首次启动 |
+| eMMC **HS400** | ✅ 已达 200 MHz | 2026-12-07（rev 36 / run #955）：`timing spec: 10 (mmc HS400)`，**184 MB/s**（HS200 为 108 MB/s），见 [docs/emmc-timing.md](docs/emmc-timing.md) |
+| WiFi（MT6631） | ✅ 可用 | 2026-12-06：`wlan0` 上线，2.4/5 GHz 扫描与关联，NVRAM 提供 MAC，regdomain CN |
+| USB gadget（RNDIS + ACM） | ✅ 已验证 | 默认 gadget，`ttyGS0` autologin，SSH over USB |
+| VPU / VDEC / VENC 编解码 | ❌ **不工作** | 模块可加载、`/dev/Vcodec` 存在，但所有寄存器窗口读回 `0x00000000`；SMI LARB 修复（`a218449`，2026-12-08）**尚未实机验证** |
+| 显示 / 触控（Linux 侧） | ⬜ 未验证 | 面板驱动 `panel-a3-nt36672.c`、`simple-framebuffer` 与 NT36672A 触控驱动都已写，但没有任何文档记录 Linux 下亮屏或触控可用 |
+| BT / GPS / FM | ⬜ 未验证 | 已编译，从未实测 |
+
+> **WiFi 文档分裂提醒**：WiFi 能用这件事在 `main` 上只有代码和 commit `bab8bae` 佐证；
+> 完整流程文档 `docs/wifi.md` 只存在于 **`wink-port` 分支**。
+> `main` 上的 `docs/wifi-6.18-blocker.md`、`docs/a3-wifi-state.md` 等仍是"卡在 TOP2 ack / 没有 wlan0"的旧结论，**已作废**。
+
+### 已知未解决
+
+1. **eMMC 写保护区**：块 671744–11583487（`sec1`…`system`）与 `seccfg` 处于上电写保护，写入必然 `I/O error`。早期"HS200 间歇 I/O 错误"就是这个，不是驱动问题。**改 GPT 前务必备份 `pgpt`**（2026-12-07 已因改 GPT 导致过一次开不了机）。
+2. **偶发整机 hang / RCU stall**：无串口可看，2026-12-07 才加上 hang/lockup detector，尚未捕获到现场。
+3. **VPU / 编解码不可用**：寄存器仍全 0，无 V4L2 前端，从未成功解码过一帧。
+4. **USB 角色切换不完整**：Linux 侧 extcon 路径不通，UEFI 侧运行时 host/device 切换未完成，ACM 串口控制台是空壳。
+5. **Linux 显示与触控未验证**：屏幕不能当作存活指示。
+6. **LK / kaeru 改机受阻**：卡在 `CONFIG_BOOTMODE_ADDRESS` 逆向，未构建、未刷入任何改过的 `lk.bin`。
+7. **MT6771 在 EDK2 上游不存在**：本移植复用 `Silicon/MediaTek/MT8183Pkg`，寄存器级差异需逐项核对，不能假定一致。
+
+---
+
+## 目录结构
 
 ```
-BootShim/                    assembly shim prepended to the UEFI FD
-Common/edk2/                 upstream EDK2 submodule (pinned by base repo)
-Common/edk2-platforms/       upstream EDK2 platforms submodule (pinned by base repo)
-Platform/*/                  board packages from the base repo (reference)
-Platform/OPPO/A3Pkg/         MT6771 / OPPO A3 UEFI platform package (this port)
-Silicon/MediaTek/            MediaTek SoC packages from the base repo
-Tools/                       helper scripts
-docs/                        porting, build and security notes
-.github/workflows/build.yml  CI build
+BootShim/                      拼在 UEFI FD 前面的汇编 shim（含 LK arm64 Image 头修正）
+Common/edk2/                   tianocore/edk2 子模块（固定 gitlink）
+Common/edk2-platforms/         tianocore/edk2-platforms 子模块（固定 gitlink）
+Patches/                       构建期给 Common/edk2 打补丁的脚本
+Platform/OPPO/A3Pkg/           平台包：DSC/FDF、PlatformBuild.py、startup.nsh、Blob/（DTB、ramdisk、原机 vbmeta）
+Silicon/MediaTek/MT8183Pkg/    实际使用的 SoC 包（a3.dsc 引入）
+Silicon/MediaTek/MediaTekPkg/  ★ 本移植的驱动都在这：Mt6771MmcHostDxe、Mt6771UsbHostDxe、
+                               Mt6771VbusDxe、SimpleFbDxe、MT6358PmicDxe、KeypadDxe 等
+kernel/6.18/                   当前内核移植：patches/、connectivity/、vpu/、config.fragment
+kernel/6.12.115/               上一代板级补丁，保留对照
+Tools/                         构建与打包脚本（build-kernel.sh、mkbootimg-a3.py、fdt_merge.js 等）
+fnnas/kmod/                    fnOS rootfs 用的内核模块
+docs/                          全部移植文档（见下方索引）
+.github/workflows/build.yml    CI：build / esp / wifi-userspace / kernel / rootfs 五个 job
+work/、out/、out-kernel/        构建产物，可删可重建（gitignore）
 ```
 
-The base EDK2 directory layout is kept intact; MT6771 changes are confined to
-`Platform/OPPO/A3Pkg/`, `Tools/`, `docs/`, and the workflow.
+注意：**驱动不在 `A3Pkg` 里**。`Platform/OPPO/A3Pkg` 只放平台描述与二进制 blob，
+所有 MT6771 驱动都在 `Silicon/MediaTek/MediaTekPkg/` 下；`Patches/` 会在构建时改写
+`Common/edk2`，所以"改动只在 A3Pkg"的说法是不成立的。
 
-## Build
+---
 
-See [docs/build.md](docs/build.md). In short:
+## 参考项目
+
+按用途分成三类，别混：**取代码**的会进仓库，**取事实**的只作为依据，**工具**不产出代码。
+
+### 代码来源
+
+| 仓库 | 用途 |
+|---|---|
+| [linux-mediatek/edk2-mtk](https://github.com/linux-mediatek/edk2-mtk) `next` @ `fdb0ef92` | 整个 EDK2 基础树（选分支的理由见 [docs/porting.md](docs/porting.md) §1） |
+| [tianocore/edk2](https://github.com/tianocore/edk2)、[edk2-platforms](https://github.com/tianocore/edk2-platforms) | 上游子模块，按 gitlink 固定 |
+| [kesry/mainline-linux-mt6771](https://github.com/kesry/mainline-linux-mt6771) | 板级补丁的源头；DT / 帧缓冲 / LK 启动约束等事实；fnOS rootfs 构建仍会拉取 |
+| [Winkmoon/android_kernel_xinran_oppo_mt6771](https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771) | `android10` @ `ba49de4a`：VPU 2.0 与 VDEC/VENC 驱动逐路径 vendor 进 `kernel/6.18/vpu/vendor/`（每个目录有 `ORIGIN.md`）；`android11` 是 WiFi 的已知可用参照 |
+| cosmo-linux618（本地 `/workspace/test/cosmo-linux618`，非公开 URL） | **6.18.58 内核基线**，以及 `kernel/6.18/connectivity/` 这整套 CONSYS/WMT/STP/ROM patch/BTIF 栈的来源 |
+
+### 事实来源（不取代码）
+
+| 仓库 | 取到什么 |
+|---|---|
+| [oppo-source/A3-8.1-kernel-source](https://github.com/oppo-source/A3-8.1-kernel-source) | 出厂内核：MT6370 的 VBUS/OTG 时序、MSDC HS400 的厂商 autok 顺序与寄存器值 |
+| [oppo-source/A91](https://github.com/oppo-source/A91) | MT6771 VPU 寄存器与固件布局 |
+| [huawei-mediatek-devs/android_kernel_huawei_kobe2](https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2) `lineage-18.1` | 完整厂商 connectivity 栈（gen3/connac）的目录与接线 |
+| [MotorolaMobilityLLC/kernel-mtk](https://github.com/MotorolaMobilityLLC/kernel-mtk) | `mtk-vcodec` 把解码交给 VPU 固件这一事实 |
+
+### 工具 / 其他
+
+| 项目 | 用途 |
+|---|---|
+| [R0rt1z2/kaeru](https://github.com/R0rt1z2/kaeru)（AGPL-3.0） | LK 载荷注入与探测工具，据此得到 LK 加载基址 `0x57000000` 等 16 个地址 |
+| fnOS（`trimfs.tgz` release） | rootfs 用户态基线，`fnnas/kmod/` 是配套模块 |
+| Debian arm64 DVD-1 ISO | ESP/GRUB 载荷来源 |
+
+> 早先 README 里"参考了若干在 MT6771 设备树上跑 MT8183 UEFI 代码的项目"这句**查无实据**，已删除。
+> 仓库内唯一的 MT8183 血缘就是 `edk2-mtk` 自带的 `Silicon/MediaTek/MT8183Pkg`。
+
+---
+
+## 构建
+
+前置依赖与详细步骤见 [docs/build.md](docs/build.md)。
 
 ```sh
-./build.sh -s OPPO/A3Pkg
-./build.sh -t RELEASE OPPO/A3Pkg
+# 固件（OTG：xHCI 主机栈；USB_MODE=ACM 则出 CDC-ACM 版本）
+./build.sh -s -t RELEASE OPPO/A3Pkg
+
+# 内核 6.18.58 + 板级补丁 + connectivity
+./Tools/build-kernel.sh
 ```
 
-Output (when successful): `Build/A3/FV/A3_UEFI.fd` and the flashable
-`Build/boot-uefi.img`. In GitHub Actions, `boot-uefi.img` is uploaded as its own
-artifact named `boot-uefi-<run_number>`.
+产物：
 
-## Known limitations
+| 路径 | 内容 |
+|---|---|
+| `Build/a3/RELEASE_CLANG38/FV/A3_UEFI.fd` | EDK2 固件（7,340,032 B，`FD_BASE 0x50000000`） |
+| `Build/a3/RELEASE_CLANG38/FV/A3_UEFI.fd.shimmed.gz` | 加 BootShim 并压缩 |
+| `Build/boot-uefi-otg.img` | 可刷入 boot 分区的镜像，32 MiB，MTK DTB 头 + AVB |
+| `Build/boot-uefi-acm.img` | 同上，`USB_MODE=ACM` 时产出 |
+| `out-kernel/a3-kernel-boot.tar.gz` | Image、`a3.dtb`、config、System.map、模块、`install.sh` |
+| `out-rootfs/a3-rootfs-uefi.simg` | fnOS rootfs（8 GiB 稀疏） |
 
-- MT6771 is not upstream in the base EDK2 tree. This port reuses the MT8183
-  silicon package, following the reference projects which run MT8183 UEFI code
-  with MT6771 device trees; register-level differences may remain.
-- `mvn` (modem) reserved memory is intentionally not represented; the mainline
-  Linux project returned it to the kernel.
-- No serial output has been confirmed on this device. The original DTB exposes
-  UART0/1/2 but the mainline project notes there is no UART test point wired up.
-- The LK bootloader applies a vendor DTBO overlay by symbol name. Any DTB used
-  with this firmware must keep its `/__symbols__` entries, or boot will fail.
-- UEFI runtime validation on hardware is not done yet. Treat every build as
-  experimental.
+CI 里每个 job 各自上传 artifact：`mt6771-uefi-<n>`、`boot-uefi-<n>`、`esp-dvd-<n>`、
+`a3-wifi-userspace-<n>`、`kernel-boot-<n>`、`rootfs-uefi-<n>`、`*-log-<n>`。
 
-## License
+启动链：`LK → boot.img (BootShim) → EDK2 → GRUB → /boot/Image + a3.dtb → rootfs`，
+详见 [docs/boot-flow.md](docs/boot-flow.md)。
 
-BSD-2-Clause, inherited from the base repository. See `LICENSE`.
+---
+
+## 文档索引
+
+| 主题 | 文档 |
+|---|---|
+| 移植总记录、分支选择、硬件事实 | [docs/porting.md](docs/porting.md) |
+| 构建 | [docs/build.md](docs/build.md) |
+| 启动链、GRUB、分区布局 | [docs/boot-flow.md](docs/boot-flow.md) |
+| eMMC / HS400 / 写保护区 | [docs/emmc-timing.md](docs/emmc-timing.md) |
+| 内核 6.18 组装与 DTB 策略 | [docs/kernel-6.18.md](docs/kernel-6.18.md) |
+| WiFi 现状 | `wink-port` 分支的 `docs/wifi.md`（`main` 上的 `WIFI_*` 系列已过期） |
+| VPU / 编解码 | [docs/vpu-port.md](docs/vpu-port.md)、[docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
+| USB（host / role / ACM） | [docs/otg.md](docs/otg.md)、[docs/usb-role.md](docs/usb-role.md)、[docs/usb-acm.md](docs/usb-acm.md) |
+| 实体按键 | [docs/keys.md](docs/keys.md) |
+| LK / kaeru | [docs/kaeru.md](docs/kaeru.md) |
+| 凭据与安全 | [docs/security.md](docs/security.md) |
+| CI 历史 | [docs/ci/README.md](docs/ci/README.md) |
+
+---
+
+## 许可
+
+BSD-2-Clause，继承自基础仓库，见 `LICENSE`。
+`Silicon/MediaTek/MediaTekPkg/Drivers/Mt6771MmcHostDxe/` 为 GPL-2.0-only；
+`kernel/6.18/vpu/vendor/` 下的厂商代码沿用各自原始许可。

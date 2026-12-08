@@ -526,21 +526,55 @@ jobs:
           name: kernel-boot-${{ github.run_number }}
           path: out-kernel/a3-kernel-boot.tar.gz
 
+  # Three rootfs images, built in parallel.
+  #
+  # All of them need the kernel bundle (/boot and lib/modules come from it), so
+  # they wait for the kernel job - but they do not need each other. Building
+  # them as a matrix instead of a chain means the slow fnOS image (~1.9 GB
+  # trimfs unpack) no longer holds up the two small ones, and one distribution
+  # failing does not cost the other two their artifacts (fail-fast: false).
+  #
+  #   fnnas   fnOS, systemd, 8 GiB      -> simg only (that is what gets flashed)
+  #   debian  Debian, systemd, <=800 MiB -> img + simg
+  #   alpine  Alpine, OpenRC, <=300 MiB  -> img + simg
+  #
+  # The image size is content-driven in the two new builders: they measure the
+  # tree, add 20% and cap at IMG_MAX_MB, so the caps are budgets rather than
+  # fixed sizes. A build that exceeds its budget still produces a valid image
+  # and says so in the log.
   rootfs:
-    # Builds a flashable fnOS rootfs (simg) that carries our kernel, DTB and
-    # modules, by running kesry/mainline-linux-mt6771 fnnas/build-rootfs-fnnas.sh
-    # and then replacing /boot with the kernel bundle.
-    #
-    # It cannot run in parallel with the kernel job: /boot and lib/modules come
-    # from that bundle. Wait for it and consume the artifact instead of
-    # compiling the kernel twice.
     needs: kernel
-    # Off by default while the WiFi port is being debugged: set the repository
-    # variable BUILD_ROOTFS=1 to build it again. The kernel bundle alone is enough
-    # to test the driver.
-    # Rootfs is required while migrating to 6.18: the modules and firmware must
-    # land in a flashable image, not just in the kernel bundle.
     if: needs.kernel.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: fnnas
+            script: Tools/build-rootfs-uefi.sh
+            out: out-rootfs
+            max_mb: ""
+            artifact: rootfs-uefi
+            cache_path: out-rootfs/a3-rootfs-uefi.simg
+            files: |
+              out-rootfs/a3-rootfs-uefi.simg
+          - flavor: debian
+            script: Tools/build-rootfs-debian.sh
+            out: out-rootfs
+            max_mb: "800"
+            artifact: rootfs-debian
+            cache_path: out-rootfs/a3-rootfs-debian.*
+            files: |
+              out-rootfs/a3-rootfs-debian.img
+              out-rootfs/a3-rootfs-debian.simg
+          - flavor: alpine
+            script: Tools/build-rootfs-alpine.sh
+            out: out-rootfs
+            max_mb: "300"
+            artifact: rootfs-alpine
+            cache_path: out-rootfs/a3-rootfs-alpine.*
+            files: |
+              out-rootfs/a3-rootfs-alpine.img
+              out-rootfs/a3-rootfs-alpine.simg
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -570,14 +604,38 @@ jobs:
             android-sdk-libsparse-utils \
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
+      # debian and alpine are aarch64 trees built on an x86_64 runner: every
+      # package manager invocation goes through qemu-aarch64-static, which
+      # re-execs itself for guest binaries and therefore needs no binfmt_misc.
+      - name: Install qemu-user-static
+        if: matrix.flavor != 'fnnas'
+        run: |
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30"
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS qemu-user-static
+          test -x /usr/bin/qemu-aarch64-static || { echo "::error::qemu-aarch64-static missing"; exit 1; }
+
+      # The Debian base rootfs is a `docker export` of the official arm64 image:
+      # no container is ever run, so this works without emulation support.
+      - name: Check docker availability
+        if: matrix.flavor == 'debian'
+        run: |
+          if docker info >/dev/null 2>&1; then
+            echo "docker is available; the Debian base rootfs will come from debian:trixie"
+          else
+            echo "::warning::no docker daemon; Tools/build-rootfs-debian.sh will fall back to debootstrap"
+          fi
+
       - name: Download the kernel bundle
         uses: actions/download-artifact@v4
         with:
           name: kernel-boot-${{ github.run_number }}
           path: kernel-bundle
 
-      # trimfs.tgz is ~1.9 GB and never changes; keep it between runs.
+      # trimfs.tgz is ~1.9 GB and never changes; keep it between runs. The two
+      # new images have no large download of their own (Alpine's minirootfs is
+      # ~3 MB, Debian's base comes from docker), so nothing to cache for them.
       - name: Cache fnOS trimfs.tgz
+        if: matrix.flavor == 'fnnas'
         uses: actions/cache@v4
         with:
           path: work-rootfs/fnnas/trimfs.tgz
@@ -587,32 +645,49 @@ jobs:
         id: kh
         run: echo "sum=$(sha256sum kernel-bundle/a3-kernel-boot.tar.gz | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # The image is a pure function of the kernel bundle, trimfs and our
-      # packing scripts, so reuse it when none of those changed.
+      # The image is a pure function of the kernel bundle, the upstream tarball
+      # and our packing scripts, so reuse it when none of those changed. The key
+      # carries the flavour so the three images never collide.
       - name: Restore rootfs image cache
         id: rcache
         uses: actions/cache@v4
         with:
-          path: out-rootfs/a3-rootfs-uefi.simg
-          key: rootfs-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-uefi.sh', 'Tools/mk-otg-dtb.py') }}
+          path: ${{ matrix.cache_path }}
+          key: rootfs-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh') }}
 
-      - name: Build rootfs (fnOS + our kernel) and pack simg
+      - name: Build rootfs (${{ matrix.flavor }})
         if: steps.rcache.outputs.cache-hit != 'true'
+        env:
+          KERNEL_BUNDLE: ${{ github.workspace }}/kernel-bundle/a3-kernel-boot.tar.gz
+          OUT: ${{ github.workspace }}/${{ matrix.out }}
+          IMG_MAX_MB: ${{ matrix.max_mb }}
         run: |
+          set -eu
           ls -lh kernel-bundle
           # Must run as root: the tree has to keep root ownership and setuid
-          # bits, otherwise systemd units and dbus refuse to start in the image.
+          # bits, otherwise systemd/OpenRC units, dbus and sshd refuse to start.
           sudo -E env "PATH=$PATH" \
-            KERNEL_BUNDLE="$GITHUB_WORKSPACE/kernel-bundle/a3-kernel-boot.tar.gz" \
-            OUT="$GITHUB_WORKSPACE/out-rootfs" sh Tools/build-rootfs-uefi.sh
-          ls -lh "$GITHUB_WORKSPACE/out-rootfs"
+            KERNEL_BUNDLE="$KERNEL_BUNDLE" \
+            OUT="$OUT" \
+            IMG_MAX_MB="$IMG_MAX_MB" \
+            bash "${{ matrix.script }}"
+          ls -lh "$OUT"
+
+      - name: Show image sizes
+        if: steps.rcache.outputs.cache-hit != 'true'
+        run: |
+          for f in ${{ matrix.out }}/a3-rootfs-*; do
+            [ -e "$f" ] || continue
+            printf '%-44s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
+          done
 
       # Only upload when the image was actually rebuilt: a cache hit means an
       # earlier run already published exactly these bytes, and a 1.9 GB
       # artifact on every run is pure waste.
-      - name: Upload rootfs image
+      - name: Upload rootfs images (${{ matrix.flavor }})
         if: steps.rcache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: rootfs-uefi-${{ github.run_number }}
-          path: out-rootfs/a3-rootfs-uefi.simg
+          name: ${{ matrix.artifact }}-${{ github.run_number }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
