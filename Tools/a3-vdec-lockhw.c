@@ -1,0 +1,118 @@
+/*
+ * a3-vdec-lockhw - prove the VDEC block can be powered and read.
+ *
+ * Why this exists: every read of 0x16020000 on this board returned zero and a
+ * write did not stick, while the gcon window at 0x16000000 was perfectly
+ * readable. The reason turned out to be runtime power management, not clocks:
+ * the vendored driver powers VDEC only inside vcodec_lockhw(), reached through
+ * pm_runtime_get_sync() -> mt_vdec_runtime_resume() -> vdec_power_on()
+ * (videocodec_kernel_driver.c:1234, :818, :540). VCODEC_INC_PWR_USER does not
+ * power anything, VCODEC_INITHWLOCK is empty, and the probe-time power-up sits
+ * inside a disabled #ifdef KS_POWER_WORKAROUND (:249). So a block that had never
+ * been powered was being read.
+ *
+ * The correct way in is also what the vendor HAL does: mmap the register window
+ * through the driver (vcodec_mmap() remaps vma->vm_pgoff << PAGE_SHIFT, so the
+ * offset is a physical address) and issue VCODEC_LOCKHW first.
+ *
+ * Build:  cc -O2 -o a3-vdec-lockhw a3-vdec-lockhw.c
+ * Run:    sudo ./a3-vdec-lockhw
+ *
+ * ioctl numbers are from libvcodec_utility.so (disassembled movw/movt):
+ *   VCODEC_LOCKHW   0x40044d0d
+ *   VCODEC_UNLOCKHW 0x40044d33
+ * and the window bounds from videocodec_kernel_driver.c:204-205
+ *   VDEC_BASE_PHY 0x16000000, VDEC_REGION 0x29000
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define VCODEC_LOCKHW		0x40044d0du
+#define VCODEC_UNLOCKHW		0x40044d33u
+
+#define VDEC_BASE_PHY		0x16000000u
+#define VDEC_REGION		0x29000u
+
+/* offsets inside the mapped window */
+#define OFF_GCON		0x00000u	/* 0x16000000 */
+#define OFF_MISC		0x20000u	/* 0x16020000 */
+#define OFF_VLD			0x21000u	/* 0x16021000 */
+#define OFF_VLD_SW_RST		0x21108u	/* VLD + 0x108, HAL ResetHW step 3/12 */
+
+struct hwlock_arg {
+	uint32_t drv_type;	/* VAL_DRIVER_TYPE_H264_DEC = 2, see val_types_public.h */
+	uint32_t reserved[15];
+};
+
+static void dump(const char *tag, volatile uint32_t *p, int n)
+{
+	int i;
+
+	printf("%s:", tag);
+	for (i = 0; i < n; i++)
+		printf(" [%02x]=%08x", i * 4, p[i]);
+	printf("\n");
+}
+
+int main(void)
+{
+	struct hwlock_arg arg;
+	volatile uint32_t *reg;
+	int fd, ret;
+
+	fd = open("/dev/Vcodec", O_RDWR);
+	if (fd < 0) {
+		perror("open /dev/Vcodec");
+		return 1;
+	}
+
+	reg = mmap(NULL, VDEC_REGION, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		   VDEC_BASE_PHY);
+	if (reg == MAP_FAILED) {
+		perror("mmap VDEC window");
+		close(fd);
+		return 1;
+	}
+
+	printf("== before LOCKHW (block is expected to be unpowered)\n");
+	dump("gcon ", reg + OFF_GCON / 4, 8);
+	dump("misc ", reg + OFF_MISC / 4, 8);
+	dump("vld  ", reg + OFF_VLD / 4, 8);
+
+	/* this is what powers the block: pm_runtime_get_sync() inside the driver */
+	memset(&arg, 0, sizeof(arg));
+	arg.drv_type = 2;	/* H264 decoder */
+	ret = ioctl(fd, VCODEC_LOCKHW, &arg);
+	printf("== ioctl(VCODEC_LOCKHW) = %d (%s)\n", ret,
+	       ret ? strerror(errno) : "ok");
+
+	printf("== after LOCKHW\n");
+	dump("gcon ", reg + OFF_GCON / 4, 8);
+	dump("misc ", reg + OFF_MISC / 4, 8);
+	dump("vld  ", reg + OFF_VLD / 4, 8);
+
+	/* the vendor HAL's reset sequence, steps 3 and 12 */
+	printf("== VLD software reset (HAL ResetHW steps 3 and 12)\n");
+	reg[OFF_VLD_SW_RST / 4] = 0x101;
+	printf("   wrote 0x101 -> read %08x\n", reg[OFF_VLD_SW_RST / 4]);
+	reg[OFF_VLD_SW_RST / 4] = 0x0;
+	printf("   wrote 0x0   -> read %08x\n", reg[OFF_VLD_SW_RST / 4]);
+
+	/* write/readback probe on the main block: proves whether it is accessible */
+	printf("== main block write/readback\n");
+	reg[OFF_MISC / 4] = 0xdeadbeef;
+	printf("   wrote 0xdeadbeef -> read %08x %s\n", reg[OFF_MISC / 4],
+	       reg[OFF_MISC / 4] == 0xdeadbeef ? "(BUS ALIVE)" : "(write lost)");
+
+	ioctl(fd, VCODEC_UNLOCKHW, &arg);
+	munmap((void *)reg, VDEC_REGION);
+	close(fd);
+	return 0;
+}
