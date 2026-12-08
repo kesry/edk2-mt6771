@@ -441,6 +441,9 @@ static int __init a3_gcon_init(void)
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
 	}
 
+	if (vdec_reset)
+		a3_vdec_reset_hw();
+
 	if (dump_regs) {
 		a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
 		a3_dump_block(A3_DUMP_VDEC_VLD,  "VDEC VLD");
