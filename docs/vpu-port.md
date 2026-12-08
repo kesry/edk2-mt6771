@@ -662,3 +662,27 @@ bit1 `PWR_ISO`=0、bit4 `PWR_CLK_DIS`=0、**bits[11:8] SRAM_PDN = 0xE**。
    8.1 的 DTS 再核一次）
 
 > 记录原则：以上三条都必须**从源码取证**再动手，不再靠寄存器试错。
+
+### 11.8 与 A3-8.1 源码的交叉验证（2026-12-08）
+
+来源：`oppo-source/A3-8.1-kernel-source` @ `master`（172 MB，含完整 `drivers/clk/mediatek/`）。
+
+| 项 | android10 | **A3 8.1** | 差异 |
+|---|---|---|---|
+| `vdec_clks[]` 父时钟 | `"mm_sel"`，bit0 | `"mm_sel"`，bit0（`:1660-1665`）| **一致** |
+| `mm_sel` mux | `CLK_CFG_0`，shift 8 / width 3 / upd bit1（`:762`）| 同（`:760`）| **一致** |
+| `VDE_SRAM_PDN` | `(0x1 << 8)` | `(0x1 << 8)`（`:487`）| **一致** |
+| `VEN_SRAM_PDN` | `(0xF << 8)`，逐 bank 清 | 同（`:449-454`）| **一致** |
+| VDE 上电序列 | `PWR_ON`/`ON_2ND` → 等 STATUS → 清 `CLK_DIS`/`ISO` → 置 `RST_B` → 清 `SRAM_PDN` → 等 ACK | 完全相同（`:14-61` 段）| **一致** |
+
+结论：**时钟与 MTCMOS 两个驱动在两份源码里是同一套**，我们照抄的实现没有偏差。
+所以「VDEC 主块写不进去」的原因不在时钟/电源驱动，必须在**别处**：
+
+1. **VDEC 驱动自身的上电/复位序列**：8.1 的 vcodec 驱动路径与 android10 不同
+   （android10 的 `drivers/misc/mediatek/vcodec/mt6771/videocodec_kernel_driver.c` 在 8.1 树里 404），
+   需要先定位 8.1 的实际路径再比对
+2. **8.1 多出两个文件**：`drivers/clk/mediatek/clkdbg_mt6771.c`（18 899 B）与 `mt6771_clkmgr.c`（15 391 B）
+   —— 后者是 MTK 的"时钟管理器"，可能包含 VDEC 主块所需的额外时钟/复位操作
+3. **LK**：Android 启动时 LK 会初始化 VDEC（至少给它上电/复位），Linux 侧从没做过对应动作
+
+下一步：定位 8.1 的 vcodec 驱动与 `mt6771_clkmgr.c`，重点找 **VDEC 主块的复位/时钟使能写序列**。
