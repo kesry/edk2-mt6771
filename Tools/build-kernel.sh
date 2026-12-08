@@ -596,10 +596,13 @@ fi
 # (videocodec_kernel_driver.c:1234 -> :818 -> :540) - every earlier attempt read
 # an unpowered block, which is why the registers always looked dead.
 if [ -f "$SELF_ROOT/Tools/a3-vdec-lockhw.c" ]; then
-  if $KCC -O2 -o "$STAGE/a3-vdec-lockhw" "$SELF_ROOT/Tools/a3-vdec-lockhw.c" 2>/dev/null; then
+  # Do not swallow the compiler output: the first attempt hid the reason and the
+  # bundle simply shipped without the tool (CI run 993, "failed to build").
+  echo "   building a3-vdec-lockhw with: $KCC"
+  if $KCC -O2 -Wall -o "$STAGE/a3-vdec-lockhw" "$SELF_ROOT/Tools/a3-vdec-lockhw.c"; then
     echo "   a3-vdec-lockhw built"
   else
-    echo "   a3-vdec-lockhw failed to build (tool will be missing)" >&2
+    echo "   ERROR: a3-vdec-lockhw failed to build (see compiler output above)" >&2
   fi
 fi
 
