@@ -1094,3 +1094,44 @@ sudo ./a3-vdec-lockhw
 # 4) LOCKHW 是否仍为 255
 #   若仍 255，下一步采用 t1100 的内核侧锁 API（vcodec_lockhw_kernel）
 ```
+
+### 11.29 诊断版构建通过：#1023（2026-12-09）
+
+`a3-scpsys.ko` / `a3-gcon.ko` / `a3-smi.ko` / `a3-videocodec.ko` 全部编译成功，bundle 已打包。
+
+本次加入的诊断（`746f39c`）：
+
+| 位置 | 输出 | 用途 |
+|---|---|---|
+| `vcodec_unlocked_ioctl` 入口 | `[VCODEC] ioctl cmd=0x........ arg=0x...` | 判断 cmd 是否到达驱动、是否命中 case |
+| LOCKHW case | `[VCODEC] LOCKHW enter arg=...` / `LOCKHW ret=...` | 拿到 `vcodec_lockhw()` 的真实返回值 |
+| UNLOCKHW case | 同上 | 同上 |
+| `long ret;` → `long ret = 0;` | — | 未命中 case 时不再返回栈上垃圾值 |
+
+**待验证的假设**：`255` 不是 `vcodec_lockhw()` 能产生的值（它只返回 `0` / `-EFAULT` / `-ERESTARTSYS`），
+而三个不同 ioctl 都返回 255，更像"cmd 未命中任何 case → 返回未初始化的 `ret`"。
+诊断日志会直接给出答案。
+
+### 11.30 实机验证步骤（刷 #1023 的包）
+
+```sh
+# 1) 电源域
+dmesg | grep -E "a3-scpsys: registered|a3-scpsys-vde"
+# 期望: a3-scpsys: registered 3 power domains (DIS, VDE, VEN)
+
+# 2) 驱动上电
+dmesg | grep -E "VCODEC.*genpd|vdec_power_on"
+# 期望: [VCODEC] VDEC genpd on
+
+# 3) ioctl 真相（关键）
+sudo ./a3-vdec-lockhw
+dmesg | grep -E "\[VCODEC\] (ioctl cmd|LOCKHW|UNLOCKHW)"
+```
+
+判读：
+
+| 现象 | 结论 | 下一步 |
+|---|---|---|
+| 有 `ioctl cmd=0x40044d0d` + `LOCKHW enter`，`ret=0` | ✅ 锁成功 | 继续 IRQ 与解码 |
+| 有 `ioctl cmd=...` 但 **没有** `LOCKHW enter` | cmd 未命中 case | 核对内核头与工具常量的编译期取值 |
+| 连 `ioctl cmd=` 都没有 | 不是我们的驱动在处理该 fd | 查 `/proc/devices` 与 `/dev/Vcodec` 的 major |
