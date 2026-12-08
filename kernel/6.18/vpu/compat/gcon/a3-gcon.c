@@ -51,6 +51,45 @@ static bool enable_at_init;
 module_param(enable_at_init, bool, 0444);
 MODULE_PARM_DESC(enable_at_init, "enable all registered gates at load time");
 
+/*
+ * Read a few registers of the video blocks through ioremap() + readl().
+ *
+ * Why this exists: every busybox devmem read on this board returned
+ * 0x00000000, including from the gcon register that holds the clock-enable bits
+ * we had just set - clk_summary reported enable_count=1 for vdec_cken while
+ * 0x16000000 read back as zero. Either /dev/mem does not reach these windows or
+ * the blocks are dead; an in-kernel read settles it.
+ *
+ *     modprobe a3-gcon enable_at_init=1 dump_regs=1
+ */
+static bool dump_regs;
+module_param(dump_regs, bool, 0444);
+MODULE_PARM_DESC(dump_regs, "read and print VDEC/VENC registers through ioremap");
+
+#define A3_DUMP_VDEC_MAIN	0x16020000UL
+#define A3_DUMP_VDEC_VLD	0x16021000UL
+#define A3_DUMP_VENC_MAIN	0x17020000UL
+#define A3_DUMP_WORDS		8
+
+static void a3_dump_block(unsigned long phys, const char *what)
+{
+	void __iomem *b;
+	int i;
+
+	b = ioremap(phys, 0x1000);
+	if (!b) {
+		pr_err("a3-gcon: cannot ioremap %#lx (%s)\n", phys, what);
+		return;
+	}
+
+	pr_info("a3-gcon: %s @%#lx:", what, phys);
+	for (i = 0; i < A3_DUMP_WORDS; i++)
+		pr_cont(" [%02x]=%08x", i * 4, readl(b + i * 4));
+	pr_cont("\n");
+
+	iounmap(b);
+}
+
 #define A3_VDEC_NR_CLK		3
 #define A3_VENC_GCON_NR_CLK	VENC_GCON_NR_CLK
 
@@ -226,6 +265,12 @@ static int __init a3_gcon_init(void)
 			return ret;
 	} else {
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
+	}
+
+	if (dump_regs) {
+		a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
+		a3_dump_block(A3_DUMP_VDEC_VLD,  "VDEC VLD");
+		a3_dump_block(A3_DUMP_VENC_MAIN, "VENC main");
 	}
 
 	return 0;

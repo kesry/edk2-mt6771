@@ -71,8 +71,45 @@ struct a3_smi_dev {
 	void __iomem *base;
 	struct clk_bulk_data *clks;
 	int num_clks;
+	bool clk_ready;
+	int clk_attempts;
 	u32 users;
 };
+
+/*
+ * Bring the two LARBs the codec needs up at load and dump the video registers.
+ *
+ * This is the bring-up shortcut while there is no userspace HAL yet: nothing in
+ * the kernel calls smi_bus_prepare_enable() unless a decode starts, so without
+ * this switch the LARB path can only be exercised by the vendored driver.
+ *
+ *     modprobe a3-smi power_on_test=1
+ */
+static bool power_on_test;
+module_param(power_on_test, bool, 0444);
+MODULE_PARM_DESC(power_on_test, "enable LARB0/1/4 and dump VDEC/VENC registers");
+
+static void a3_dump_block(unsigned long phys, const char *what)
+{
+	void __iomem *b;
+	int i;
+
+	b = ioremap(phys, 0x1000);
+	if (!b) {
+		pr_err("a3-smi: cannot ioremap %#lx (%s)\n", phys, what);
+		return;
+	}
+
+	pr_info("a3-smi: %s @%#lx:", what, phys);
+	for (i = 0; i < 8; i++)
+		pr_cont(" [%02x]=%08x", i * 4, readl(b + i * 4));
+	pr_cont("\n");
+
+	iounmap(b);
+}
+
+/* defined below, but a3_smi_init() runs the bring-up test before it */
+s32 smi_bus_prepare_enable(const u32 id, const char *user);
 
 static struct a3_smi_dev *a3_smi[A3_SMI_LARB_NUM + 1];
 static DEFINE_MUTEX(a3_smi_lock);
@@ -108,9 +145,15 @@ static int a3_smi_parse(struct device_node *node, struct a3_smi_dev *s)
 	}
 	s->num_clks = n;
 
-	/* optional clocks must not fail the whole thing */
-	if (devm_clk_bulk_get_optional(s->dev, s->num_clks, s->clks))
-		s->num_clks = 0;
+	/*
+	 * Do not fail here and do not silently drop them either: at module load the
+	 * clock providers (a3-scpsys, a3-gcon) may not be registered yet, which is
+	 * exactly what happened on the device - larb1..6 reported "0 clocks"
+	 * because a3-smi was loaded first. Acquire lazily instead, in
+	 * smi_bus_prepare_enable(), by which point the codec is really powering on.
+	 */
+	s->clk_ready = false;
+	s->clk_attempts = 0;
 
 	return 0;
 }
@@ -152,6 +195,16 @@ static int __init a3_smi_init(void)
 		pr_info("a3-smi: %s ready (%d clocks)\n", name, s->num_clks);
 	}
 
+	if (power_on_test) {
+		smi_bus_prepare_enable(0, "test");
+		smi_bus_prepare_enable(1, "test");
+		smi_bus_prepare_enable(4, "test");
+
+		a3_dump_block(0x16020000, "VDEC main");
+		a3_dump_block(0x16021000, "VDEC VLD");
+		a3_dump_block(0x17020000, "VENC main");
+	}
+
 	return 0;
 }
 
@@ -170,8 +223,23 @@ s32 smi_bus_prepare_enable(const u32 id, const char *user)
 	s = a3_smi[id];
 
 	mutex_lock(&a3_smi_lock);
+
+	/* lazy acquisition - the clock providers may appear after this module */
+	if (!s->clk_ready && s->num_clks && s->clk_attempts < 5) {
+		s->clk_attempts++;
+		if (!devm_clk_bulk_get_optional(s->dev, s->num_clks, s->clks)) {
+			s->clk_ready = true;
+			dev_info(s->dev, "clocks resolved on attempt %d\n",
+				 s->clk_attempts);
+		} else {
+			dev_dbg(s->dev, "clocks not ready (attempt %d)\n",
+				s->clk_attempts);
+		}
+	}
+
 	if (s->users++ == 0) {
-		ret = clk_bulk_prepare_enable(s->num_clks, s->clks);
+		ret = s->clk_ready ?
+		      clk_bulk_prepare_enable(s->num_clks, s->clks) : 0;
 		if (ret) {
 			s->users--;
 			mutex_unlock(&a3_smi_lock);
@@ -206,7 +274,8 @@ s32 smi_bus_disable_unprepare(const u32 id, const char *user)
 
 	mutex_lock(&a3_smi_lock);
 	if (s->users && --s->users == 0) {
-		clk_bulk_disable_unprepare(s->num_clks, s->clks);
+		if (s->clk_ready)
+			clk_bulk_disable_unprepare(s->num_clks, s->clks);
 		dev_info(s->dev, "disabled by %s\n", user ? user : "?");
 	}
 	mutex_unlock(&a3_smi_lock);
