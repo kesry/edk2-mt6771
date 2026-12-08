@@ -948,3 +948,42 @@ pdata，用 `v4l2-compliance` + 短视频验证；失败再回到 vendor 路线�
 
 ⇒ **对我们最有价值的两份材料**：他们的 `docs/vcodec-bringup.md`、`docs/scp-bringup.md` 与
 `patches/0001/0002`（MT6771 SoC + 板级 DTS）。若能复用，主线解码比厂商 HAL 路线短得多。
+
+### 11.21 芯片是否同代：实测比对结果（2026-12-09）
+
+担心是合理的（MT6771 有多个 SKU/修订），所以做了两项硬比对：
+
+**(1) VDEC 硬件块：完全相同**
+
+他们原厂 DTS（`refs/stock-mt6771.dts`）与我们的 `lk-vendor.dtb`：
+
+| 项 | t1100 | 我们 |
+|---|---|---|
+| `vdec_gcon@16000000` reg | `0x16000000` len `0x1000` | 同 |
+| clock-names | `MT_SCP_SYS_DIS/ VDE/ VEN, MT_CG_VDEC, MT_CG_VENC` | 同（顺序亦同）|
+| `vdec@16020000` reg | `0x16020000` len `0x10000` | 同 |
+| `vdec@16020000` interrupts | `<0 0xfa 8>` = **GIC SPI 250 level-low** | 同（IRQ 250）|
+| `vdtop@16020000` / `venc@17020000` | 存在 | 同 |
+
+⇒ **VDEC/VENC 寄存器窗口、中断、时钟名逐项一致**，属同一硬件块。板上差异只在外围
+（面板、触控、audio codec、eMMC 布局）。
+
+**(2) 厂商内核驱动：不是同一版本**
+
+| | t1100 | 我们 |
+|---|---|---|
+| 来源 | `oppo-source/android_kernel_oppo_mt6771` 分支 `oppo/mt6771_r_11`（Android **11**）| `Winkmoon/...` 分支 `android10` |
+| 行数 / 大小 | **3928 行 / 109 361 B** | **3685 行** |
+| md5 | `38dea903…` | `eb0c49d4…` |
+
+⇒ **驱动是两代**。这很可能解释了一个关键差异：他们 `LOCKHW ret=0` 成功，我们一直是
+`255 (VAL_RESULT_INVALID_ISR)` 超时。**值得直接 diff 两个版本的 `vcodec_lockhw()`**，
+看 Android 11 版是否修掉了锁/ISR 的处理。
+
+### 11.22 下一步（由 §11.21 直接得出）
+
+1. 把 Android 11 版 `videocodec_kernel_driver.c` 拉下来，与我们的 android10 版
+   **只 diff 电源/锁/ISR 部分**
+2. 若差异确实是修复，则把我们 vendored 的驱动换成 Android 11 版（同样走 compat 层，接口未变）
+3. 同时吸收他们的 `vendor/vcodec/tools/ionshim.c`（memfd 实现）与
+   `patches/0080/0081/0082`（SCP+VDEC 使能、LARB1 MMU bypass、DEC done 轮询）
