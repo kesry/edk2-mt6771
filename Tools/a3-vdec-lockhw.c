@@ -101,6 +101,69 @@ static void dump(const char *tag, volatile uint32_t *p, int n)
 	printf("\n");
 }
 
+/*
+ * H264_HAL_ResetHW, copied from the vendor userspace library.
+ *
+ * Recovered by disassembling libvcodecdrv.so out of vendor.img: symbol
+ * H264_HAL_ResetHW at 0x3d99c, called by H264_HAL_InitVDecHW at 0x3d948, which
+ * follows it with one extra write of 0x0065ff10 to MISC+0x160. The write
+ * primitives there are plain "*(base + off) = val" followed by dsb sy, and the
+ * handle holds the window bases: +4 SYS (0x16000000), +8 MISC (0x16020000),
+ * +12 VLD (0x16021000), +16 PP, +20 MC.
+ *
+ * This is the sequence that actually takes the decoder out of reset. Earlier
+ * attempts wrote steps 3 and 12 in isolation, which is why they did nothing.
+ */
+static void hal_reset_hw(volatile uint32_t *reg, int verbose)
+{
+	const int SYS = 0x00000 / 4;	/* 0x16000000 */
+	const int MISC = 0x20000 / 4;	/* 0x16020000 */
+	const int VLD = 0x21000 / 4;	/* 0x16021000 */
+	int i;
+
+#define W_RD(base, off) reg[(base) + (off) / 4]
+#define W_WR(base, off, val) do { \
+		W_RD(base, off) = (val); \
+		__sync_synchronize(); \
+	} while (0)
+
+	/* 1: SYS level hold */
+	W_WR(SYS, 0x000, 0x1);
+
+	/* 2: the vendor polls VLD+0xf4 bit15 up to 50000 times */
+	for (i = 0; i < 50000; i++) {
+		if (W_RD(VLD, 0xf4) & (1u << 15))
+			break;
+	}
+	if (verbose)
+		printf("   reset: vld+f4 after %d polls = %08x\n", i, W_RD(VLD, 0xf4));
+
+	/* 3-11 */
+	W_WR(VLD, 0x108, 0x101);
+	W_WR(MISC, 0x084, 0x00000002);
+	reg[MISC] = (reg[MISC] & 0xff401ff0u) | 0x00800000u;
+	__sync_synchronize();
+	W_WR(MISC, 0x0c8, 0x000001f7);
+	W_WR(MISC, 0x0cc, 0x13e3180);
+	W_WR(MISC, 0x178, 0xffffffe1);
+	W_WR(MISC, 0x0f4, 0x00000000);
+	W_WR(MISC, 0x084, 0x00000002);
+
+	/* 12-14 */
+	W_WR(VLD, 0x108, 0x0);
+	W_WR(SYS, 0x018, 0x1);
+	W_WR(MISC, 0x0ec, 0x1);
+
+	/* H264_HAL_InitVDecHW adds this after ResetHW */
+	W_WR(MISC, 0x160, 0x0065ff10);
+
+	/* 15 */
+	W_WR(MISC, 0x004, 0x00000010);
+
+#undef W_WR
+#undef W_RD
+}
+
 int main(void)
 {
 	struct val_hw_lock arg;
@@ -174,6 +237,12 @@ int main(void)
 	printf("   wrote 0x101 -> read %08x\n", reg[OFF_VLD_SW_RST / 4]);
 	reg[OFF_VLD_SW_RST / 4] = 0x0;
 	printf("   wrote 0x0   -> read %08x\n", reg[OFF_VLD_SW_RST / 4]);
+
+	/* the vendor HAL's full reset sequence, then look at the block again */
+	printf("== H264_HAL_ResetHW (vendor sequence)\n");
+	hal_reset_hw(reg, 1);
+	dump("misc after reset", reg + OFF_MISC / 4, 8);
+	dump("vld  after reset", reg + OFF_VLD / 4, 8);
 
 	/* write/readback probe on the main block: proves whether it is accessible */
 	printf("== main block write/readback\n");
