@@ -25,6 +25,9 @@ a3-gcon-y := compat/gcon/a3-gcon.o
 obj-$(CONFIG_MTK_A3_SMI) += a3-smi.o
 a3-smi-y := compat/smi/a3-smi.o
 
+obj-$(CONFIG_MTK_A3_APMIXED) += a3-apmixed.o
+a3-apmixed-y := compat/apmixed/a3-apmixed.o
+
 obj-$(CONFIG_MTK_A3_VIDEOCODEC) += a3-videocodec.o
 a3-videocodec-y := vendor/videocodec/videocodec_kernel.o \
                    vendor/videocodec/mt6771/videocodec_kernel_driver.o \
@@ -46,6 +49,8 @@ ccflags-y += -I$(src)/compat/vpu/include
 ccflags-y += -I$(src)/compat/videocodec/include
 ccflags-y += -I$(src)/compat/common/include
 ccflags-y += -I$(src)/compat/scpsys/include
+# a3-apmixed needs clk-mtk.h and clk-pll.h from the in-tree MediaTek clock drivers
+ccflags-y += -I$(srctree)/drivers/clk/mediatek
 ccflags-y += -I$(src)/vendor/vpu/2.0
 ccflags-y += -I$(src)/vendor/vpu/mt6771
 ccflags-y += -I$(src)/vendor/videocodec

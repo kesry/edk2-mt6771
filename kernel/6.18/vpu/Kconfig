@@ -80,6 +80,21 @@ config MTK_A3_SMI
 	  the vendor mt6771/smi_conf.h) where the compat layer used to answer with
 	  a no-op stub.
 
+config MTK_A3_APMIXED
+	tristate "MT6771 apmixedsys PLLs (vendor table)"
+	help
+	  The board device tree is the vendor binary DTB patched by
+	  Tools/fdt_merge.js, not a mainline dts, and it declares apmixed@1000c000
+	  with compatible "mediatek,apmixed" - the vendor generic name, which
+	  mainline does not know. So no PLL was registered at all: mmpll_ck
+	  reported rate 0, mm_sel inherited 0, and VDEC/VENC ran with no clock,
+	  which is why every video register read zero even with the power
+	  domains, gcon gates and SMI LARBs all up.
+	
+	  This registers the MT6771 PLLs using the offsets from the vendor
+	  clk-mt6771.c, which differ from the MT6765 table that the mt6765
+	  topckgen driver carries (mmpll is 0x0270 here and 0x025C there).
+
 config MTK_A3_VIDEOCODEC
 	tristate "VDEC/VENC (vendor driver)"
 	help

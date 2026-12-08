@@ -346,7 +346,8 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
       --module MTK_A3_VIDEOCODEC \
       --module MTK_A3_SCPSYS \
       --module MTK_A3_GCON \
-      --module MTK_A3_SMI
+      --module MTK_A3_SMI \
+      --module MTK_A3_APMIXED
 fi
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
@@ -371,7 +372,7 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
   grep -E "^CONFIG_MTK_A3_HWCODEC_VENDOR=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_HWCODEC_VENDOR enabled" \
     || { echo "ERROR: CONFIG_MTK_A3_HWCODEC_VENDOR did not stick" >&2; exit 1; }
-  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC MTK_A3_SCPSYS MTK_A3_GCON MTK_A3_SMI; do
+  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC MTK_A3_SCPSYS MTK_A3_GCON MTK_A3_SMI MTK_A3_APMIXED; do
     grep -E "^CONFIG_${sym}=m$" "$SRC/.config" >/dev/null \
       && echo "   CONFIG_${sym}=m" \
       || { echo "ERROR: CONFIG_${sym} is not =m after olddefconfig" >&2; exit 1; }
