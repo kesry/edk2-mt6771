@@ -28,6 +28,10 @@
  */
 
 #include <linux/clk.h>
+#include <linux/debugfs.h>
+#include <linux/fs.h>
+#include <linux/module.h>
+#include <linux/uaccess.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -131,6 +135,17 @@ static const struct clk_ops a3_gate_ops = {
 	.is_enabled = a3_gate_is_enabled,
 };
 
+/*
+ * Symbols we drive from the debugfs trigger, resolved at run time with
+ * symbol_get() so this module loads whether or not a3-scpsys / a3-smi are
+ * present yet (module load order is not deterministic on this board).
+ */
+extern int a3_scpsys_power_on(void);
+extern s32 smi_bus_prepare_enable(const u32 id, const char *user);
+
+static struct clk_hw *a3_gate_hws[8];
+static int a3_gate_num;
+
 struct a3_gate_desc {
 	int id;
 	const char *name;
@@ -208,6 +223,8 @@ static int a3_register_gates(struct device_node *node,
 			goto err_free;
 		}
 		clk_data->hws[d->id] = &g->hw;
+		if (a3_gate_num < ARRAY_SIZE(a3_gate_hws))
+			a3_gate_hws[a3_gate_num++] = &g->hw;
 	}
 
 	ret = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
@@ -239,6 +256,79 @@ err_unmap:
 	return ret;
 }
 
+static int a3_gcon_enable_all(void)
+{
+	int i, ret;
+
+	for (i = 0; i < a3_gate_num; i++) {
+		ret = clk_prepare_enable(a3_gate_hws[i]->clk);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/*
+ * Debugfs trigger that runs the whole bring-up in the order the vendor driver
+ * uses, then dumps the video registers:
+ *
+ *   power domains (a3-scpsys) -> module clocks (this module) -> SMI LARBs
+ *   -> read 0x16020000 / 0x16021000 / 0x17020000
+ *
+ * Needed because module load order is not deterministic: on 2026-08-12 the SMI
+ * module autoloaded at 6.1 s and dumped before a3-gcon had even registered the
+ * gates, which made a working (or non-working) block look identical to a dead
+ * one. This file makes the order explicit and repeatable:
+ *
+ *   echo 1 > /sys/kernel/debug/a3-vpu/run
+ */
+static int a3_vpu_run(void)
+{
+	int (*scpsys_on)(void);
+	s32 (*smi_on)(const u32 id, const char *user);
+	int ret;
+
+	scpsys_on = (int (*)(void))symbol_get(a3_scpsys_power_on);
+	if (scpsys_on) {
+		ret = scpsys_on();
+		symbol_put(a3_scpsys_power_on);
+		pr_info("a3-gcon: scpsys power on -> %d\n", ret);
+	} else {
+		pr_warn("a3-gcon: a3-scpsys not available, domains not powered\n");
+	}
+
+	ret = a3_gcon_enable_all();
+	pr_info("a3-gcon: module clocks -> %d\n", ret);
+
+	smi_on = (s32 (*)(const u32, const char *))symbol_get(smi_bus_prepare_enable);
+	if (smi_on) {
+		pr_info("a3-gcon: larb0 -> %d, larb1 -> %d, larb4 -> %d\n",
+			smi_on(0, "a3-vpu"), smi_on(1, "a3-vpu"),
+			smi_on(4, "a3-vpu"));
+		symbol_put(smi_bus_prepare_enable);
+	} else {
+		pr_warn("a3-gcon: a3-smi not available\n");
+	}
+
+	a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
+	a3_dump_block(A3_DUMP_VDEC_VLD,  "VDEC VLD");
+	a3_dump_block(A3_DUMP_VENC_MAIN, "VENC main");
+	return 0;
+}
+
+static ssize_t a3_vpu_run_write(struct file *f, const char __user *buf,
+				size_t len, loff_t *off)
+{
+	a3_vpu_run();
+	return len;
+}
+
+static const struct file_operations a3_vpu_fops = {
+	.write = a3_vpu_run_write,
+	.open = simple_open,
+	.llseek = no_llseek,
+};
+
 static int __init a3_gcon_init(void)
 {
 	struct device_node *np;
@@ -265,6 +355,13 @@ static int __init a3_gcon_init(void)
 			return ret;
 	} else {
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
+	}
+
+	{
+		struct dentry *d = debugfs_create_dir("a3-vpu", NULL);
+
+		if (!IS_ERR_OR_NULL(d))
+			debugfs_create_file("run", 0200, d, NULL, &a3_vpu_fops);
 	}
 
 	if (dump_regs) {

@@ -571,6 +571,30 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * Power DIS, VEN and VDE on demand. Exported so the video bring-up path can be
+ * driven from userspace (debugfs in a3-gcon) without reloading modules.
+ */
+int a3_scpsys_power_on(void)
+{
+	struct a3_scpsys *s = a3_sys;
+	int ret;
+
+	if (!s)
+		return -ENODEV;
+
+	mutex_lock(&s->lock);
+	ret = a3_mtcmos_dis(s, STA_POWER_ON);
+	if (!ret)
+		ret = a3_mtcmos_ven(s, STA_POWER_ON);
+	if (!ret)
+		ret = a3_mtcmos_vde(s, STA_POWER_ON);
+	mutex_unlock(&s->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(a3_scpsys_power_on);
+
 static const struct of_device_id a3_scpsys_of_match[] = {
 	{ .compatible = "mediatek,scpsys" },
 	{ .compatible = "mediatek,a3-scpsys" },
