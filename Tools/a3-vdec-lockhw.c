@@ -194,6 +194,41 @@ static void hal_reset_hw(volatile uint32_t *reg, int verbose)
 #undef W_RD
 }
 
+/*
+ * Print the interrupt lines that mention the codec.
+ *
+ * The driver requests its IRQ from the device tree and enables it while the hardware
+ * is locked, and the T1100 project found the count stayed at zero even when the IRQ
+ * was registered - so the count is the evidence that separates 'the decoder never
+ * raised an interrupt' from 'the interrupt went somewhere else'. Reading it here means
+ * one command produces the whole picture.
+ */
+static void dump_codec_irqs(void)
+{
+	FILE *f;
+	char line[512];
+	int printed = 0;
+
+	f = fopen("/proc/interrupts", "r");
+	if (!f) {
+		printf("== /proc/interrupts unavailable\n");
+		return;
+	}
+
+	printf("== codec interrupt lines\n");
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, "vdec") || strstr(line, "VCODEC") ||
+		    strstr(line, "vcodec") || strstr(line, "venc")) {
+			printf("   %s", line);
+			printed++;
+		}
+	}
+	fclose(f);
+
+	if (!printed)
+		printf("   (none: the driver never registered its IRQ)\n");
+}
+
 int main(void)
 {
 	struct val_hw_lock arg;
@@ -318,6 +353,8 @@ int main(void)
 			printf("== ioctl(FREE_NON_CACHE_BUFFER) = %d\n", ret);
 		}
 	}
+
+	dump_codec_irqs();
 
 	ioctl(fd, VCODEC_UNLOCKHW, &arg);
 	munmap((void *)reg, VDEC_REGION);
