@@ -1267,3 +1267,28 @@ sudo ./a3-vdec-lockhw
 | DTB 中 `mediatek,vdec` 节点 | **不存在**（只有 `mediatek,vdec_gcon`）| 主线 vcodec 驱动不会误绑定 ✓ |
 
 ⇒ 内核侧无已知冲突；IRQ 250、genpd、NC 分配、mmap 四条路径在代码与 DT 上都已就绪，**只等实机证据**。
+
+### 11.38 备选路线（主线 V4L2 stateless）可行性核查（静态，2026-12-09）
+
+如果厂商 HAL 路线在实机上失败，备选是 t1100 的 ADR 0004 路线：主线 `mtk_scp` + `mtk-vcodec-dec`
++ 用户态 V4L2 stateless 解码器（GStreamer `v4l2slh264dec` / mpv `--hwdec=v4l2request`）。核查如下：
+
+| 检查项 | 结果 | 结论 |
+|---|---|---|
+| 主线驱动是否存在 | ✅ `drivers/media/platform/mediatek/vcodec/decoder/` 完整（`mtk_vcodec_dec_drv.c` 等）| 代码在树里 |
+| 匹配的 compatible | `mediatek,mt8183-vcodec-dec`（`:544`）| 需要 DT 节点用这个 compatible |
+| 我们的内核配置 | **`CONFIG_MEDIA_SUPPORT is not set`** | 整个 media 子系统未启用 → 需要新增 config |
+| SCP 固件里是否有 vdec 服务 | ❌ `vendor.img` 里**没有任何 scp 固件文件**；t1100 的 ADR 0003 也确认原厂 `scp_a` 固件**不含** `vdec`/`h264`/`hevc` 字样 | ⚠️ **这是硬阻塞** |
+
+**分析**：
+
+1. `mtk-vcodec-dec` 的 MT8183 路径要求 rproc（`mediatek,scp`）提供 `AP_IPIMSG_DEC_*` 服务；
+2. 原厂 MT6771 的 SCP 固件（`scp_a` 分区）没有这些服务；
+3. t1100 的 ADR 0004 声称"SCP 路线已证明"，但那份固件很可能是从其他来源（MT8183 设备）取的，
+   而**我们手上没有这样的固件**（`vendor.img` 里没有 scp 文件，`scp_a` 分区未备份）。
+
+⇒ **备选路线当前不可行**，除非取得含 vdec IPI 服务的 SCP 固件。因此**厂商 HAL 路线仍是唯一可行路线**，
+这也提高了先验证内核侧（本目标的第 1 部分）的价值。
+
+补充：`a3-gcon` 的 VDEC 复位序列 + `a3-smi` 的 LARB 使能，恰好是厂商 HAL 路线里 t1100 缺失的
+两块 —— 所以我们的组合是**唯一同时具备这两块**的实现。
