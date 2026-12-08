@@ -1208,3 +1208,49 @@ a3-scpsys: registered 3 power domains (DIS, VDE, VEN)
 [VCODEC] NC alloc size=1048576 va=... pa=...
 == ioctl(ALLOC_NON_CACHE_BUFFER 1 MiB) = 0 va=... pa=...
 ```
+
+### 11.35 内核锁旁路参数 `lock_kernel`（`1c441de`，构建 #1033 通过）
+
+`vcodec_lockhw()` 用 `DecHWLockEvent` 串行化：**首次**调用跳过等待直接授予；之后每次都要等
+"解锁方"发来的唤醒事件。单客户端（没走厂商 open 序列）会卡在等待上，返回
+`VAL_RESULT_INVALID_ISR` —— 这正是工具一直报的值。
+
+新增参数（**默认关闭**）：
+
+```
+options a3-videocodec lock_kernel=1
+```
+
+强制每次调用都走"首次"路径：跳过握手、直接授予、执行 `pm_runtime_get_sync()`，日志打印
+`[VCODEC] LOCKHW: handshake skipped (lock_kernel)`。
+
+**为什么默认关闭**：多解码器场景下这个握手正是防止两个客户端同时占用硬件的机制。它只是
+bring-up 开关，不是修复。
+
+### 11.36 一次性取证命令（刷 #1033 后）
+
+```sh
+# 三个参数打开，然后重启
+printf 'options a3-videocodec lock_kernel=1\noptions a3-gcon vdec_reset=1\n' \
+  | sudo tee /etc/modprobe.d/a3-vcodec.conf
+sudo reboot
+```
+
+开机后**一条命令**产出全部证据：
+
+```sh
+sudo ./a3-vdec-lockhw
+```
+
+它现在会依次打印：寄存器 dump → genpd 是否上电 → LOCKHW 真实返回 → NC 分配 VA/PA →
+**`/proc/interrupts` 里的 codec 中断行与计数**。
+
+把整段输出发回来即可判定：
+
+| 关键行 | 含义 |
+|---|---|
+| `a3-scpsys: registered 3 power domains` | 电源域注册成功 |
+| `[VCODEC] VDEC genpd on` | genpd 上电走到 |
+| `[VCODEC] LOCKHW: handshake skipped` + `ret=0` | 锁授予成功 |
+| `[VCODEC] NC alloc size=1048576 va=... pa=...` | 分配器可用（PA 应为真实地址）|
+| `/proc/interrupts` 里有 vdec 行 | IRQ 注册成功；计数 >0 才说明硬件真的中断 |
