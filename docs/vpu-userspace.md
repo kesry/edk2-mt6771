@@ -64,24 +64,21 @@
 4. `mmap(pa)` → 写两个字节 → 读回校验
 5. `VCODEC_FREE_NON_CACHE_BUFFER`
 
-CI 已构建（#1036，`801ae37`）：
+CI 已构建（#1038，`0757693`，**静态链接**）：
 
 ```
-out-tools/a3vdec32: ELF 32-bit LSB pie executable, ARM, EABI5,
-                    interpreter /lib/ld-linux-armhf.so.3
+out-tools/a3vdec32: ELF 32-bit LSB executable, ARM, EABI5 version 1 (GNU/Linux),
+                    statically linked
 ```
 
 产物在 `a3-tools-<run>` artifact 里，与 64 位的 `a3-vdec-lockhw` 并列。
 
 ### 运行前提
 
-设备是 Debian **aarch64**，`a3vdec32` 需要 **armhf 运行时**：
+**无**。改为静态链接后不再需要 armhf 运行时（设备是 aarch64 rootfs，本来没有 armhf 库）：
 
 ```sh
-sudo dpkg --add-architecture armhf
-sudo apt-get update && sudo apt-get install -y libc6:armhf
 chmod +x a3vdec32 && sudo ./a3vdec32
 ```
 
-若暂时没有 armhf 运行时，这条测试可以推迟 —— 它验证的是相容性，而 64 位工具已能验证
-genpd / 锁 / NC 分配 / 中断。
+程序只用到 open/ioctl/mmap/close，与 libc 无关，所以静态链接不影响结论。
