@@ -602,10 +602,27 @@ fi
 cat > "$STAGE/install.sh" <<'INSTALL'
 #!/bin/sh
 # Install the A3 kernel into a mounted root filesystem.
-#   ./install.sh /mnt/rootfs
+#
+#   ./install.sh [--init=systemd|openrc|auto] /mnt/rootfs
+#
+# --init selects which service manager the WiFi bring-up is registered with.
+# It matters because this bundle is installed into three different images:
+# fnOS and Debian run systemd, Alpine runs OpenRC, and a systemd unit dropped
+# into an Alpine rootfs is a silent no-op that leaves the modules present but
+# never loaded. "auto" (the default) detects it from the target.
 set -eu
-[ $# -eq 1 ] || { echo "usage: $0 <mounted-rootfs>" >&2; exit 1; }
-R=$1
+
+INIT=auto
+ROOTFS=
+for arg in "$@"; do
+  case "$arg" in
+    --init=*) INIT=${arg#--init=} ;;
+    -*) echo "unknown option: $arg" >&2; exit 1 ;;
+    *)  ROOTFS=$arg ;;
+  esac
+done
+[ -n "$ROOTFS" ] || { echo "usage: $0 [--init=systemd|openrc|auto] <mounted-rootfs>" >&2; exit 1; }
+R=$ROOTFS
 [ -d "$R/boot" ] || mkdir -p "$R/boot"
 VER=$(ls -d lib/modules/*/ | head -1 | xargs basename)
 echo "kernel release: $VER"
@@ -689,14 +706,39 @@ fi
 # Install the CONSYS/WiFi loader service. This is otherwise only created by
 # build-rootfs-uefi.sh, so installing just the kernel bundle would leave the
 # modules present but never loaded (and no wlan0).
-# The unit lives in exactly one place: Tools/wifi-userspace/a3-wifi.service,
-# shared with the standalone userspace package. It used to be written inline
-# here as well, which meant two copies that could drift apart.
-install -D -m 0644 "$SELF_ROOT/Tools/wifi-userspace/a3-wifi.service" \
-  "$R/etc/systemd/system/a3-wifi.service"
-mkdir -p "$R/etc/systemd/system/sysinit.target.wants"
-ln -sf ../a3-wifi.service "$R/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
-echo "a3-wifi.service installed (CONSYS modules + WiFi function-on)"
+# The units live in exactly one place: Tools/wifi-userspace/, shared with the
+# standalone userspace package. They are copied into this bundle by
+# build-kernel.sh, because install.sh runs on the target from the unpacked
+# bundle, where the repository (and $SELF_ROOT) does not exist.
+if [ "$INIT" = auto ]; then
+  if [ -x "$R/sbin/openrc" ] || { [ -f "$R/etc/inittab" ] && grep -q openrc "$R/etc/inittab" 2>/dev/null; }; then
+    INIT=openrc
+  elif [ -d "$R/etc/systemd" ] || [ -x "$R/usr/lib/systemd/systemd" ] || [ -x "$R/lib/systemd/systemd" ]; then
+    INIT=systemd
+  else
+    INIT=none
+  fi
+fi
+
+SERVICES=$(dirname "$0")/services
+case "$INIT" in
+  systemd)
+    install -D -m 0644 "$SERVICES/a3-wifi.service" "$R/etc/systemd/system/a3-wifi.service"
+    mkdir -p "$R/etc/systemd/system/sysinit.target.wants"
+    ln -sf ../a3-wifi.service "$R/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
+    echo "a3-wifi.service installed (CONSYS modules + WiFi function-on, systemd)"
+    ;;
+  openrc)
+    install -D -m 0755 "$SERVICES/a3-wifi.openrc" "$R/etc/init.d/a3-wifi"
+    mkdir -p "$R/etc/runlevels/default"
+    ln -sf /etc/init.d/a3-wifi "$R/etc/runlevels/default/a3-wifi"
+    echo "a3-wifi installed as an OpenRC service in the default runlevel"
+    ;;
+  *)
+    echo "warning: no init system found in $R; the WiFi bring-up was NOT registered" >&2
+    echo "         re-run as: ./install.sh --init=systemd|openrc $R" >&2
+    ;;
+esac
 
 # The userspace half of the stack (wmt_loader + wmt_launcher replacement) sits
 # next to this script in the bundle.
@@ -711,6 +753,15 @@ sync
 echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
 INSTALL
 chmod +x "$STAGE/install.sh"
+
+# Ship the WiFi service files inside the bundle. install.sh runs on the target
+# from the unpacked bundle, where Tools/wifi-userspace/ does not exist, so the
+# units have to travel with it. Both flavours are always included: the same
+# bundle is installed into systemd images (fnOS, Debian) and an OpenRC one
+# (Alpine), and --init picks between them at install time.
+mkdir -p "$STAGE/services"
+cp "$SELF_ROOT/Tools/wifi-userspace/a3-wifi.service" "$STAGE/services/"
+cp "$SELF_ROOT/Tools/wifi-userspace/a3-wifi.openrc"  "$STAGE/services/"
 
 # WiFi firmware: the driver asks request_firmware() for these and the
 # vendor partition is gone on this device, so ship them with the bundle.

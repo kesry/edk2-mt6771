@@ -1,0 +1,66 @@
+#!/sbin/openrc-run
+# OpenRC equivalent of Tools/wifi-userspace/a3-wifi.service.
+#
+# Keep the two files in step: the systemd unit and this script do the same
+# thing, and a fix to one that is not mirrored into the other shows up as a
+# distribution-specific WiFi bug.
+#
+# Differences that are unavoidable rather than accidental:
+#   - systemd has ConditionPathExists=/dev/wmtdetect; OpenRC has no condition
+#     mechanism, so the check is done in start_pre() and the service simply
+#     succeeds when the driver is not there (a missing wmtdetect means the
+#     connectivity stack did not come up, which the kernel log already shows).
+#   - systemd's TimeoutStartSec=220s becomes timeout(1) around the bring-up.
+
+description="A3: bring up MT6631 CONSYS WiFi (wmt_loader + wmt_launcher contract)"
+
+depend() {
+    need localmount
+    # The connectivity drivers are built into the kernel, so /dev/wmtdetect and
+    # /dev/wmtWifi exist by the time this runs; only the rootfs has to be up.
+    after bootmisc
+    # Deliberately NOT "provide net": wlan0 is one path to the network, usb0 is
+    # another, and a service that claims to be "net" makes sshd and everything
+    # else that needs net wait on the WiFi bring-up - which takes tens of
+    # seconds and can legitimately fail when the NVRAM record is missing.
+}
+
+start_pre() {
+    # cfg80211 is a module, as it is in the distribution kernel: that is what
+    # makes it initialise after the root filesystem is mounted, where
+    # /lib/firmware/regulatory.db exists. Loading the WLAN driver pulls it in
+    # through depmod's dependency list.
+    modprobe -q cfg80211 2>/dev/null || true
+    modprobe -q wlan_drv_gen3 2>/dev/null || true
+}
+
+start() {
+    if [ ! -e /dev/wmtdetect ]; then
+        ewarn "no /dev/wmtdetect: the connectivity stack did not come up, skipping WiFi bring-up"
+        return 0
+    fi
+    if [ ! -x /usr/sbin/a3wcn ]; then
+        ewarn "no /usr/sbin/a3wcn: install the kernel bundle, skipping WiFi bring-up"
+        return 0
+    fi
+    if [ ! -f /lib/firmware/WMT_SOC.cfg ]; then
+        ewarn "no /lib/firmware/WMT_SOC.cfg: firmware is missing, skipping WiFi bring-up"
+        return 0
+    fi
+
+    ebegin "Bringing up the A3 WiFi (CONSYS modules + WiFi function-on)"
+    # a3wcn has to be running before the blocking write to /dev/wmtWifi: the
+    # driver asks for the ROM patch list synchronously inside that write and
+    # stalls without a listener. timeout(1) bounds the whole power-on.
+    timeout 200 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150s
+    rc=$?
+    eend $rc
+    return $rc
+}
+
+stop() {
+    [ -x /usr/sbin/a3wcn ] || return 0
+    ebegin "Powering the A3 WiFi function off"
+    /usr/sbin/a3wcn off
+    eend $?
+}
