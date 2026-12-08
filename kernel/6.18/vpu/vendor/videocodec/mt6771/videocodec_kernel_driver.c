@@ -37,6 +37,7 @@
 #include <mt-plat/dma.h>
 #include <linux/delay.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_domain.h>
 #include "mt-plat/sync_write.h"
 #include <linux/sched.h>
 #include <linux/suspend.h>
@@ -537,6 +538,91 @@ void vdec_polling_status(void)
 	/* pr_debug("u4Counter %d\n", u4Counter); */
 }
 
+/*
+ * Power the decoder through its power domain, the mainline way.
+ *
+ * The vendor code created an extra device with device_create() and assigned
+ * pm_domain by hand, which no longer reaches the PM core: the domain never runs
+ * and the decoder block stays unpowered, which is exactly what the register dumps
+ * showed (every word zero until the vendor reset sequence ran). The T1100 port of
+ * this driver does it properly - dev_pm_domain_attach() on the real platform
+ * device plus pm_runtime_get_sync() - and a3-scpsys now registers VDEC as a genpd
+ * reached through the device tree's power-domains property.
+ */
+static struct platform_device *vcodec_pdev;
+static bool vcodec_vdec_genpd_on;
+static bool vcodec_vdec_pm_enabled;
+static bool vcodec_vdec_genpd_attached;
+
+static int vcodec_vdec_genpd_get(void)
+{
+	struct device *dev;
+	int ret;
+
+	if (vcodec_vdec_genpd_on)
+		return 0;
+	if (!vcodec_pdev)
+		return -ENODEV;
+
+	dev = &vcodec_pdev->dev;
+
+	if (!dev->pm_domain) {
+		ret = dev_pm_domain_attach(dev, true);
+		if (ret) {
+			pr_info("[VCODEC] VDEC genpd attach failed %d\n", ret);
+			return ret;
+		}
+		vcodec_vdec_genpd_attached = true;
+	}
+
+	if (dev->power.disable_depth) {
+		pm_runtime_enable(dev);
+		vcodec_vdec_pm_enabled = true;
+	}
+
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0) {
+		pr_info("[VCODEC] VDEC genpd get failed %d\n", ret);
+		return ret;
+	}
+
+	vcodec_vdec_genpd_on = true;
+	pr_info("[VCODEC] VDEC genpd on\n");
+	return 0;
+}
+
+static void vcodec_vdec_genpd_put(void)
+{
+	struct device *dev;
+
+	if (!vcodec_vdec_genpd_on || !vcodec_pdev)
+		return;
+
+	dev = &vcodec_pdev->dev;
+	pm_runtime_put_sync(dev);
+	if (vcodec_vdec_pm_enabled) {
+		pm_runtime_disable(dev);
+		vcodec_vdec_pm_enabled = false;
+	}
+	if (vcodec_vdec_genpd_attached) {
+		dev_pm_domain_detach(dev, true);
+		vcodec_vdec_genpd_attached = false;
+	}
+	vcodec_vdec_genpd_on = false;
+	pr_info("[VCODEC] VDEC genpd off\n");
+}
+
+/* NULL-safe wrappers: on this port a clock may fail to resolve and that must not
+ * take the machine down. */
+#define VCODEC_CLK_ENABLE(c) do { \
+		if (c) { \
+			int __ret = clk_prepare_enable(c); \
+			if (__ret) \
+				pr_info("[VCODEC] clk_enable failed %d\n", __ret); \
+		} \
+	} while (0)
+#define VCODEC_IRQ_ENABLE(id) do { if ((id) > 0) enable_irq(id); } while (0)
+
 void vdec_power_on(void)
 {
 	int ret = 0;
@@ -557,27 +643,18 @@ void vdec_power_on(void)
 #endif
 #endif
 
-	ret = clk_prepare_enable(clk_MT_SCP_SYS_DIS);
-	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR] SCP_SYS_DIS not enabled %d\n",
+	/* the power domain first: clocks inside it are only reachable when it is on */
+	ret = vcodec_vdec_genpd_get();
+	if (ret)
+		pr_info("[VCODEC] vdec_power_on: no VDEC genpd (%d), not touching clocks\n",
 			ret);
-	}
 
-	smi_bus_prepare_enable(SMI_LARB1, "VDEC");
-
-	ret = clk_prepare_enable(clk_MT_SCP_SYS_VDE);
 	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR] SCP_SYS_VDE not enabled %d\n",
-			ret);
-	}
-
-	ret = clk_prepare_enable(clk_MT_CG_VDEC);
-	if (ret) {
-		/* print error log & error handling */
-		pr_debug("[VCODEC][ERROR] CG_VDEC not enabled %d\n",
-			ret);
+		/* fall back to the clock-only path used before the domain existed */
+		VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
+		smi_bus_prepare_enable(SMI_LARB1, "VDEC");
+		VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
+		VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);
 	}
 }
 
@@ -623,6 +700,7 @@ vcodec_attr(vcodec_debug);
 
 void vdec_power_off(void)
 {
+	vcodec_vdec_genpd_put();
 	mutex_lock(&VdecPWRLock);
 	if (gu4VdecPWRCounter == 0) {
 		pr_debug("[VCODEC] gu4VdecPWRCounter = 0\n");
@@ -3185,6 +3263,7 @@ static struct dev_pm_domain mt_venc_pm_domain = {
 
 static int vcodec_probe(struct platform_device *dev)
 {
+	vcodec_pdev = dev;
 	int ret;
 
 	pr_debug("+%s\n", __func__);
