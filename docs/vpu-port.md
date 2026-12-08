@@ -825,3 +825,32 @@ misc after reset: [00]=00800000 [04]=00000010 [08]=ffffffff ...
 
 > 例外：给设备用的验证工具（如 `Tools/a3-vdec-lockhw.c`）由 CI 的 `build` job 交叉编译并作为
 > `a3-tools-<run>` artifact 发布，本机不编译。
+
+### 11.16 厂商二进制的可行性结论（2026-12-09，静态分析）
+
+完整报告：`/workspace/work/VENDOR-BIN-REPORT.md`。结论摘要：
+
+**(1) `/lib64/libhevce_sb.ca7.android.so` 是软件 HEVC 编码器，不是硬件编码**
+
+- NEEDED 仅 7 个（`libcutils liblog libvcodec_oal libc++ libdl libc libm`），**无 binder/HIDL/ion/gralloc**
+- 未定义符号 37 个，**没有** `open/ioctl/mmap/ion_*`，strings 无 `/dev/*`、无寄存器物理地址
+- 内容是 CABAC/变换/去块 + `hevce_encode_sub_{slice,wpp,mad}_thread` ⇒ **纯 CPU 实现**
+- 入口 `GetHEVCEncoderAPI` → 10 项 vtable（偏移已全部解出），参数表、回调契约、内存需求
+  （1280×720 需 10,767,804 B）齐全
+- 需要 3 类 shim：`LIBC`/`LIBLOG` 版本标签、24 个 bionic/OAL 符号（19 个 `VCodecPthread_*` +
+  `VCodecOAL*` + `__android_log_print`）、空 stub 的 `libc++.so`/`libcutils.so`
+- **注意**：pthread 结构体尺寸 bionic 与 glibc 不同（mutex 4 vs 40 B），必须"侧表+索引"适配，
+  不能 1:1 转发
+- 产品事实：`media_codecs_mediatek_video.xml` 的 `<Encoders>` 里**没有 HEVC 编码组件**，
+  全镜像只有 32 位 `libvcodecdrv.so` 引用它，**没有任何 64 位消费者** ⇒ 发货但无人加载
+
+**(2) VDEC 必须 32 位用户态，且不能与 64 位进程混跑**
+
+| 路线 | 结论 |
+|---|---|
+| libhybris 式同进程双 libc | **不可行**：vendor 栈是 ELF32 ARM，宿主进程必须整体 32 位 |
+| 32 位 chroot + bionic + harness | **机制可行**：`CONFIG_COMPAT=y`✓、驱动有 `vcodec_unlocked_compat_ioctl`✓、ARM32 bionic linker 能跑✓；**工作量 2～4 周** |
+
+主要阻塞：① **6.18 无 userspace ION**（`/dev/ion` 不存在，`CONFIG_DMABUF_HEAPS` 未开）→ 需
+`ion_*` → 驱动 `VCODEC_ALLOC_NON_CACHE_BUFFER`(0x22) 的 shim；② compat 层依赖已被内核删除的
+`compat_alloc_user_space()`；③ bionic `libc.so` 依赖 `ld-android.so`
