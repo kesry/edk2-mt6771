@@ -1350,3 +1350,24 @@ VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);          /* ← 关键门控 */
 
 ⇒ 后续所有厂商驱动改动都应先做这种逐函数对照，而不是读一遍"大概结构"就动手。
 两人独立移植同一驱动，差异点恰恰是最容易出错的地方。
+
+### 11.42 时钟改为可选 + 逐个打印（`f7aeed3`，构建 #1041 通过）
+
+原厂 probe 把**每一个**时钟都当必需：第一个 `devm_clk_get()` 失败就 `return PTR_ERR()`，
+整个驱动 probe 失败 → **没有 `/dev/Vcodec`**，后面所有测试都无从谈起。
+
+现在的做法（t1100 同款）：
+
+```c
+VCODEC_GET_CLK_OPT(&dev->dev, clk_MT_CG_VDEC, "MT_CG_VDEC");
+/* 打印: [VCODEC] clock MT_CG_VDEC      ok
+ *       [VCODEC] clock MT_SCP_SYS_VDE  unavailable (-517)   ← -EPROBE_DEFER 等 */
+```
+
+五个时钟全部改为可选获取 + **`pr_info` 逐个打印结果**（`pr_debug` 在本内核被编译掉，
+这正是我们一直缺的诊断）。同时所有 enable/disable 统一走 NULL 安全包装
+（编码器路径原本还是裸 `clk_prepare_enable`，缺时钟会直接解引用 NULL）。
+
+**这条改动可能是本轮最关键的**：如果 probe 一直因为某个时钟名解析失败而整体失败，
+那 `/dev/Vcodec` 根本不存在，而工具里的 ioctl 返回 255 就解释得通了 —— 现在 dmesg 会直接列出
+哪些时钟名解析成功、哪些失败、错误码是什么。
