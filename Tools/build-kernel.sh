@@ -758,10 +758,10 @@ esac
 # The userspace half of the stack (wmt_loader + wmt_launcher replacement) sits
 # next to this script in the bundle.
 PKGDIR=$(cd "$(dirname "$0")" && pwd)
-if [ -f "$PKGDIR/a3-vdec-lockhw" ]; then
-  install -D -m 0755 "$PKGDIR/a3-vdec-lockhw" "$R/usr/sbin/a3-vdec-lockhw"
-  echo "a3-vdec-lockhw installed to /usr/sbin/a3-vdec-lockhw"
-fi
+# a3-vdec-lockhw is deliberately NOT installed by default: it pokes the video
+# hardware and is only useful while debugging. It ships in the bundle, so run it
+# straight from the unpacked directory:
+#     sudo ./a3-vdec-lockhw
 if [ -f "$PKGDIR/a3wcn" ]; then
   install -D -m 0755 "$PKGDIR/a3wcn" "$R/usr/sbin/a3wcn"
   echo "a3wcn installed to /usr/sbin/a3wcn"
