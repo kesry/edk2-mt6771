@@ -40,10 +40,20 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 
 # kmod rather than busybox modprobe: the bundle ships a full modules.dep and
 # busybox's modprobe does not honour all of it.
-CORE_PKGS="openrc busybox kmod e2fsprogs util-linux iproute2 openssh chrony
-  wpa_supplicant iw rfkill usbutils ca-certificates alpine-baselayout alpine-conf"
+#
+# Three Alpine-specific traps, all found by reading the v3.20 APKINDEX rather
+# than by guessing:
+#   - there is no `rfkill` package; the command comes from util-linux
+#   - busybox does not provide chpasswd; that is in `shadow`
+#   - OpenRC init scripts live in separate *-openrc subpackages, and the main
+#     packages do NOT depend on them. Without the four below the image boots
+#     with sshd, chronyd, dhcpcd and wpa_supplicant installed but never started.
+CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chrony
+  wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
+  openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
+  dhcpcd"
 
-EXTRA_PKGS="curl wget dhcpcd doas nano less strace lsof htop"
+EXTRA_PKGS="curl wget doas nano less strace lsof htop"
 
 rfs_require_root
 rfs_require_cmd tar gzip truncate mke2fs e2fsck qemu-aarch64-static
@@ -86,14 +96,20 @@ EOF
 rfs_log "apk update"
 rfs_chroot "$ROOT" /sbin/apk update --no-progress
 
-rfs_log "installing the core package set"
-# shellcheck disable=SC2086
-rfs_chroot "$ROOT" /sbin/apk add --no-progress $CORE_PKGS
+# One line each, so the argument list is unambiguous (see rfs_pkgs).
+CORE=$(rfs_pkgs "$CORE_PKGS")
+EXTRA=$(rfs_pkgs "$EXTRA_PKGS")
 
+rfs_log "installing the core package set"
+rfs_chroot "$ROOT" /sbin/apk add --no-progress $CORE
+
+# One at a time: apk refuses the entire transaction when a single name is
+# unknown, and an optional tool must not cost the image all the others.
 rfs_log "installing the convenience package set"
-# shellcheck disable=SC2086
-rfs_chroot "$ROOT" /sbin/apk add --no-progress $EXTRA_PKGS \
-    || rfs_warn "some convenience packages failed to install; the image is still usable"
+for p in $EXTRA; do
+    rfs_chroot "$ROOT" /sbin/apk add --no-progress "$p" \
+        || rfs_warn "convenience package '$p' not installed; the image is still usable"
+done
 
 rfs_umount_pseudo "$ROOT"
 
@@ -124,7 +140,9 @@ tmpfs           /run            tmpfs   mode=755,noatime 0      0
 configfs        /sys/kernel/config configfs defaults     0       0
 EOF
 
-echo "root:$ROOT_PASSWORD" | chroot "$ROOT" /usr/bin/qemu-aarch64-static /usr/sbin/chpasswd
+# rfs_chroot rather than a bare chroot: it guarantees qemu-aarch64-static is
+# in place, which is also what makes /usr/sbin/chpasswd resolvable.
+echo "root:$ROOT_PASSWORD" | rfs_chroot "$ROOT" /usr/sbin/chpasswd
 
 mkdir -p "$ROOT/etc/ssh/sshd_config.d"
 cat > "$ROOT/etc/ssh/sshd_config.d/10-a3.conf" <<'EOF'
@@ -144,6 +162,29 @@ rfs_console_openrc "$ROOT"
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_openrc "$ROOT"
 
+# WiFi credentials are per-user, so ship a template instead of a config.
+mkdir -p "$ROOT/etc/wpa_supplicant"
+cat > "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" <<'EOF'
+# A3 WiFi configuration. Fill in the network block, then:
+#   rc-service wpa_supplicant restart && rc-service dhcpcd restart
+ctrl_interface=/run/wpa_supplicant
+update_config=1
+country=CN
+
+#network={
+#    ssid="your-ssid"
+#    psk="your-password"
+#}
+EOF
+
+# doas without a config file refuses every request, which looks like a broken
+# tool rather than an unconfigured one. Ship the template the user edits.
+cat > "$ROOT/etc/doas.conf" <<'EOF'
+# Allow the wheel group to run anything as root once you create a user:
+#   adduser -D -G wheel yourname && passwd yourname
+#permit persist :wheel
+EOF
+
 # ---------------------------------------------------------------------------
 # 4. kernel
 # ---------------------------------------------------------------------------
@@ -157,7 +198,7 @@ rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" openrc
 # Written directly rather than by running rc-update under qemu: the runlevel
 # directory is the whole of rc-update's state, and this keeps the step readable.
 rfs_log "enabling services in the default runlevel"
-for svc in sshd chronyd dhcpcd a3-usb-gadget a3-wifi; do
+for svc in sshd chronyd dhcpcd wpa_supplicant a3-usb-gadget a3-wifi; do
     [ -e "$ROOT/etc/init.d/$svc" ] || { rfs_warn "no init script for $svc; skipped"; continue; }
     mkdir -p "$ROOT/etc/runlevels/default"
     ln -sf "/etc/init.d/$svc" "$ROOT/etc/runlevels/default/$svc"

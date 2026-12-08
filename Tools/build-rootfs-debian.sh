@@ -38,10 +38,11 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 # Core packages: without any of these the image does not boot or cannot be
 # reached, so a failure here must fail the build.
 CORE_PKGS="systemd systemd-sysv udev kmod e2fsprogs util-linux iproute2 iputils-ping
-  openssh-server dbus ca-certificates chrony wpasupplicant iw rfkill usbutils"
+  openssh-server dbus ca-certificates chrony wpasupplicant iw rfkill usbutils
+  dhcpcd-base"
 
 # Convenience packages. A mirror hiccup should not lose the whole image.
-EXTRA_PKGS="curl wget dhcpcd-base sudo nano less strace lsof htop"
+EXTRA_PKGS="curl wget sudo nano less strace lsof htop"
 
 rfs_require_root
 rfs_require_cmd tar gzip truncate mke2fs e2fsck qemu-aarch64-static
@@ -90,16 +91,24 @@ chmod 0755 "$ROOT/usr/sbin/policy-rc.d"
 rfs_log "apt-get update"
 rfs_chroot "$ROOT" /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq'
 
-rfs_log "installing the core package set"
-# shellcheck disable=SC2086
-rfs_chroot "$ROOT" /bin/sh -c \
-    "export DEBIAN_FRONTEND=noninteractive; apt-get install -y --no-install-recommends $CORE_PKGS"
+# One line each: a newline inside the sh -c string below would start a second
+# command (see rfs_pkgs in rootfs-lib.sh).
+CORE=$(rfs_pkgs "$CORE_PKGS")
+EXTRA=$(rfs_pkgs "$EXTRA_PKGS")
 
-rfs_log "installing the convenience package set"
-# shellcheck disable=SC2086
+rfs_log "installing the core package set"
 rfs_chroot "$ROOT" /bin/sh -c \
-    "export DEBIAN_FRONTEND=noninteractive; apt-get install -y --no-install-recommends $EXTRA_PKGS" \
-    || rfs_warn "some convenience packages failed to install; the image is still usable"
+    "export DEBIAN_FRONTEND=noninteractive; exec apt-get install -y --no-install-recommends $CORE"
+
+# One at a time on purpose: these are optional, and a single unavailable name
+# must not cost the image every other convenience tool. apt is already warm at
+# this point, so the extra invocations are cheap.
+rfs_log "installing the convenience package set"
+for p in $EXTRA; do
+    rfs_chroot "$ROOT" /bin/sh -c \
+        "export DEBIAN_FRONTEND=noninteractive; exec apt-get install -y --no-install-recommends $p" \
+        || rfs_warn "convenience package '$p' not installed; the image is still usable"
+done
 
 rm -f "$ROOT/usr/sbin/policy-rc.d"
 rfs_umount_pseudo "$ROOT"
@@ -134,7 +143,9 @@ EOF
 
 # Root login. This image is a bring-up target reached over USB or WiFi, so a
 # password is set and SSH root login allowed; change it on first use.
-echo "root:$ROOT_PASSWORD" | chroot "$ROOT" /usr/bin/qemu-aarch64-static /usr/sbin/chpasswd
+# rfs_chroot rather than a bare chroot: it guarantees qemu-aarch64-static is
+# in place, which is also what makes /usr/sbin/chpasswd resolvable.
+echo "root:$ROOT_PASSWORD" | rfs_chroot "$ROOT" /usr/sbin/chpasswd
 
 mkdir -p "$ROOT/etc/ssh/sshd_config.d"
 cat > "$ROOT/etc/ssh/sshd_config.d/10-a3.conf" <<'EOF'
@@ -158,6 +169,25 @@ rfs_console_systemd "$ROOT"
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_systemd "$ROOT"
 
+# WiFi credentials are per-user, so ship a template instead of a config: the
+# image comes up with the radio powered and wlan0 present, and connecting is a
+# matter of filling this in and restarting wpa_supplicant.
+mkdir -p "$ROOT/etc/wpa_supplicant"
+if [ ! -f "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" ]; then
+    cat > "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" <<'EOF'
+# A3 WiFi configuration. Fill in the network block, then:
+#   systemctl restart wpa_supplicant && systemctl restart dhcpcd
+ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev
+update_config=1
+country=CN
+
+#network={
+#    ssid="your-ssid"
+#    psk="your-password"
+#}
+EOF
+fi
+
 # Keep the image from trying to fsck itself into a prompt on every boot.
 mkdir -p "$ROOT/etc/systemd/system"
 ln -sf /dev/null "$ROOT/etc/systemd/system/systemd-fsck-root.service" 2>/dev/null || true
@@ -166,6 +196,15 @@ ln -sf /dev/null "$ROOT/etc/systemd/system/systemd-fsck-root.service" 2>/dev/nul
 # 4. kernel
 # ---------------------------------------------------------------------------
 rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" systemd
+
+# ---------------------------------------------------------------------------
+# 4b. enable the units
+#
+# policy-rc.d above stopped dpkg from enabling anything, so this has to be
+# explicit. a3-wifi and a3-usb-gadget are enabled by the kernel bundle's
+# install.sh and by rfs_gadget_systemd, so they are not repeated here.
+# ---------------------------------------------------------------------------
+rfs_systemd_enable "$ROOT" ssh chrony dhcpcd wpa_supplicant getty@tty1
 
 # ---------------------------------------------------------------------------
 # 5. pack

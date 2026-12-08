@@ -31,6 +31,16 @@ rfs_require_cmd() {
     done
 }
 
+# Collapse a package list into a single line.
+#
+# The lists are written across several lines so they stay readable, but a raw
+# newline interpolated into a `sh -c` string is a command separator: the first
+# CI run of the Debian image ended with `/bin/sh: 2: openssh-server: not found`
+# because apt got the first line and the shell tried to *run* the second.
+#
+#   PKGS=$(rfs_pkgs "$CORE_PKGS")
+rfs_pkgs() { printf '%s\n' "$*" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //; s/ $//'; }
+
 # --- chroot through qemu ---------------------------------------------------
 # The rootfs is aarch64 and the runner is x86_64. qemu-aarch64-static re-execs
 # itself for every guest binary, so apt/apk and their maintainer scripts work
@@ -115,14 +125,49 @@ rfs_console_openrc() {
     # Alpine ships a plain inittab; append the two getty lines if absent.
     ib="$root/etc/inittab"
     [ -f "$ib" ] || : > "$ib"
+    # tty1 is the framebuffer console: autologin there is safe, it needs a
+    # physically attached keyboard. ttyGS0 is the USB serial port and is
+    # deliberately NOT autologin - the cable can be plugged into any host, and
+    # the fnOS and Debian images prompt for a password there too.
     grep -q '^tty1::' "$ib" 2>/dev/null || \
-        printf 'tty1::respawn:/sbin/getty -L tty1 115200 vt100\n' >> "$ib"
+        printf 'tty1::respawn:/sbin/getty -L -n -l /bin/sh tty1 115200 vt100\n' >> "$ib"
     grep -q '^ttyGS0::' "$ib" 2>/dev/null || \
         printf 'ttyGS0::respawn:/sbin/getty -L ttyGS0 115200 vt100\n' >> "$ib"
-    # Autologin as root on the USB serial console: this image is a bring-up
-    # target, not a multi-user system.
-    sed -i 's|^ttyGS0::respawn:/sbin/getty -L ttyGS0 115200 vt100|ttyGS0::respawn:/sbin/getty -L -n -l /bin/sh ttyGS0 115200 vt100|' "$ib"
-    rfs_log "console: openrc getty on tty1 and ttyGS0"
+    rfs_log "console: openrc getty on tty1 (autologin) and ttyGS0 (password)"
+}
+
+# --- systemd enablement ----------------------------------------------------
+# Enable units without booting anything.
+#
+# The Debian image is assembled with policy-rc.d returning 101 so that dpkg
+# maintainer scripts do not try to start daemons in the chroot - which also
+# means they never enable them. Without this, sshd, chrony and dhcpcd are
+# installed but dead on the first boot.
+#
+# Preference order:
+#   1. the rootfs's own systemctl under qemu - exact version match with the
+#      unit files it is reading, which is what makes this reliable
+#   2. the host's `systemctl --root`, which manipulates the same symlinks
+# Both only create symlinks, so neither needs a running init.
+rfs_systemd_enable() {
+    root=$1
+    shift
+    # systemctl wants /proc to be there even for `enable`; the callers run this
+    # after the package step has unmounted the pseudo filesystems.
+    rfs_mount_pseudo "$root"
+    for u in "$@"; do
+        if [ -x "$root/usr/bin/systemctl" ] || [ -x "$root/bin/systemctl" ]; then
+            rfs_chroot "$root" /bin/systemctl enable "$u" >/dev/null 2>&1 \
+                && { rfs_log "enabled $u"; continue; }
+        fi
+        if command -v systemctl >/dev/null 2>&1 \
+           && systemctl --root="$root" enable "$u" >/dev/null 2>&1; then
+            rfs_log "enabled $u (host systemctl --root)"
+            continue
+        fi
+        rfs_warn "could not enable $u - enable it on first boot"
+    done
+    rfs_umount_pseudo "$root"
 }
 
 # --- packing ---------------------------------------------------------------
@@ -137,6 +182,11 @@ rfs_console_openrc() {
 rfs_pack() {
     root=$1; out=$2; name=$3; label=$4; cap_mb=$5; keep_img=$6
     mkdir -p "$out"
+
+    # qemu-aarch64-static is an x86_64 binary that rfs_chroot drops into the
+    # tree so the package managers can run. It must not ship: it is dead weight
+    # in an aarch64 image and it would confuse anyone inspecting /usr/bin.
+    rm -f "$root/usr/bin/qemu-aarch64-static"
 
     used_kb=$(du -sk "$root" | cut -f1)
     used_mb=$(( used_kb / 1024 ))
