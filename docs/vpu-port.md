@@ -854,3 +854,58 @@ misc after reset: [00]=00800000 [04]=00000010 [08]=ffffffff ...
 主要阻塞：① **6.18 无 userspace ION**（`/dev/ion` 不存在，`CONFIG_DMABUF_HEAPS` 未开）→ 需
 `ion_*` → 驱动 `VCODEC_ALLOC_NON_CACHE_BUFFER`(0x22) 的 shim；② compat 层依赖已被内核删除的
 `compat_alloc_user_space()`；③ bionic `libc.so` 依赖 `ld-android.so`
+
+### 11.17 同 SoC 的先行者：leonidy-85/t1100-ubuntu（MT6771，Linux 6.12）
+
+**这是目前找到的最有价值的参考项目**（同 SoC、同主线、已走过我们正在走的路）：
+
+| 项目 | 内容 | 价值 |
+|---|---|---|
+| `atzandrew/cosmo-linux618` | Cosmo Communicator（MT6779）6.18 移植 | ❌ 无任何 vpu/vcodec 代码 |
+| **`leonidy-85/t1100-ubuntu`** | **Fplus T1100（MT6771/MT8788）Linux 6.12** | ✅ **73 个编解码相关文件** |
+
+`t1100-ubuntu` 里有的东西：
+
+```
+vendor/vcodec/                    厂商驱动移植（与我们 vendor/videocodec 同源）
+  PORT-NOTES.md  PORT-DIFF.txt    移植日记与 diff
+  compat/                         smi_public.h / mmdvfs_pmqos.h / mt-plat/dma.h 等 stub
+  tools/                          ★ 用户态工具：ionshim.c、omx_decode2.c、
+                                    omx_probe.c、nc_test.c、ioctl_trace、parse_hook
+docs/vdec-plan.md / vdec-handoff.md / vdec-vld-hang-*.md / vdec-larb1-*.md
+  vcodec-bringup.md / adr/0004-scp-proven-vcodec-track.md
+patches/0080-enable-scp-and-vdec.patch
+patches/0081-vcodec-larb1-mmu-bypass.patch
+patches/0082-vcodec-poll-dec-done.patch
+```
+
+**他们踩到的坑与我们高度重合**：VDEC 主块不可访问、`LOCKHW`、LARB1、VLD 挂死、ION 缺失。
+但他们比我们多走了几步：`LOCKHW ret=0` ✓、`VCODEC_ALLOC_NON_CACHE_BUFFER` 用 `alloc_pages`
+返回真实 PA ✓、mmap 加 `pgprot_writecombine` 解决 SIGBUS ✓、ION shim 用 **memfd** 实现 ✓、
+32 位 harness 跑起来了 ✓。
+
+**他们的最终结论（`docs/vdec-handoff.md`，2026-11-23）——这条最重要**：
+
+> 厂商 userspace 路径仍然缺三个内核子系统：**SMI 端口编程、GED、BWC/EMI**，
+> 每个在 mainline 都没有。表现是：VDEC 不吃码流（`Fail to parse Slice header`，IRQ 400 = 0），
+> HAL 3/4 次 SIGSEGV（`Failed to open ged device`、`Open SMI(/dev/MTK_SMI) failed`、
+> `BWC: Failed to switch SMI/EMI profile`）。
+>
+> **建议改走 mainline 路线（路线 B）**：给 `mtk-vcodec-dec` 补 DT 节点（不带 SCP），
+> 用户态用 V4L2 stateless 解码（GStreamer `v4l2slh264dec`、mpv `--hwdec=v4l2request`）。
+> 好处：SMI/IOMMU/时钟/电源都在主线，不需要任何厂商 HAL。
+
+### 11.18 据此修正我们的路线
+
+此前 `docs/vpu-plan.md` 把"路线 A = 主线 mtk-vcodec"列为优先、后因 P0 分析认为
+"VDEC 由 VPU 固件驱动"而改走 vendor 移植。**P0 的结论已被证伪**（§0 的更正），
+而 t1100 项目用实践验证了同一判断：
+
+| 路线 | 代价 | 风险 |
+|---|---|---|
+| 厂商 userspace（`libvcodecdrv.so` + OMX）| 需补 SMI 端口/GED/BWC 三个内核子系统 | 未知还有多少层；他们已卡住 |
+| **mainline V4L2 stateless（`mtk-vcodec-dec`）** | DT 节点 + pdata + V4L2 前端 | 需确认 MT6771 VDEC 能否不带 SCP 固件工作 |
+| 我们已完成的 vendor 内核驱动 | 已验证主块可编程 | 单独不足以解码 |
+
+**下一步首选**：按 t1100 的建议做"受限实验"——给 `mtk-vcodec-dec` 加 MT6771 的 DT 节点与
+pdata，用 `v4l2-compliance` + 短视频验证；失败再回到 vendor 路线补 SMI/GED/BWC。
