@@ -575,6 +575,45 @@ function wireScpsysPowerDomains(root) {
   }
 }
 
+/*
+ * Give the codec nodes their interrupts.
+ *
+ * The vendored driver parses its IRQ from its own device node with
+ * irq_of_parse_and_map(node, 0), then request_irq()s it and enable_irq()s it while
+ * the hardware is locked. The vendor blob's vdec_gcon node carries the clock names
+ * but no interrupts property, so VDEC_IRQ_ID comes back 0 and the decoder can never
+ * raise an interrupt - which matches the T1100 project's finding on the same SoC
+ * (IRQ registered, count zero). GIC SPI 250 for VDEC and 247 for VENC, level-low,
+ * are the numbers from their stock device tree.
+ */
+function wireVdecInterrupts(root) {
+  const spec = [
+    { name: "vdec_gcon", irq: 250 },
+    { name: "venc_gcon", irq: 247 },
+  ];
+
+  for (const s of spec) {
+    const node = find(root, s.name);
+    if (!node) {
+      console.log("   " + s.name + " not found, interrupt not set");
+      continue;
+    }
+    if (s.name === "venc_gcon") {
+      /* the board does not use the encoder yet; leave it alone if already set */
+      if (node.props.some(([n]) => n === "interrupts")) {
+        console.log("   venc_gcon already has interrupts");
+        continue;
+      }
+    }
+    const b = Buffer.alloc(12);
+    b.writeUInt32BE(0, 0);        /* GIC_SPI */
+    b.writeUInt32BE(s.irq, 4);    /* SPI number */
+    b.writeUInt32BE(8, 8);        /* IRQ_TYPE_LEVEL_LOW */
+    setProp(node, "interrupts", b);
+    console.log("   " + s.name + " -> SPI " + s.irq);
+  }
+}
+
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -653,6 +692,7 @@ function main() {
   console.log(`emmc top base : ${mmctop}`);
   return 0;
   wireScpsysPowerDomains(root);
+  wireVdecInterrupts(root);
 }
 
 process.exit(main());
