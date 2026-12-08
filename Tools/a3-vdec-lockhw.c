@@ -244,7 +244,6 @@ int main(void)
 	printf("== H264_HAL_ResetHW (vendor sequence)\n");
 	hal_reset_hw(reg, 1);
 	dump("misc after reset", reg + OFF_MISC / 4, 8);
-	dump("vld  after reset", reg + OFF_VLD / 4, 8);
 
 	/*
 	 * Non-destructive probe.
