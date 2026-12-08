@@ -242,23 +242,19 @@ s32 smi_bus_prepare_enable(const u32 id, const char *user)
 
 	/*
 	 * Pull up what the video blocks need before the LARB: domains first, then
-	 * the module clocks. symbol_get() keeps this module loadable when the other
-	 * two are absent (VPU-only boots, or before they have loaded).
+	 * the module clocks.
 	 */
 	if (id <= 1 || id == 4) {
-		int (*scpsys_on)(void) = (int (*)(void))symbol_get(a3_scpsys_power_on);
-		int (*gcon_on)(void);
-
-		if (scpsys_on) {
-			scpsys_on();
-			symbol_put(a3_scpsys_power_on);
-		}
-
-		gcon_on = (int (*)(void))symbol_get(a3_gcon_enable_all);
-		if (gcon_on) {
-			gcon_on();
-			symbol_put(a3_gcon_enable_all);
-		}
+		/*
+		 * Direct calls on purpose, not symbol_get(): this makes a3-gcon and
+		 * a3-scpsys real link-time dependencies, so depmod records them and the
+		 * kernel loads them before this module. a3-gcon has neither an
+		 * of_device_table nor an importer otherwise, which is why it silently
+		 * never loaded at boot and the gates were never enabled - the dump read
+		 * zeros from an unclocked block.
+		 */
+		a3_scpsys_power_on();
+		a3_gcon_enable_all();
 	}
 
 	mutex_lock(&a3_smi_lock);
