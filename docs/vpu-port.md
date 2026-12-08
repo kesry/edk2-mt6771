@@ -1060,3 +1060,37 @@ android10 + compat 层。他们的改动正是"在 mainline 上把它跑起来"�
 5. **IRQ**：VDEC 用 **GIC SPI 250**（他们搞到的 400 是 sysirq 映射后的结果，需核对
    `mtk-vcodec-dec` 是否占用；我们没启用那个驱动，所以 IRQ 250 应可独占申请）
 6. 验收顺序：`LOCKHW ret=0` → 寄存器非零 → IRQ 计数 > 0 → 一帧 YUV
+
+### 11.27 构建通过：#1021（2026-12-09）
+
+`a3-scpsys.ko`、`a3-gcon.ko`、`a3-smi.ko`、`a3-videocodec.ko` **全部编译并链接成功**，
+无 error（仅 `-Wmissing-prototypes` 警告，属既有风格问题）。
+
+CI 抓出的两处 6.18 API 差异（已修，`194cc4e`）：
+
+| API | 6.12（t1100）| **6.18** | 修法 |
+|---|---|---|---|
+| `pm_genpd_init()` | 第二参 = 父域 | 第二参 = **`struct dev_power_governor *`** | 传 `NULL`，父子关系改用 `pm_genpd_add_subdomain()` |
+| `dev_pm_domain_attach()` | `bool power_on` | **`u32 flags`** | 传 `PD_FLAG_NO_DEV_LINK`（随后自己 `pm_runtime_get_sync`）|
+
+**教训**：t1100 的代码是 6.12 的，搬到 6.18 必须逐个核对签名 —— 这次是靠 CI 才发现的，
+本机无编译器；已把"推送前静态自检"写进目标纪律。
+
+### 11.28 实机验证步骤（下次刷机后）
+
+```sh
+# 1) 电源域是否注册
+dmesg | grep -E "a3-scpsys: registered|a3-scpsys-vde"
+#   期望: a3-scpsys: registered 3 power domains (DIS, VDE, VEN)
+
+# 2) 驱动是否走 genpd 上电
+dmesg | grep -E "VCODEC.*genpd|vdec_power_on"
+#   期望: [VCODEC] VDEC genpd on
+
+# 3) 上电后寄存器是否本来就非零（不再需要手工跑复位序列）
+sudo ./a3-vdec-lockhw
+#   看 == before LOCKHW 的 misc 行：若已非 0，说明 genpd 上电成功
+
+# 4) LOCKHW 是否仍为 255
+#   若仍 255，下一步采用 t1100 的内核侧锁 API（vcodec_lockhw_kernel）
+```
