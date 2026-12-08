@@ -1254,3 +1254,16 @@ sudo ./a3-vdec-lockhw
 | `[VCODEC] LOCKHW: handshake skipped` + `ret=0` | 锁授予成功 |
 | `[VCODEC] NC alloc size=1048576 va=... pa=...` | 分配器可用（PA 应为真实地址）|
 | `/proc/interrupts` 里有 vdec 行 | IRQ 注册成功；计数 >0 才说明硬件真的中断 |
+
+### 11.37 冲突排查（静态，2026-12-09）
+
+| 检查项 | 结果 | 影响 |
+|---|---|---|
+| `CONFIG_VIDEO_MEDIATEK_VCODEC` | **未启用** | 主线 `mtk-vcodec-dec` 不会占用 IRQ 250，我们可以独占申请 |
+| `CONFIG_MTK_IOMMU=y` | 启用 | VDEC 走 IOMMU；t1100 的 DT 里 `video-codec` 节点没有 `iommus`，说明 VDEC 可不用 IOMMU（用物理地址直通）|
+| `CONFIG_MTK_SCPSYS=y` + `_PM_DOMAINS=y` | 启用 | 主线 scpsys 存在，但**不匹配**我们 DTB 里的 `mediatek,scpsys` 通用 compatible，所以我们的 `a3-scpsys` 是唯一 provider ✓ |
+| `CONFIG_MTK_SCP=m` | 模块 | SCP 可用（t1100 用它证明过 MT8183 固件能在 MT6771 跑）|
+| mmap 实现 | `pgprot_noncached` + `remap_pfn_range` | 正确（NC 缓冲不需要 writecombine 的额外处理）|
+| DTB 中 `mediatek,vdec` 节点 | **不存在**（只有 `mediatek,vdec_gcon`）| 主线 vcodec 驱动不会误绑定 ✓ |
+
+⇒ 内核侧无已知冲突；IRQ 250、genpd、NC 分配、mmap 四条路径在代码与 DT 上都已就绪，**只等实机证据**。
