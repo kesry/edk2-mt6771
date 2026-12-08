@@ -522,3 +522,57 @@ clk_prepare_enable(MT_CG_VDEC)              → 模块时钟（a3-gcon）
 用 `symbol_get()` 而不是直接依赖，保证模块在对方不存在时也能加载（纯 VPU 场景、或加载更早）。
 结果：**vendored 编解码驱动自己就能按正确顺序上电**，不需要任何脚本、不需要 debugfs 触发、
 不依赖模块加载顺序。debugfs 触发保留为诊断入口。
+
+---
+
+## 11. 真正的总根因：时钟表用的是 MT6765 的，PLL 配到了错误寄存器
+
+### 11.1 证据链（全部来自设备实测）
+
+| 观察 | 数据 |
+|---|---|
+| 电源域 | `PWR_STATUS=0x80ffffdc` → DIS(bit3)/VEN(bit21)/VDE(bit31) **全部上电** |
+| 门控 | `vdec_cken` / `vdec_larb1_cken` / `venc_larb` / `venc_venc` 全部 `enable_count=1`、状态 `Y` |
+| SMI | `smi_larb1 (3 clocks)`、`smi_larb4 (4 clocks)`，LARB 使能成功 |
+| **父时钟** | `mm_sel` → parent `mmpll_ck`，**rate = 0** |
+| 寄存器 | VDEC main / VLD / VENC main 全部读 `0x00000000` |
+| `devmem` 可靠性 | 读 `0x10006180` 得 `0xC0FFFFDE`（与我们驱动一致）⇒ **工具正常，读数可信** |
+| 写读测试 | 写 1 到 `0x16021108`（VLD 软复位，厂商 `:767`）读回 0 ⇒ 写入不落地 |
+
+### 11.2 根因
+
+设备树里 `topckgen@10000000` 的 compatible 是 **`mediatek,mt6765-topckgen`**（LK 写入的），
+所以绑定的是主线 **`clk-mt6765.c`**。而两颗芯片的 apmixedsys PLL 偏移完全不同：
+
+| PLL | MT6765（`clk-mt6765.c:716+`）| MT6771（厂商 `clk-mt6771.c:1926+`）|
+|---|---|---|
+| mainpll | 0x023C | **0x0220** |
+| univ2pll | 0x026C | **0x0230** |
+| mfgpll | 0x024C | **0x0240** |
+| msdcpll | 0x027C | **0x0250** |
+| tvdpll | — | **0x0260** |
+| **mmpll** | **0x025C** | **0x0270** |
+| apll1 | 0x028C | **0x02A0** |
+
+⇒ mt6765 驱动按 0x025C 去配 MMPLL，MT6771 的 MMPLL 在 0x0270，**PLL 永远锁不上** →
+`mmpll_ck` rate 0 → `mm_sel` rate 0 → **VDEC/VENC 没有时钟输入** → 寄存器读 0、写入丢失。
+
+这解释了本项目里所有"视频寄存器全 0"的现象，与电源域、SMI、门控都无关（那三层已经验证通过）。
+
+### 11.3 修法（下一步，尚未实施）
+
+不要手抄整张 PLL 表：主线与厂商的 `PLL()` 宏**参数顺序不同**（主线
+`clk-mt6765.c:698` 本地宏为 `_id,_name,_reg,_pwr_reg,_en_mask,_flags,_pcwbits,_pcwibits,_pd_reg,_pd_shift,...`；
+厂商 `clk-mtk-v1.h` 为 `_id,_name,_reg,_pwr_reg,_en_mask,_flags,_rst_bar_mask,_pcwbits,_pcw_reg,...`），
+错一个参数就是 PLL 锁不上，而且会波及显示/GPU（`mm_smi_*` 一族目前靠 mt6765 表正常工作）。
+
+正确做法（待做）：
+
+1. 新增 `drivers/clk/mediatek/clk-mt6771-apmixed.c`：**照 `clk-mt6765.c` 的 apmixed 部分结构**，
+   把 `plls[]` 换成厂商 `clk-mt6771.c:1926-1942` 的 8 个 PLL（偏移/标志逐项对齐），
+   compatible 用 `mediatek,mt6771-apmixedsys`
+2. `Tools/fdt_merge.js` 把 `apmixed@1000c000` 的 compatible 从 `mt6765-apmixedsys` 改成
+   `mt6771-apmixedsys`（**只改 apmixed，topckgen 继续用 mt6765**，因为 `mm_smi_*`/显示已验证正常）
+3. 验收：`cat /sys/kernel/debug/clk/mmpll_ck/clk_rate` 非 0 → 再读 `0x16020000` 应出现非 0
+
+> 在此之前，所有"硬件不可用"的判断都要留余地：VDEC 从未被正确供时钟，**不能据此认为硬件坏**。
