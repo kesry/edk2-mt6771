@@ -576,3 +576,50 @@ clk_prepare_enable(MT_CG_VDEC)              → 模块时钟（a3-gcon）
 3. 验收：`cat /sys/kernel/debug/clk/mmpll_ck/clk_rate` 非 0 → 再读 `0x16020000` 应出现非 0
 
 > 在此之前，所有"硬件不可用"的判断都要留余地：VDEC 从未被正确供时钟，**不能据此认为硬件坏**。
+
+### 11.4 a3-apmixed 上机结果（2026-12-08）
+
+```
+[    5.824] a3-apmixed 1000c000.apmixed: MT6771 apmixedsys PLLs registered (6 PLLs)
+mmpll_ck  clk_rate = 3150000611
+mm_sel    clk_rate = 3150000611
+```
+
+PLL 注册成功、`mmpll_ck` 不再是 0。但注意两点：
+
+1. **速率值是垃圾**（3.15 GHz）。反推：`26 MHz × 0x1E49D9 / 2^14 = 3.15 GHz`，说明
+   `pcwbits` 的语义与厂商不一致（厂商 PLL 的 PCW 有效位是 14 位量级），所以**速率显示不可信**，
+   但**寄存器确实被写入了**（见下）。
+2. **VDEC 仍读 0**。
+
+寄存器实测（`devmem`，已验证可靠）：
+
+| 寄存器 | MMPLL | MSDCPLL（eMMC 正常工作的对照）|
+|---|---|---|
+| CON0 (`+0x270` / `+0x250`) | `0x3F800181` | `0x00000181` |
+| CON1 (`+0x274` / `+0x254`) | `0x001E49D9` | `0x031D89D8` |
+| PWR_CON0 (`+0x27C` / `+0x25C`) | `0x80000001` | `0x80000001` |
+
+结论：**MMPLL 已使能且 PCW 已写入**（CON0 bit0=1、bit23=1；CON1 非 0），与 MSDCPLL 同构，
+所以时钟树这一层基本到位；**VDEC 寄存器仍为 0 的原因不在 PLL**。
+
+### 11.5 仍未解释的现象与下一步
+
+`0x16000000`（gcon CKEN）读回 0（bit0=0 = 时钟已开，符合我们写入）、`0x16020000`（VDEC main）
+仍全 0，且写 `0x16021108` 不落地。说明 VDEC 主块**仍不可访问**，候选原因（按优先级）：
+
+1. **topckgen 那一层仍是 mt6765 的表**：`mm_sel` 的选择位/父表若与 MT6771 不同，硬件上可能并未把
+   mmpll 接到 VDEC（CCF 显示的非 0 速率只是软件侧推算）
+2. **VDEC 需要独立的 `vdec_sel` mux + 复位释放**，厂商 HAL 在上电后还有写序列
+3. `vdec_cken` 的位定义在 MT6771 上可能不止 bit0
+
+下一步（按顺序，都需要设备）：
+
+```sh
+# a) 确认 topckgen 侧 mm_sel 的选择位：读 CLK_CFG_0
+sudo busybox devmem 0x10000040 32     # topckgen CLK_CFG_0（mt6765 定义）
+# b) 对照 Android：让设备启动 Android，在 Android 里 dump 0x16000000/0x16020000
+#    这是唯一能拿到"已知可用状态"的途径
+```
+
+> 记录一个判断：**在此之前，"VDEC 硬件坏"这个结论都不成立**——它从未在正确时钟下被访问过。
