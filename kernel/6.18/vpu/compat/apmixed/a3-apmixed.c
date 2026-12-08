@@ -66,7 +66,7 @@ enum {
 };
 
 static const struct mtk_pll_data a3_plls[] = {
-	}, {
+	{
 		.id = A3_APMIXED_MMPLL,
 		.name = "mmpll",
 		.reg = 0x0270,
