@@ -49,3 +49,39 @@
 2. 32 位 bionic 与 glibc 混跑：pthread 结构体尺寸不同，不能 1:1 转发
 3. `libvcodecdrv.so` 依赖的 `libmtk_drvb`（驱动桥）可能藏有别的 ioctl
 4. 我们的内核是 6.18，t1100 是 6.12 —— compat ioctl 层可能有 API 变动
+
+## 32 位验证程序：`Tools/a3-vcodec-32/a3vdec32.c`
+
+来源动机：厂商解码栈只有 32 位，而**内核的 compat ioctl 路径从未被执行过**（它逐字段转换结构体，
+且依赖 `compat_alloc_user_space()` 的兼容实现 —— 该函数在 5.17 被内核移除）。所以 32 位用户态
+第一个要验证的不是厂商库，而是这条 compat 路径本身。
+
+程序不依赖任何厂商库，依次做：
+
+1. `VCODEC_SET_THREAD_ID`
+2. `VCODEC_LOCKHW`（`eDriverType = 6` H264_DEC）
+3. `VCODEC_ALLOC_NON_CACHE_BUFFER` 1 MiB → 打印 VA/PA
+4. `mmap(pa)` → 写两个字节 → 读回校验
+5. `VCODEC_FREE_NON_CACHE_BUFFER`
+
+CI 已构建（#1036，`801ae37`）：
+
+```
+out-tools/a3vdec32: ELF 32-bit LSB pie executable, ARM, EABI5,
+                    interpreter /lib/ld-linux-armhf.so.3
+```
+
+产物在 `a3-tools-<run>` artifact 里，与 64 位的 `a3-vdec-lockhw` 并列。
+
+### 运行前提
+
+设备是 Debian **aarch64**，`a3vdec32` 需要 **armhf 运行时**：
+
+```sh
+sudo dpkg --add-architecture armhf
+sudo apt-get update && sudo apt-get install -y libc6:armhf
+chmod +x a3vdec32 && sudo ./a3vdec32
+```
+
+若暂时没有 armhf 运行时，这条测试可以推迟 —— 它验证的是相容性，而 64 位工具已能验证
+genpd / 锁 / NC 分配 / 中断。
