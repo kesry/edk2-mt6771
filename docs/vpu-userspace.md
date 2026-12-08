@@ -107,14 +107,11 @@ Tools/a3-extract-vcodec32.sh <vendor.img> <system.img> <outdir>
 实现方式：两个纯 node 辅助工具（`Tools/a3-ext4ls.js` 扫描镜像给 size+offset，
 `Tools/a3-ext4-copy.js` 按偏移拷贝），**不需要 root / mount / debugfs**。
 
-⚠️ **已知缺口**：`libc.so` / `libm.so` / `libdl.so` 在 `system.img` 里是**软链接**
-（真身在 APEX 扁平化目录 `com.android.runtime.release` 下），当前脚本按名字取不到。
-子代理报告的路径为：
+✅ **bionic 运行时已解决**（`207875b`）：`/system/lib/libc.so` 等是**软链接**（44 字节、无数据），
+真身在 APEX 扁平化目录。脚本已改用真实路径并实测通过：
 
 ```
-…/com.android.runtime.release/lib/bionic/libc.so    918 512 @0x004ab7000
-…/com.android.runtime.release/bin/linker          1 158 240 @0x00252a000
-libm.so 141 028 @0x004b9c000   libdl.so 14 024 @0x004b98000
+libc.so  918 512   libm.so  141 028   libdl.so  14 024   linker 1 158 240
 ```
 
-需要时把那三个路径加进 `SYSTEM_LIBS` 列表即可（脚本按路径取，不改逻辑）。
+全部为 **ELF32 ARM（machine=0x28）**，与 vendor 侧的编解码库一致。
