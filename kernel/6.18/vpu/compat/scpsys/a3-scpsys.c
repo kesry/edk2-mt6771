@@ -467,6 +467,101 @@ static void __iomem *a3_map_reg(struct platform_device *pdev, int idx,
 	return devm_ioremap(&pdev->dev, res->start, resource_size(res));
 }
 
+/* ---------------------------------------------------------------- genpd ---
+ *
+ * VDEC/VENC as power domains.
+ *
+ * The vendored T1100 driver powers the decoder with dev_pm_domain_attach() and
+ * pm_runtime_get_sync() on the VDEC device (vcodec_vdec_genpd_get), which is the
+ * mainline model: the device tree names a power domain and the provider runs the
+ * power-on sequence. We modelled these subsystems as clocks, which served our own
+ * bring-up but leaves nothing for that path to attach to.
+ *
+ * Both interfaces are registered. The clocks stay because a3-apmixed's mux and the
+ * existing tools depend on them; the domains are added for the driver. The MTCMOS
+ * sequences are the same, copied from the vendor clk-mt6771-pg.c.
+ *
+ * Indices match the vendor subsys_id order used for the clocks: 0 DIS, 1 VDE, 2 VEN.
+ */
+#define A3_PD_DIS 0
+#define A3_PD_VDE 1
+#define A3_PD_VEN 2
+#define A3_PD_NR  3
+
+struct a3_pd {
+	struct generic_pm_domain genpd;
+	struct a3_scpsys *sys;
+	int (*on)(struct a3_scpsys *sys, int state);
+};
+
+static int a3_pd_power_on(struct generic_pm_domain *d)
+{
+	struct a3_pd *pd = container_of(d, struct a3_pd, genpd);
+	int ret;
+
+	mutex_lock(&pd->sys->lock);
+	ret = pd->on(pd->sys, STA_POWER_ON);
+	mutex_unlock(&pd->sys->lock);
+
+	pr_info("a3-scpsys: %s on -> %d\n", pd->genpd.name, ret);
+	return ret ? -EIO : 0;
+}
+
+static int a3_pd_power_off(struct generic_pm_domain *d)
+{
+	struct a3_pd *pd = container_of(d, struct a3_pd, genpd);
+	int ret;
+
+	mutex_lock(&pd->sys->lock);
+	ret = pd->on(pd->sys, STA_POWER_DOWN);
+	mutex_unlock(&pd->sys->lock);
+
+	return ret ? -EIO : 0;
+}
+
+static struct a3_pd a3_pds[A3_PD_NR] = {
+	[A3_PD_DIS] = { .genpd = { .name = "a3-scpsys-dis" }, .on = a3_mtcmos_dis },
+	[A3_PD_VDE] = { .genpd = { .name = "a3-scpsys-vde" }, .on = a3_mtcmos_vde },
+	[A3_PD_VEN] = { .genpd = { .name = "a3-scpsys-ven" }, .on = a3_mtcmos_ven },
+};
+
+static struct genpd_onecell_data a3_pd_onecell = { .num_domains = A3_PD_NR };
+
+static int a3_register_genpds(struct a3_scpsys *s)
+{
+	struct generic_pm_domain **domains;
+	int i, ret;
+
+	if (!of_find_property(s->dev->of_node, "#power-domain-cells", NULL)) {
+		dev_info(s->dev, "no #power-domain-cells in DT, genpds skipped\n");
+		return 0;
+	}
+
+	domains = devm_kcalloc(s->dev, A3_PD_NR, sizeof(*domains), GFP_KERNEL);
+	if (!domains)
+		return -ENOMEM;
+
+	for (i = 0; i < A3_PD_NR; i++) {
+		a3_pds[i].sys = s;
+		a3_pds[i].genpd.power_on = a3_pd_power_on;
+		a3_pds[i].genpd.power_off = a3_pd_power_off;
+		domains[i] = &a3_pds[i].genpd;
+	}
+
+	/* VDE and VEN sit inside DIS, so DIS is their parent */
+	pm_genpd_init(domains[A3_PD_DIS], NULL, false);
+	pm_genpd_init(domains[A3_PD_VDE], domains[A3_PD_DIS], false);
+	pm_genpd_init(domains[A3_PD_VEN], domains[A3_PD_DIS], false);
+
+	a3_pd_onecell.domains = domains;
+	ret = of_genpd_add_provider_onecell(s->dev->of_node, &a3_pd_onecell);
+	if (ret)
+		return ret;
+
+	dev_info(s->dev, "registered %d power domains (DIS, VDE, VEN)\n", A3_PD_NR);
+	return 0;
+}
+
 static int a3_scpsys_probe(struct platform_device *pdev)
 {
 	struct a3_scpsys *s;
@@ -548,6 +643,10 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 
 	a3_sys = s;
 	platform_set_drvdata(pdev, s);
+
+	ret = a3_register_genpds(s);
+	if (ret)
+		return ret;
 
 	dev_info(&pdev->dev,
 		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d)\n",

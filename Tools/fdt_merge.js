@@ -530,6 +530,51 @@ function wireWifiDmaClock(root) {
   return "wifi-dma index " + old + " -> 49 (CLK_IFR_CQ_DMA, mt6765 map)";
 }
 
+/*
+ * Give the scpsys node power-domain cells and point the video devices at them.
+ *
+ * The vendored codec driver powers VDEC with dev_pm_domain_attach() plus
+ * pm_runtime_get_sync() on its own device, so the device tree has to name a
+ * domain: a3-scpsys registers DIS/VDE/VEN as domains 0/1/2 when the node has
+ * #power-domain-cells. Without these properties the driver falls back to
+ * nothing and the block never leaves reset.
+ */
+function wireScpsysPowerDomains(root) {
+  const sys = find(root, "scpsys");
+  if (!sys) {
+    console.log("   scpsys node not found, power domains not wired");
+    return;
+  }
+
+  const cells = Buffer.alloc(4);
+  cells.writeUInt32BE(1, 0);
+  setProp(sys, "#power-domain-cells", cells);
+  const ph = phandleOf(sys);
+  if (!ph) {
+    console.log("   scpsys has no phandle, power domains not wired");
+    return;
+  }
+
+  /* 0 = DIS, 1 = VDE, 2 = VEN, matching a3-scpsys */
+  const vdec = find(root, "vdec_gcon");
+  if (vdec) {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(ph, 0);
+    b.writeUInt32BE(1, 4);
+    setProp(vdec, "power-domains", b);
+    console.log("   vdec_gcon -> power-domain 1 (VDE)");
+  }
+
+  const venc = find(root, "venc_gcon");
+  if (venc) {
+    const b = Buffer.alloc(8);
+    b.writeUInt32BE(ph, 0);
+    b.writeUInt32BE(2, 4);
+    setProp(venc, "power-domains", b);
+    console.log("   venc_gcon -> power-domain 2 (VEN)");
+  }
+}
+
 function main() {
   const [oursP, lkP, outP] = process.argv.slice(2);
   if (!oursP || !lkP || !outP) {
@@ -607,6 +652,7 @@ function main() {
   console.log(`emmc timing   : ${mmc}`);
   console.log(`emmc top base : ${mmctop}`);
   return 0;
+  wireScpsysPowerDomains(root);
 }
 
 process.exit(main());
