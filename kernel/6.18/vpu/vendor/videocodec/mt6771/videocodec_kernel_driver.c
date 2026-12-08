@@ -664,19 +664,23 @@ void vdec_power_on(void)
 #endif
 #endif
 
-	/* the power domain first: clocks inside it are only reachable when it is on */
+	/*
+	 * Both layers are needed, in this order: the power domain brings the block out
+	 * of its MTCMOS state, and the clock gates make the register bus answer at all.
+	 * An earlier version used the clocks only as a fallback when no domain could be
+	 * attached, which meant that as soon as the domain worked the VDEC clock gate
+	 * stayed closed and every register read back zero - the same symptom the whole
+	 * bring-up has been chasing. The T1100 port does it in exactly this order.
+	 */
 	ret = vcodec_vdec_genpd_get();
 	if (ret)
-		pr_info("[VCODEC] vdec_power_on: no VDEC genpd (%d), not touching clocks\n",
+		pr_info("[VCODEC] vdec_power_on: no VDEC genpd (%d), continuing with clocks\n",
 			ret);
 
-	if (ret) {
-		/* fall back to the clock-only path used before the domain existed */
-		VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
-		smi_bus_prepare_enable(SMI_LARB1, "VDEC");
-		VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
-		VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);
-	}
+	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
+	smi_bus_prepare_enable(SMI_LARB1, "VDEC");
+	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
+	VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);
 }
 
 #ifdef VCODEC_DEBUG_SYS
