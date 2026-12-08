@@ -29,15 +29,12 @@
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
-#include <linux/debugfs.h>
-#include <linux/fs.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/slab.h>
-#include <linux/uaccess.h>
 
 #include <dt-bindings/clock/mt6771-clk.h>
 
@@ -317,22 +314,25 @@ static int a3_vpu_run(void)
 	return 0;
 }
 
-static ssize_t a3_vpu_run_write(struct file *f, const char __user *buf,
-				size_t len, loff_t *off)
+/*
+ * Writable module parameter rather than a private debugfs file: the standard
+ * interface for "poke this driver" is /sys/module/<mod>/parameters/<name>, and
+ * it needs no debugfs mount, no custom path and no extra kernel config.
+ *
+ *     echo 1 | sudo tee /sys/module/a3-gcon/parameters/run
+ */
+static int a3_run_set(const char *val, const struct kernel_param *kp)
 {
 	a3_vpu_run();
-	return len;
+	return 0;
 }
 
-/*
- * No .llseek: 6.18 removed no_llseek and made the callback optional, defaulting
- * to no_llseek semantics. Setting it explicitly fails to build:
- *   error: no_llseek undeclared here; did you mean noop_llseek?
- */
-static const struct file_operations a3_vpu_fops = {
-	.write = a3_vpu_run_write,
-	.open = simple_open,
+static const struct kernel_param_ops a3_run_ops = {
+	.set = a3_run_set,
 };
+
+module_param_cb(run, &a3_run_ops, NULL, 0200);
+MODULE_PARM_DESC(run, "write anything to run the bring-up sequence and dump the video registers");
 
 static int __init a3_gcon_init(void)
 {
@@ -360,13 +360,6 @@ static int __init a3_gcon_init(void)
 			return ret;
 	} else {
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
-	}
-
-	{
-		struct dentry *d = debugfs_create_dir("a3-vpu", NULL);
-
-		if (!IS_ERR_OR_NULL(d))
-			debugfs_create_file("run", 0200, d, NULL, &a3_vpu_fops);
 	}
 
 	if (dump_regs) {
