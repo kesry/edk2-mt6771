@@ -256,7 +256,7 @@ err_unmap:
 	return ret;
 }
 
-static int a3_gcon_enable_all(void)
+int a3_gcon_enable_all(void)
 {
 	int i, ret;
 
@@ -267,6 +267,7 @@ static int a3_gcon_enable_all(void)
 	}
 	return 0;
 }
+EXPORT_SYMBOL_GPL(a3_gcon_enable_all);
 
 /*
  * Debugfs trigger that runs the whole bring-up in the order the vendor driver

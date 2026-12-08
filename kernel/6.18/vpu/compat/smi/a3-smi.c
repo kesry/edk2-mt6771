@@ -111,6 +111,24 @@ static void a3_dump_block(unsigned long phys, const char *what)
 /* defined below, but a3_smi_init() runs the bring-up test before it */
 s32 smi_bus_prepare_enable(const u32 id, const char *user);
 
+/*
+ * The vendor codec powers up with
+ *
+ *     clk MT_SCP_SYS_DIS        (power domain, a3-scpsys)
+ *     smi_bus_prepare_enable(SMI_LARB1, "VDEC")
+ *     clk MT_SCP_SYS_VDE
+ *     clk MT_CG_VDEC
+ *
+ * so this symbol is the natural place to make sure the parts that live in other
+ * modules are up: when the codec asks for a LARB, its power domain and its
+ * module clocks must already be on, otherwise the LARB is enabled into a block
+ * that has no clocks and every register reads zero. Doing it here means the
+ * vendored driver powers itself up correctly on its own, with no bring-up
+ * script, no debugfs trigger and no dependence on module load order.
+ */
+extern int a3_scpsys_power_on(void);
+extern int a3_gcon_enable_all(void);
+
 static struct a3_smi_dev *a3_smi[A3_SMI_LARB_NUM + 1];
 static DEFINE_MUTEX(a3_smi_lock);
 
@@ -221,6 +239,27 @@ s32 smi_bus_prepare_enable(const u32 id, const char *user)
 		return -ENODEV;
 
 	s = a3_smi[id];
+
+	/*
+	 * Pull up what the video blocks need before the LARB: domains first, then
+	 * the module clocks. symbol_get() keeps this module loadable when the other
+	 * two are absent (VPU-only boots, or before they have loaded).
+	 */
+	if (id <= 1 || id == 4) {
+		int (*scpsys_on)(void) = (int (*)(void))symbol_get(a3_scpsys_power_on);
+		int (*gcon_on)(void);
+
+		if (scpsys_on) {
+			scpsys_on();
+			symbol_put(a3_scpsys_power_on);
+		}
+
+		gcon_on = (int (*)(void))symbol_get(a3_gcon_enable_all);
+		if (gcon_on) {
+			gcon_on();
+			symbol_put(a3_gcon_enable_all);
+		}
+	}
 
 	mutex_lock(&a3_smi_lock);
 

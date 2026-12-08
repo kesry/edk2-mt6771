@@ -496,3 +496,29 @@ sudo busybox devmem 0x16020000 32   # ★ 期望非 0
 
 若这次仍为 0，下一个嫌疑才是复位序列（厂商 `venc_break()` @`:784` 的 `VENC_SW_HRST_N`(0xA8)/
 `VENC_SW_PAUSE`(0xAC)，以及 VDEC 侧 `VLD` 的 software reset @`:766`）。
+
+### 10.5 治本：把依赖链放进厂商自己的上电路径
+
+debugfs 的 `/sys/kernel/debug/a3-vpu/run` 只是**诊断工具**，不是修复。根因是厂商驱动的上电时序：
+
+```
+clk_prepare_enable(MT_SCP_SYS_DIS)          → 电源域（a3-scpsys）
+smi_bus_prepare_enable(SMI_LARB1, "VDEC")   → LARB（a3-smi）
+clk_prepare_enable(MT_SCP_SYS_VDE)
+clk_prepare_enable(MT_CG_VDEC)              → 模块时钟（a3-gcon）
+访问 VDEC 寄存器
+```
+
+`a3-smi` 提供的 `smi_bus_prepare_enable()` 正是厂商时序里的关键一环，**依赖必须在这里补齐**：
+当 codec 请求某个 LARB 时，它的电源域和模块时钟必须已经就绪，否则 LARB 被使能进一个没时钟的块，
+寄存器永远读 0。
+
+所以 `a3-smi` 的 `smi_bus_prepare_enable()` 现在会：
+
+1. `symbol_get(a3_scpsys_power_on)` → 给 DIS/VEN/VDE 上电
+2. `symbol_get(a3_gcon_enable_all)` → 打开 VDEC/VENC 门控
+3. 再开自己的 LARB 时钟 + 写 LARB 配置
+
+用 `symbol_get()` 而不是直接依赖，保证模块在对方不存在时也能加载（纯 VPU 场景、或加载更早）。
+结果：**vendored 编解码驱动自己就能按正确顺序上电**，不需要任何脚本、不需要 debugfs 触发、
+不依赖模块加载顺序。debugfs 触发保留为诊断入口。
