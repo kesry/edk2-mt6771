@@ -46,10 +46,42 @@
 #define OFF_VLD			0x21000u	/* 0x16021000 */
 #define OFF_VLD_SW_RST		0x21108u	/* VLD + 0x108, HAL ResetHW step 3/12 */
 
-struct hwlock_arg {
-	uint32_t drv_type;	/* VAL_DRIVER_TYPE_H264_DEC = 2, see val_types_public.h */
-	uint32_t reserved[15];
+/*
+ * struct VAL_HW_LOCK_T, copied field for field from
+ * vendor/videocodec/include/val_types_public.h:440. The first version of this
+ * tool guessed the layout and the ioctl came back -EFAULT.
+ *
+ * 	void *pvHandle;             handle, converted with pmem_user_v2p_video()
+ * 	unsigned int u4HandleSize;
+ * 	void *pvLock;
+ * 	unsigned int u4TimeoutMs;
+ * 	void *pvReserved;
+ * 	unsigned int u4ReservedSize;
+ * 	enum VAL_DRIVER_TYPE_T eDriverType;
+ * 	char bSecureInst;
+ *
+ * The trailing padding makes the buffer larger than any variant the kernel may
+ * be built with, so copy_from_user() can never run off the end of it.
+ */
+struct val_hw_lock {
+	void *pvHandle;
+	unsigned int u4HandleSize;
+	unsigned int pad0;
+	void *pvLock;
+	unsigned int u4TimeoutMs;
+	unsigned int pad1;
+	void *pvReserved;
+	unsigned int u4ReservedSize;
+	unsigned int eDriverType;
+	char bSecureInst;
+	char pad2[7];
 };
+
+/* val_types_public.h:91-97: NONE=0, MP4_ENC, MP4_DEC, H263_ENC, H263_DEC,
+ * H264_ENC, H264_DEC -> the decoder is 6, not 2. */
+#define VAL_DRIVER_TYPE_H264_DEC	6
+
+#define VCODEC_INITHWLOCK	0x40044d20u
 
 static void dump(const char *tag, volatile uint32_t *p, int n)
 {
@@ -63,7 +95,7 @@ static void dump(const char *tag, volatile uint32_t *p, int n)
 
 int main(void)
 {
-	struct hwlock_arg arg;
+	struct val_hw_lock arg;
 	volatile uint32_t *reg;
 	int fd, ret;
 
@@ -87,8 +119,17 @@ int main(void)
 	dump("vld  ", reg + OFF_VLD / 4, 8);
 
 	/* this is what powers the block: pm_runtime_get_sync() inside the driver */
+	/* the vendor HAL initialises the HW lock first (libvcodec_utility.so) */
+	ret = ioctl(fd, VCODEC_INITHWLOCK, &arg);
+	printf("== ioctl(VCODEC_INITHWLOCK) = %d (%s)\n", ret,
+	       ret ? strerror(errno) : "ok");
+
 	memset(&arg, 0, sizeof(arg));
-	arg.drv_type = 2;	/* H264 decoder */
+	arg.pvHandle = (void *)reg;	/* user VA of the mapped window */
+	arg.u4HandleSize = VDEC_REGION;
+	arg.u4TimeoutMs = 1000;
+	arg.eDriverType = VAL_DRIVER_TYPE_H264_DEC;
+	arg.bSecureInst = 0;
 	ret = ioctl(fd, VCODEC_LOCKHW, &arg);
 	printf("== ioctl(VCODEC_LOCKHW) = %d (%s)\n", ret,
 	       ret ? strerror(errno) : "ok");
