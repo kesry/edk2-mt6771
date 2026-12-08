@@ -34,6 +34,13 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <sys/syscall.h>
+
+#ifndef SYS_gettid
+#define SYS_gettid __NR_gettid
+#endif
+static long gettid_arg(void) { return syscall(SYS_gettid); }
+
 #define VCODEC_LOCKHW		0x40044d0du
 #define VCODEC_UNLOCKHW		0x40044d33u
 
@@ -82,6 +89,7 @@ struct val_hw_lock {
 #define VAL_DRIVER_TYPE_H264_DEC	6
 
 #define VCODEC_INITHWLOCK	0x40044d20u
+#define VCODEC_SET_THREAD_ID	0x40044d24u
 
 static void dump(const char *tag, volatile uint32_t *p, int n)
 {
@@ -119,6 +127,19 @@ int main(void)
 	dump("vld  ", reg + OFF_VLD / 4, 8);
 
 	/* this is what powers the block: pm_runtime_get_sync() inside the driver */
+	/*
+	 * The vendor HAL tells the driver which thread owns the hardware before it
+	 * locks it: libvcodec_utility.so calls VCODEC_SET_THREAD_ID from
+	 * eVideoVcodecSetThreadID, and vcodec_lockhw() serialises on a wait queue
+	 * whose wake-up depends on that bookkeeping.
+	 */
+	{
+		unsigned int tid = (unsigned int)gettid_arg();
+		ret = ioctl(fd, VCODEC_SET_THREAD_ID, &tid);
+		printf("== ioctl(VCODEC_SET_THREAD_ID) = %d (%s)\n", ret,
+		       ret ? strerror(errno) : "ok");
+	}
+
 	/* the vendor HAL initialises the HW lock first (libvcodec_utility.so) */
 	ret = ioctl(fd, VCODEC_INITHWLOCK, &arg);
 	printf("== ioctl(VCODEC_INITHWLOCK) = %d (%s)\n", ret,
@@ -131,8 +152,16 @@ int main(void)
 	arg.eDriverType = VAL_DRIVER_TYPE_H264_DEC;
 	arg.bSecureInst = 0;
 	ret = ioctl(fd, VCODEC_LOCKHW, &arg);
-	printf("== ioctl(VCODEC_LOCKHW) = %d (%s)\n", ret,
-	       ret ? strerror(errno) : "ok");
+	/*
+	 * The driver returns enum VAL_RESULT_T values, not -errno: 255 is
+	 * VAL_RESULT_INVALID_ISR, which eVideoWaitEvent() produces on a timeout
+	 * (val.c), so a 255 here means the HW lock wait timed out and the block was
+	 * never powered - not that the call was malformed.
+	 */
+	printf("== ioctl(VCODEC_LOCKHW) = %d%s\n", ret,
+	       ret == 0 ? " (ok)" :
+	       ret == 255 ? " (VAL_RESULT_INVALID_ISR: wait timed out, block not powered)" :
+	       " (unexpected)");
 
 	printf("== after LOCKHW\n");
 	dump("gcon ", reg + OFF_GCON / 4, 8);
