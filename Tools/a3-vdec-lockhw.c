@@ -41,6 +41,34 @@
 #endif
 static long gettid_arg(void) { return syscall(SYS_gettid); }
 
+
+/*
+ * Non-cache buffer round trip.
+ *
+ * struct VAL_MEMORY_T from val_types_public.h: enough of it to ask for a buffer and
+ * read back the physical address the driver hands out. The kernel side of this was
+ * an empty case until now, so this call is also how we find out whether the
+ * allocator works at all.
+ */
+#define VCODEC_ALLOC_NON_CACHE_BUFFER 0x40044d22u
+#define VCODEC_FREE_NON_CACHE_BUFFER  0x40044d23u
+
+struct val_memory {
+	uint32_t u4MemSign;
+	uint32_t eMemType;
+	uint64_t u4MemSize;
+	uint64_t pvMemVa;
+	uint64_t pvMemPa;
+	uint32_t eAlignment;
+	uint32_t pad0;
+	uint64_t pvAlignMemVa;
+	uint64_t pvAlignMemPa;
+	uint32_t eMemCodec;
+	uint32_t i4IonShareFd;
+	uint64_t pIonBufhandle;
+	uint64_t tail[6];
+};
+
 #define VCODEC_LOCKHW		0x40044d0du
 #define VCODEC_UNLOCKHW		0x40044d33u
 
@@ -268,6 +296,27 @@ int main(void)
 		printf("== verdict: %s\n", alive ?
 		       "BUS ALIVE - the block accepted and kept the writes" :
 		       "write did not survive");
+	}
+
+
+	/* ask the driver for a non-cache buffer and read back its physical address */
+	{
+		struct val_memory mem;
+
+		memset(&mem, 0, sizeof(mem));
+		mem.u4MemSize = 1 << 20;
+		ret = ioctl(fd, VCODEC_ALLOC_NON_CACHE_BUFFER, &mem);
+		printf("== ioctl(ALLOC_NON_CACHE_BUFFER 1 MiB) = %d", ret);
+		if (!ret)
+			printf(" va=%llx pa=%llx",
+			       (unsigned long long)mem.pvMemVa,
+			       (unsigned long long)mem.pvMemPa);
+		printf("\n");
+
+		if (!ret) {
+			ret = ioctl(fd, VCODEC_FREE_NON_CACHE_BUFFER, &mem);
+			printf("== ioctl(FREE_NON_CACHE_BUFFER) = %d\n", ret);
+		}
 	}
 
 	ioctl(fd, VCODEC_UNLOCKHW, &arg);
