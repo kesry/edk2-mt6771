@@ -549,32 +549,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One artifact per image FILE, not per flavour: a download must be exactly
+          # one image. Bundling .img and .simg in the same artifact meant pulling
+          # both when only the sparse one is wanted (that is what fastboot takes).
           - flavor: fnnas
             script: Tools/build-rootfs-uefi.sh
             out: out-rootfs
             max_mb: ""
-            artifact: rootfs-uefi
+            image: a3-rootfs-uefi
             cache_path: out-rootfs/a3-rootfs-uefi.simg
-            files: |
-              out-rootfs/a3-rootfs-uefi.simg
           - flavor: debian
             script: Tools/build-rootfs-debian.sh
             out: out-rootfs
             max_mb: "800"
-            artifact: rootfs-debian
+            image: a3-rootfs-debian
             cache_path: out-rootfs/a3-rootfs-debian.*
-            files: |
-              out-rootfs/a3-rootfs-debian.img
-              out-rootfs/a3-rootfs-debian.simg
           - flavor: alpine
             script: Tools/build-rootfs-alpine.sh
             out: out-rootfs
             max_mb: "300"
-            artifact: rootfs-alpine
+            image: a3-rootfs-alpine
             cache_path: out-rootfs/a3-rootfs-alpine.*
-            files: |
-              out-rootfs/a3-rootfs-alpine.img
-              out-rootfs/a3-rootfs-alpine.simg
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -653,7 +648,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ matrix.cache_path }}
-          key: rootfs-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh') }}
+          # v2: the artifact layout changed (one file per artifact instead of a
+          # bundle), and the upload steps are skipped on a cache hit. Without a
+          # new key the next run would restore the images from cache and upload
+          # nothing, leaving the old bundled artifacts as the only download.
+          key: rootfs-v2-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh') }}
 
       - name: Build rootfs (${{ matrix.flavor }})
         if: steps.rcache.outputs.cache-hit != 'true'
@@ -684,10 +683,25 @@ jobs:
       # Only upload when the image was actually rebuilt: a cache hit means an
       # earlier run already published exactly these bytes, and a 1.9 GB
       # artifact on every run is pure waste.
-      - name: Upload rootfs images (${{ matrix.flavor }})
+      #
+      # The raw .img and the sparse .simg go up as separate artifacts, so one
+      # download is one image file instead of a bundle of two. fastboot wants
+      # the .simg, dd/balenaEtcher want the .img, and nobody should have to pull
+      # both. fnOS produces only a .simg (its builder drops the raw image once
+      # the conversion succeeds), so its .img step matches nothing and is
+      # skipped rather than failing.
+      - name: Upload .simg (${{ matrix.flavor }})
         if: steps.rcache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-${{ github.run_number }}
-          path: ${{ matrix.files }}
+          name: ${{ matrix.image }}-simg-${{ github.run_number }}
+          path: ${{ matrix.out }}/${{ matrix.image }}.simg
           if-no-files-found: error
+
+      - name: Upload .img (${{ matrix.flavor }})
+        if: steps.rcache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image }}-img-${{ github.run_number }}
+          path: ${{ matrix.out }}/${{ matrix.image }}.img
+          if-no-files-found: ignore
