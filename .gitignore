@@ -39,3 +39,8 @@ __pycache__/
 
 # build outputs of Tools/mk-wifi-userspace.sh
 out/
+
+# Rootfs image builders (Tools/build-rootfs-{debian,alpine}.sh and the fnOS one).
+# Each unpacks a full distribution tree and writes multi-hundred-MB images.
+/out-rootfs/
+/work-rootfs*/

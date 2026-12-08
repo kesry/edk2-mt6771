@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Build a flashable Debian rootfs (ext4 .img + Android sparse .simg) for the
+# OPPO A3 (MT6771) that boots through this UEFI firmware.
+#
+# The image is deliberately small: it exists to bring the phone up with a
+# working shell, SSH, NTP, WiFi and the USB RNDIS/ACM gadget, not to be a
+# desktop. Everything else is left for the user to install on the device.
+#
+# Pipeline:
+#   1. take an arm64 Debian base rootfs (docker export of debian:<suite>,
+#      falling back to debootstrap when there is no docker daemon)
+#   2. install the package set through qemu-user-static - no binfmt_misc
+#      registration needed, which is what makes this work on a stock runner
+#   3. configure: fstab, hostname, root login, sshd, chrony, dhcpcd, console,
+#      USB gadget
+#   4. install the kernel bundle with --init=systemd
+#   5. pack ext4 and convert to a sparse image
+#
+# Env:
+#   SUITE        Debian suite            (default trixie)
+#   WORK         scratch dir             (default $PWD/work-rootfs-debian)
+#   OUT          output dir              (default $PWD/out-rootfs)
+#   KERNEL_BUNDLE prebuilt a3-kernel-boot.tar.gz
+#   IMG_MAX_MB   soft cap on image size  (default 800)
+#   ROOT_PASSWORD root password          (default a3)
+set -euo pipefail
+
+SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$SELF_ROOT/Tools/rootfs-lib.sh"
+
+SUITE=${SUITE:-trixie}
+WORK=${WORK:-$PWD/work-rootfs-debian}
+OUT=${OUT:-$PWD/out-rootfs}
+KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
+IMG_MAX_MB=${IMG_MAX_MB:-800}
+ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
+
+# Core packages: without any of these the image does not boot or cannot be
+# reached, so a failure here must fail the build.
+CORE_PKGS="systemd systemd-sysv udev kmod e2fsprogs util-linux iproute2 iputils-ping
+  openssh-server dbus ca-certificates chrony wpasupplicant iw rfkill usbutils"
+
+# Convenience packages. A mirror hiccup should not lose the whole image.
+EXTRA_PKGS="curl wget dhcpcd-base sudo nano less strace lsof htop"
+
+rfs_require_root
+rfs_require_cmd tar gzip truncate mke2fs e2fsck qemu-aarch64-static
+
+ROOT=$WORK/rootfs
+rm -rf "$ROOT"
+mkdir -p "$ROOT" "$OUT" "$WORK"
+
+cleanup() { rfs_umount_pseudo "$ROOT" || true; }
+trap cleanup EXIT
+
+# ---------------------------------------------------------------------------
+# 1. base rootfs
+# ---------------------------------------------------------------------------
+rfs_log "fetching the Debian $SUITE arm64 base rootfs"
+
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    rfs_log "using docker export of debian:$SUITE"
+    # --platform only selects the image variant; the container is created and
+    # exported, never run, so no emulation is involved at this step.
+    docker pull --platform linux/arm64 "debian:$SUITE" >/dev/null
+    cid=$(docker create --platform linux/arm64 "debian:$SUITE" true)
+    docker export "$cid" | tar -C "$ROOT" -xpf -
+    docker rm -f "$cid" >/dev/null
+else
+    rfs_warn "no usable docker daemon; falling back to debootstrap"
+    rfs_require_cmd debootstrap
+    debootstrap --arch=arm64 --variant=minbase --foreign "$SUITE" "$ROOT" \
+        "http://deb.debian.org/debian" >/dev/null
+    install -m 0755 /usr/bin/qemu-aarch64-static "$ROOT/usr/bin/qemu-aarch64-static"
+    chroot "$ROOT" /usr/bin/qemu-aarch64-static /debootstrap/debootstrap --second-stage >/dev/null
+fi
+
+[ -x "$ROOT/usr/bin/apt-get" ] || rfs_die "the base rootfs has no apt-get - extraction failed"
+
+# ---------------------------------------------------------------------------
+# 2. packages
+# ---------------------------------------------------------------------------
+rfs_mount_pseudo "$ROOT"
+
+# Keep maintainer scripts from trying to start daemons: there is no init
+# running in the chroot, and a hung systemd unit turns into a hung CI job.
+printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"
+chmod 0755 "$ROOT/usr/sbin/policy-rc.d"
+
+rfs_log "apt-get update"
+rfs_chroot "$ROOT" /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq'
+
+rfs_log "installing the core package set"
+# shellcheck disable=SC2086
+rfs_chroot "$ROOT" /bin/sh -c \
+    "export DEBIAN_FRONTEND=noninteractive; apt-get install -y --no-install-recommends $CORE_PKGS"
+
+rfs_log "installing the convenience package set"
+# shellcheck disable=SC2086
+rfs_chroot "$ROOT" /bin/sh -c \
+    "export DEBIAN_FRONTEND=noninteractive; apt-get install -y --no-install-recommends $EXTRA_PKGS" \
+    || rfs_warn "some convenience packages failed to install; the image is still usable"
+
+rm -f "$ROOT/usr/sbin/policy-rc.d"
+rfs_umount_pseudo "$ROOT"
+
+# ---------------------------------------------------------------------------
+# 3. configuration
+# ---------------------------------------------------------------------------
+rfs_log "configuring the base system"
+
+echo "a3-debian" > "$ROOT/etc/hostname"
+cat > "$ROOT/etc/hosts" <<'EOF'
+127.0.0.1   localhost
+127.0.1.1   a3-debian
+::1         localhost ip6-localhost
+EOF
+
+# configfs carries the USB gadget; the kernel does not mount it by itself.
+# The root line is a placeholder: GRUB passes root=PARTUUID=... on the kernel
+# command line, and the kernel has already mounted / by the time fstab is read.
+# /dev/root resolves to that mount; it must NOT be replaced with a device path,
+# which would tie the image to one partition layout.
+cat > "$ROOT/etc/fstab" <<'EOF'
+# <file system> <mount point>   <type>  <options>       <dump>  <pass>
+/dev/root       /               ext4    defaults,noatime 0       1
+proc            /proc           proc    defaults        0       0
+sysfs           /sys            sysfs   defaults        0       0
+devpts          /dev/pts        devpts  gid=5,mode=620  0       0
+tmpfs           /tmp            tmpfs   defaults        0       0
+tmpfs           /run            tmpfs   mode=755,noatime 0      0
+configfs        /sys/kernel/config configfs defaults     0       0
+EOF
+
+# Root login. This image is a bring-up target reached over USB or WiFi, so a
+# password is set and SSH root login allowed; change it on first use.
+echo "root:$ROOT_PASSWORD" | chroot "$ROOT" /usr/bin/qemu-aarch64-static /usr/sbin/chpasswd
+
+mkdir -p "$ROOT/etc/ssh/sshd_config.d"
+cat > "$ROOT/etc/ssh/sshd_config.d/10-a3.conf" <<'EOF'
+PermitRootLogin yes
+PasswordAuthentication yes
+EOF
+
+# dhcpcd brings up wlan0 once wpa_supplicant associates, and usb0 when the
+# gadget has carrier. Static address for the gadget link matches the fnOS image
+# so the host side keeps the same address across a reflash.
+cat > "$ROOT/etc/dhcpcd.conf" <<'EOF'
+# wlan0 is handled by wpa_supplicant + dhcpcd.
+interface usb0
+static ip_address=10.42.1.2/24
+nogateway
+nohook wpa_supplicant
+EOF
+
+rfs_console_systemd "$ROOT"
+
+install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
+rfs_gadget_systemd "$ROOT"
+
+# Keep the image from trying to fsck itself into a prompt on every boot.
+mkdir -p "$ROOT/etc/systemd/system"
+ln -sf /dev/null "$ROOT/etc/systemd/system/systemd-fsck-root.service" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# 4. kernel
+# ---------------------------------------------------------------------------
+rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" systemd
+
+# ---------------------------------------------------------------------------
+# 5. pack
+# ---------------------------------------------------------------------------
+rfs_verify "$ROOT"
+rfs_pack "$ROOT" "$OUT" "a3-rootfs-debian" "a3-debian" "$IMG_MAX_MB" 1
+
+rfs_log "done: $OUT/a3-rootfs-debian.img and .simg"
