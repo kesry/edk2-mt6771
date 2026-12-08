@@ -99,6 +99,9 @@ jobs:
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             python3 python3-pip make git curl ca-certificates \
             uuid-dev libssl-dev llvm clang iasl mono-complete ca-certificates-mono
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
       # Debug tools are built here because this job already installs the aarch64
       # cross compiler and the target libc headers; a separate job would repeat a
@@ -118,9 +121,6 @@ jobs:
           name: a3-tools-${{ github.run_number }}
           path: out-tools/
           if-no-files-found: error
-          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
-            android-sdk-libsparse-utils \
-            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
       - name: Verify pinned EDK2 submodules
         run: |
