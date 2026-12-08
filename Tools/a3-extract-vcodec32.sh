@@ -57,9 +57,10 @@ done
 
 echo "== 32-bit bionic runtime (system.img)"
 for f in \
-  /system/lib/libc.so \
-  /system/lib/libm.so \
-  /system/lib/libdl.so \
+  /system/apex/com.android.runtime.release/lib/bionic/libc.so \
+  /system/apex/com.android.runtime.release/lib/bionic/libm.so \
+  /system/apex/com.android.runtime.release/lib/bionic/libdl.so \
+  /system/apex/com.android.runtime.release/bin/linker \
   /system/lib/liblog.so \
   /system/lib/libcutils.so \
   /system/lib/libutils.so \
