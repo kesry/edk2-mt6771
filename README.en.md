@@ -149,6 +149,85 @@ See [docs/boot-flow.md](docs/boot-flow.md).
 
 ---
 
+## Restoring an existing storage pool after a reflash
+
+**Symptom**: you reflashed only the userdata (system) partition. The data on `/vol1` is
+still there, but fnOS shows no storage, or the WebUI refuses to create a pool with
+"mount point already exists".
+
+**Cause**: fnOS puts the data volume on `RAID → LVM(trim_*) → ext4`. Reflashing replaces
+only the system partition, so the data partition and its LVM metadata survive - but:
+
+1. `/etc` is brand new, so the fnOS database has no record of any storage pool;
+2. the logical volume is left **deactivated**, so `/vol1` does not exist at all;
+3. if udev also missed the md array, `vgs` cannot even see the volume group.
+
+**Fix**: run [`Tools/a3-fix-vol1.sh`](Tools/a3-fix-vol1.sh) as root on the device.
+
+```sh
+# copy it over (USB serial ttyGS0 / SSH / a USB stick), then:
+sh a3-fix-vol1.sh
+```
+
+The script does five things and **never formats anything**:
+
+| Step | What it does |
+|---|---|
+| 1 | installs `/usr/local/sbin/a3-vol1-mount`, the single implementation of volume management |
+| 2 | assembles the md array → rescans LVM → `vgchange -ay` → **probes the filesystem type** → mounts on `/vol1` |
+| 3 | installs and enables `a3-vol1-mount.service` so the same steps run on every boot |
+| 4 | triggers the ACL shim so `system.trim_acl` works immediately |
+| 5 | recreates missing home directories (a reflash rewrites `/etc/passwd`) |
+
+On success `ls /vol1` shows the old data. If the WebUI still complains:
+
+```sh
+systemctl stop trim_main && systemctl start trim_main
+```
+
+### Manual triage
+
+On failure the script prints the full `mdstat` / `pvs` / `vgs` / `lvs` / `lsblk` state.
+Check, in this order:
+
+```sh
+cat /proc/mdstat          # is the array assembled?
+vgs; lvs                  # are the volume group and logical volume there?
+blkid /dev/trim_*/0       # which filesystem?
+dmesg | tail -30          # why the mount actually failed
+```
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| no `md*` in `/proc/mdstat` | RAID not assembled | `mdadm --assemble --scan` |
+| `vgs` empty | PV invisible (array down, or disk detached) | fix the row above first |
+| VG but no LV | LVM metadata trouble | inspect `lvs`, `vgcfgrestore` as a last resort |
+| `Unknown parameter 'trimacl'` | compatibility layer not active | see below |
+| `bad superblock` | filesystem damage | `e2fsck -n` for a read-only check first |
+
+`trimacl` is a fnOS-private mount option (`CONFIG_FS_TRIM_ACL`). A mainline kernel does
+not recognise it and **refuses the mount outright**. The compatibility layer is a boot
+script, `a3-fnnas-fixes`, that replaces `/usr/bin/mount` with a wrapper filtering the
+option. Verify it is in place:
+
+```sh
+ls -l /usr/bin/mount /usr/bin/mount.orig     # both should exist
+head -3 /usr/bin/mount                        # a script, not an ELF binary
+```
+
+### Why the image ships no volume unit
+
+The image deliberately contains **no volume-management unit**. Whether `/vol1` exists
+depends on the user's own data partition, and a rootfs that activates LVM groups and
+mounts volumes on its own races the fnOS storage manager - which then reports the mount
+point as occupied and refuses to adopt the pool.
+
+The image ships only `a3-trimacl-shim.path`, which applies the ACL compatibility layer
+the moment `/vol1` appears - whether it was mounted at boot, created later from the
+WebUI, or restored by `a3-fix-vol1.sh`.
+
+---
+
 ## Documentation index
 
 | Topic | Document |

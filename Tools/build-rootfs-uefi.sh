@@ -106,58 +106,48 @@ fi
 rm -f "$ROOT/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
-# 2c. stop the trim_acl_shim restart loop
+# 2c. trim_acl_shim: apply it when /vol1 appears, never restart-loop
 #
 # The shim patches the superblock of the volume it is told to serve. On a
 # fresh install that path (/vol1) does not exist yet, the module fails with
 # 'kern_path(/vol1) failed: -2' and insmod returns an error, so the unit
-# restarts every 5 seconds - the journal showed the counter past 15 while the
-# system was already struggling. Gate it on the mount point actually being
-# there and let it fail once instead of looping.
+# restarted every 5 seconds - the journal showed the counter past 15 while the
+# system was already struggling.
+#
+# The image deliberately ships NO volume-mount unit. Whether /vol1 exists
+# depends on the user's own data partition, and a rootfs that activates LVM
+# groups and mounts volumes on its own fights the fnOS storage manager (which
+# then reports "mount point already exists" and refuses to adopt the pool).
+# Bringing an existing pool back after a reinstall is Tools/a3-fix-vol1.sh's
+# job, and it installs its own unit when it does so.
+#
+# What the image does ship is a path unit, so the shim is applied whenever
+# /vol1 appears - at boot, after the WebUI creates a pool, or after the repair
+# script mounts an existing one. That ordering is what makes the ACL layer work
+# in all three cases instead of only the one the old boot-time unit covered.
 # ---------------------------------------------------------------------------
-# The data volume service is shipped in the image so ordering works out of the
-# box, even before the post-install repair script has run.
-cat > "$ROOT/etc/systemd/system/a3-vol1-mount.service" <<'VOLUNIT'
-[Unit]
-Description=A3: activate the fnOS volume group and mount /vol1
-After=local-fs-pre.target
-Before=trim_main.service local-fs.target a3-trimacl-shim.service
-Wants=local-fs-pre.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-# This unit runs before sysinit.target: if any step blocks, boot never
-# completes. A blocking write to /dev/wmtWifi did exactly that once. Every
-# step is therefore bounded twice - timeout(1) around it, and systemd below.
-TimeoutStartSec=40s
-TimeoutStopSec=10s
-# No-op on a fresh install where the data volume does not exist yet.
-ExecStart=/bin/sh -c 'VG=$(vgs --noheadings -o vg_name 2>/dev/null | tr -d " " | grep -E "^trim_" | head -1) || true; if [ -n "$VG" ]; then vgchange -ay "$VG"; mkdir -p /vol1; mountpoint -q /vol1 || mount -t ext4 "/dev/$VG/0" /vol1 || true; fi'
-ExecStop=/bin/sh -c 'mountpoint -q /vol1 && umount /vol1 || true'
-
-[Install]
-WantedBy=multi-user.target
-VOLUNIT
-ln -sf /etc/systemd/system/a3-vol1-mount.service \
-  "$ROOT/etc/systemd/system/multi-user.target.wants/a3-vol1-mount.service"
-
-# trim_acl_shim patches the superblock of /vol1, so it must run AFTER that mount.
-# Keeping ConditionPathIsMountPoint is fine once the ordering is right: systemd
-# evaluates conditions after the After= dependencies have been satisfied.
 SHIMUNIT="$ROOT/etc/systemd/system/a3-trimacl-shim.service"
 if [ -f "$SHIMUNIT" ]; then
   sed -i 's/^Restart=.*/Restart=no/' "$SHIMUNIT"
   grep -q 'ConditionPathIsMountPoint' "$SHIMUNIT" || \
     sed -i '/^\[Unit\]/a ConditionPathIsMountPoint=/vol1' "$SHIMUNIT"
-  DROPIN="$ROOT/etc/systemd/system/a3-trimacl-shim.service.d"
-  mkdir -p "$DROPIN"
-  cat > "$DROPIN/a3-order.conf" <<'SHIMORDER'
+
+  cat > "$ROOT/etc/systemd/system/a3-trimacl-shim.path" <<'SHIMPATH'
 [Unit]
-After=a3-vol1-mount.service
-Wants=a3-vol1-mount.service
-SHIMORDER
-  echo "== a3-trimacl-shim: waits for /vol1, no restart loop =="
+Description=A3: apply trim_acl_shim as soon as /vol1 is mounted
+
+[Path]
+# Fires whenever the mount point appears, which covers every way the data
+# volume can come up: at boot, created later from the WebUI, or mounted by
+# Tools/a3-fix-vol1.sh after a reinstall.
+PathIsMountPoint=/vol1
+
+[Install]
+WantedBy=multi-user.target
+SHIMPATH
+  ln -sf /etc/systemd/system/a3-trimacl-shim.path \
+    "$ROOT/etc/systemd/system/multi-user.target.wants/a3-trimacl-shim.path"
+  echo "== a3-trimacl-shim: applied when /vol1 appears, no restart loop =="
 fi
 
 # ---------------------------------------------------------------------------

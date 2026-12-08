@@ -152,6 +152,81 @@ CI 里每个 job 各自上传 artifact：`mt6771-uefi-<n>`、`boot-uefi-<n>`、`
 
 ---
 
+## 重刷系统后恢复旧存储池
+
+**场景**：只重刷了 userdata（系统）分区，`/vol1` 上的数据还在，但进系统后飞牛看不到存储空间，
+或者 WebUI 报「挂载点已存在」，拒绝创建存储池。
+
+**原因**：飞牛把数据卷放在 `RAID → LVM(trim_*) → ext4` 上。重刷只换了系统分区，
+数据分区和它的 LVM 元数据都还在，但：
+
+1. 重刷后 `/etc` 是全新的，飞牛数据库里没有任何存储池记录；
+2. 逻辑卷处于**未激活**状态，`/vol1` 根本不存在；
+3. 如果 md 阵列也没被 udev 自动组装，`vgs` 连卷组都看不到。
+
+**修复**：在设备上以 root 执行 [`Tools/a3-fix-vol1.sh`](Tools/a3-fix-vol1.sh)。
+
+```sh
+# 1. 把脚本传到设备（USB 串口 ttyGS0 / SSH / U 盘均可）
+# 2. 以 root 执行
+sh a3-fix-vol1.sh
+```
+
+脚本会按顺序做五件事，**全程不格式化任何东西**：
+
+| 步骤 | 做什么 |
+|---|---|
+| 1 | 装 `/usr/local/sbin/a3-vol1-mount`（卷管理的唯一实现） |
+| 2 | 组装 md 阵列 → 重扫 LVM → `vgchange -ay` → **探测文件系统类型** → 挂到 `/vol1` |
+| 3 | 装并启用 `a3-vol1-mount.service`，让开机自动执行同样步骤 |
+| 4 | 触发 ACL shim，让 `system.trim_acl` 立刻生效 |
+| 5 | 补建丢失的家目录（重刷会重写 `/etc/passwd`） |
+
+成功后 `ls /vol1` 应能看到旧数据。若 WebUI 仍报挂载点冲突：
+
+```sh
+systemctl stop trim_main && systemctl start trim_main
+```
+
+### 手动排查
+
+如果脚本失败，它会打印 `mdstat` / `pvs` / `vgs` / `lvs` / `lsblk` 的完整状态。按这个顺序看：
+
+```sh
+cat /proc/mdstat          # 阵列有没有组装起来
+vgs; lvs                  # 卷组/逻辑卷在不在
+blkid /dev/trim_*/0       # 文件系统类型
+dmesg | tail -30          # 挂载失败的真正原因
+```
+
+| 现象 | 含义 | 处理 |
+|---|---|---|
+| `/proc/mdstat` 里没有 `md*` | RAID 没组装 | `mdadm --assemble --scan` |
+| `vgs` 为空 | PV 不可见（阵列没起来，或数据盘没接上） | 先解决上一条 |
+| 有 VG 没 LV | LVM 元数据异常 | `lvs` 细查，必要时 `vgcfgrestore` |
+| `mount` 报 `Unknown parameter 'trimacl'` | 兼容层没生效 | 见下 |
+| `mount` 报 `bad superblock` | 文件系统损坏 | `e2fsck -n` 先只读检查 |
+
+`trimacl` 是飞牛私有挂载参数（`CONFIG_FS_TRIM_ACL`），主线内核不认，会**直接拒绝挂载**。
+兼容方式是开机脚本 `a3-fnnas-fixes` 把 `/usr/bin/mount` 换成过滤该参数的 wrapper。
+确认它在位：
+
+```sh
+ls -l /usr/bin/mount /usr/bin/mount.orig     # 两个都应存在
+head -3 /usr/bin/mount                        # 应是过滤脚本，不是 ELF
+```
+
+### 关于镜像本身
+
+镜像**故意不预置任何卷管理单元**。`/vol1` 存不存在取决于用户自己的数据分区，
+一个会自己激活 LVM、自己挂载卷的 rootfs 会和飞牛存储管理器抢动作
+（结果就是它认为挂载点被占用，从而拒绝接管存储池）。
+
+镜像只预置 `a3-trimacl-shim.path`：`/vol1` 一出现就应用 ACL 兼容层——
+无论它是开机挂上的、WebUI 新建的，还是重刷后用 `a3-fix-vol1.sh` 恢复的。
+
+---
+
 ## 文档索引
 
 | 主题 | 文档 |
