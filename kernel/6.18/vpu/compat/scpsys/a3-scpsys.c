@@ -549,10 +549,18 @@ static int a3_register_genpds(struct a3_scpsys *s)
 		domains[i] = &a3_pds[i].genpd;
 	}
 
-	/* VDE and VEN sit inside DIS, so DIS is their parent */
+	/* 6.18 pm_genpd_init() takes a governor, not a parent domain: the second
+	 * argument is struct dev_power_governor *, so passing a domain here is a type
+	 * error. Parent/child linkage goes through pm_genpd_add_subdomain() after
+	 * initialisation, which is also the only supported way to do it.
+	 */
 	pm_genpd_init(domains[A3_PD_DIS], NULL, false);
-	pm_genpd_init(domains[A3_PD_VDE], domains[A3_PD_DIS], false);
-	pm_genpd_init(domains[A3_PD_VEN], domains[A3_PD_DIS], false);
+	pm_genpd_init(domains[A3_PD_VDE], NULL, false);
+	pm_genpd_init(domains[A3_PD_VEN], NULL, false);
+
+	/* VDE and VEN sit inside DIS */
+	pm_genpd_add_subdomain(domains[A3_PD_DIS], domains[A3_PD_VDE]);
+	pm_genpd_add_subdomain(domains[A3_PD_DIS], domains[A3_PD_VEN]);
 
 	a3_pd_onecell.domains = domains;
 	ret = of_genpd_add_provider_onecell(s->dev->of_node, &a3_pd_onecell);

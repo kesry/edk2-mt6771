@@ -567,7 +567,10 @@ static int vcodec_vdec_genpd_get(void)
 	dev = &vcodec_pdev->dev;
 
 	if (!dev->pm_domain) {
-		ret = dev_pm_domain_attach(dev, true);
+		/* 6.18 changed the second argument from a bool power_on to u32 flags;
+		 * PD_FLAG_NO_DEV_LINK stops the PM core creating a device link for a
+		 * domain we power explicitly right below. */
+		ret = dev_pm_domain_attach(dev, PD_FLAG_NO_DEV_LINK);
 		if (ret) {
 			pr_info("[VCODEC] VDEC genpd attach failed %d\n", ret);
 			return ret;
