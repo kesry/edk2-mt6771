@@ -28,16 +28,16 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/debugfs.h>
 #include <linux/fs.h>
-#include <linux/module.h>
-#include <linux/uaccess.h>
-#include <linux/clk-provider.h>
 #include <linux/io.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/slab.h>
+#include <linux/uaccess.h>
 
 #include <dt-bindings/clock/mt6771-clk.h>
 
@@ -324,10 +324,14 @@ static ssize_t a3_vpu_run_write(struct file *f, const char __user *buf,
 	return len;
 }
 
+/*
+ * No .llseek: 6.18 removed no_llseek and made the callback optional, defaulting
+ * to no_llseek semantics. Setting it explicitly fails to build:
+ *   error: no_llseek undeclared here; did you mean noop_llseek?
+ */
 static const struct file_operations a3_vpu_fops = {
 	.write = a3_vpu_run_write,
 	.open = simple_open,
-	.llseek = no_llseek,
 };
 
 static int __init a3_gcon_init(void)
