@@ -1292,3 +1292,37 @@ sudo ./a3-vdec-lockhw
 
 补充：`a3-gcon` 的 VDEC 复位序列 + `a3-smi` 的 LARB 使能，恰好是厂商 HAL 路线里 t1100 缺失的
 两块 —— 所以我们的组合是**唯一同时具备这两块**的实现。
+
+### 11.39 关键逻辑 bug：电源域与时钟此前是**互斥**的（`3d469c1`，构建 #1039 通过）
+
+我上一轮把 `vdec_power_on()` 改成：
+
+```c
+ret = vcodec_vdec_genpd_get();
+if (ret) {                       /* ← 只有 genpd 失败才开时钟 */
+    VCODEC_CLK_ENABLE(...DIS/VDE/VDEC);
+}
+```
+
+**这是错的**，而且错得很隐蔽：
+
+| 层 | 作用 |
+|---|---|
+| genpd（MTCMOS）| 把块从掉电状态唤醒 |
+| 时钟门（`MT_CG_VDEC`）| 让寄存器总线能应答 |
+
+两者**必须同时**使能。原写法在最理想情况下（genpd 成功）恰好**跳过时钟**→ VDEC 门控仍关闭
+→ 寄存器读 0 —— 正是我们折腾了十几轮的症状，被"修复"重新引入。
+
+已改为 t1100 的顺序（**两者都做**）：
+
+```c
+vcodec_vdec_genpd_get();                    /* 域：出 MTCMOS */
+VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);      /* 时钟：让总线应答 */
+smi_bus_prepare_enable(SMI_LARB1, "VDEC");  /* SMI 总线 */
+VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
+VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);          /* ← 关键门控 */
+```
+
+**教训**：把"兜底路径"当成"替代路径"是这类移植最常见的错误 —— 兜底逻辑在正常路径下不执行，
+于是最该做的动作被跳过，而症状与"完全没做"无法区分。
