@@ -751,3 +751,55 @@ misc after reset: [00]=de801ee0 [04]=00000010 [08]=ffffffff [0c]=ffffffff
 而此寄存器此时已是活的控制寄存器（`0xde801ee0`：时钟使能/复位释放/互联配置），
 写入把块卡死，看门狗复位了设备。**已改为非破坏性判据**：回读序列自己写入的
 `SYS+0x018`、`MISC+0x0ec`、`MISC+0x004`，不再向未知控制寄存器写垃圾值。
+
+### 11.12 里程碑：VDEC 主块确认可编程（2026-12-08，实机）
+
+```
+== H264_HAL_ResetHW (vendor sequence)
+   reset: vld+f4 after 50000 polls = 00000000
+misc after reset: [00]=00800000 [04]=00000010 [08]=ffffffff ...
+== readback of what the sequence wrote (non-destructive)
+   SYS+0x018   = 00000001   (step 13 wrote 0x1)
+   MISC+0x0ec  = 00000001   (step 14 wrote 0x1)
+   MISC+0x004  = 00000010   (step 15 wrote 0x10)
+   MISC+0x000  = 00800000   (step 5 masked/rebuilt this)
+== verdict: BUS ALIVE - the block accepted and kept the writes
+```
+
+四个寄存器写入后全部原值读回，无一丢失；设备未重启。序列前同一批寄存器全为
+`0x00000000`，且该结果已**三次复现**（`0xde801ee0` 与 `0x00800000` 取决于此前 MISC 值）。
+
+**结论**：VDEC 主块（`0x16020000`）可编程性已确认，**不需要 `VCODEC_LOCKHW`**。
+
+### 11.13 访问规则（踩出来的，必须遵守）
+
+这块硬件在"半初始化"状态下**只有部分窗口可访问**，访问其它窗口会 stall 总线 →
+关中断下 RCU stall → 看门狗复位。已发生的三次事故：
+
+| 事故 | 动作 | 后果 |
+|---|---|---|
+| 1 | 写 `MISC+0x000 = 0xdeadbeef`（"可访问性探针"）| 块卡死 → 重启 |
+| 2 | 同上（旧二进制）| 同上 |
+| 3 | 序列后**遍历** `VLD+0x00..0x1c` | 总线 stall → 重启 |
+
+**规则**：
+
+1. 只回读**序列自己写入过**的寄存器（`MISC+0x004/0x0ec`、`SYS+0x018`），
+   不向任何控制寄存器写测试值
+2. `VLD+0xf4` 的单字轮询是安全的（序列内部就在轮询它），但**不要遍历 VLD 窗口**
+3. 序列执行后 `vld+f4` bit15 仍为 0 → VLD 侧尚未就绪，后续解码需要 HAL 继续配置
+
+### 11.14 32 位 vs 64 位（ELF 头实测）
+
+从 `vendor.img` 直接读 ELF 头：
+
+| 文件 | 位宽 | 架构 |
+|---|---|---|
+| `/lib/libvcodecdrv.so`（VAL/DRV 主体，1 MB）| **32-bit** | ARM(32) |
+| `/lib/libh264dec_sa.ca7.so`（H.264 解码 HAL）| **32-bit** | ARM(32) |
+| `/lib/libvcodec_utility.so`（唯一 open `/dev/Vcodec`）| 32-bit | ARM(32) |
+| `/lib64/libvcodec_utility.so` | 64-bit | AArch64 |
+| `/lib64/libhevce_sb.ca7.android.so`（**HEVC 编码**）| 64-bit | AArch64 |
+
+⇒ **VDEC 解码栈只有 32 位**，必须在 armhf 用户态里跑；而 **VENC(HEVC) 有 64 位 HAL**，
+可能反而是更短的路径（待核实其依赖）。
