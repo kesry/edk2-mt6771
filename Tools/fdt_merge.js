@@ -490,6 +490,38 @@ function wireMsdc1Sd(root) {
   return note.join(" ");
 }
 
+
+// ---------------------------------------------------------------------------
+// Restore the text console by keeping the LK framebuffer (simpledrm) as the only
+// one that scans out.
+//
+// The board's display nodes carry mediatek,mt8183-* compatibles, so mainline
+// mt8183 display drivers bind them and mediatek-drm completes a component match
+// with dsi0. That grabs /dev/fb0 (mediatekdrmfb), pushes the LK framebuffer to
+// fb1, and - with no userspace doing a modeset - turns the panel off mid-boot,
+// which is the "black screen with backlight" symptom. Gating our scpsys power
+// domains did not stop this, because those drivers do not depend on them.
+//
+// Disabling the DSI encoders breaks the component match, so the DRM device never
+// registers and simpledrm keeps the panel lit. Set A3_KEEP_DRM=1 to opt back in
+// to the real DRM stack when a KMS client is wanted.
+function wireDisableDrm(root) {
+  if (process.env.A3_KEEP_DRM === "1") return "kept (A3_KEEP_DRM=1)";
+  const off = [];
+  const walk = (node) => {
+    for (const c of node.children || []) {
+      const base = c.name.split("@")[0];
+      if (base === "dsi0" || base === "dsi1") {
+        setProp(c, "status", Buffer.from("disabled\0", "latin1"));
+        off.push(c.name);
+      }
+      walk(c);
+    }
+  };
+  walk(root);
+  return off.length ? off.join(" ") : "no dsi nodes";
+}
+
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
   // with what the 6.12 kernel boots.
@@ -827,6 +859,7 @@ function main() {
   const mmc = wireMmcTiming(ours.root);
   const mmctop = wireMsdcTopBase(ours.root);
   const sd = wireMsdc1Sd(ours.root);
+  const drm = wireDisableDrm(ours.root);
   /* these must run before serialisation, or the properties never reach the DTB */
   wireScpsysPowerDomains(ours.root);
   wireVdecInterrupts(ours.root);
@@ -841,6 +874,7 @@ function main() {
   console.log(`emmc timing   : ${mmc}`);
   console.log(`emmc top base : ${mmctop}`);
   console.log(`sd msdc1      : ${sd}`);
+  console.log(`drm disabled  : ${drm}`);
   return 0;
 }
 
