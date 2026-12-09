@@ -485,7 +485,16 @@ function wireMsdc1Sd(root) {
   // 4) drop cd-gpios/cd_level: no mt6771 pinctrl driver exists, so mmc_gpiod_request_cd
   //    defers forever. Polled card detection is the minimal usable shape.
   sd.props = sd.props.filter(([k]) => k !== "cd-gpios" && k !== "cd_level");
-  note.push("cd-gpios dropped (polled detect)");
+  /*
+   * Dropping cd-gpios is not enough on its own: with no card-detect property at
+   * all the MMC core never polls, so the host registers as mmc1 and then waits
+   * forever - the device showed exactly that (/sys/class/mmc_host/mmc1 exists,
+   * no card ever appears). broken-cd tells the core to poll instead, which is
+   * the shape we want until the MT6771 pinctrl driver exists and cd-gpios can
+   * point at a real GPIO controller.
+   */
+  setProp(sd, "broken-cd", Buffer.alloc(0));
+  note.push("cd-gpios dropped, broken-cd set (polled detect)");
 
   return note.join(" ");
 }
