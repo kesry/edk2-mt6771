@@ -2543,7 +2543,21 @@ static long vcodec_unlocked_ioctl(struct file *file,
 	break;
 
 	}
-	return 0xFF;
+	
+	/*
+	 * Return what the handlers computed instead of a constant.
+	 *
+	 * The vendor code ends this function with "return 0xFF;", so every ioctl came
+	 * back as 255 to userspace no matter what happened: a successful LOCKHW, a
+	 * successful non-cache allocation and an unimplemented command were all
+	 * indistinguishable. The kernel log showed the real results while every client
+	 * saw failure, and a HAL that checks its return values would treat success as an
+	 * error - which matters for the userspace port.
+	 *
+	 * ret starts at zero, so the cases that only log (SET_THREAD_ID, INITHWLOCK) now
+	 * report success, while every case that assigns it still returns its own value.
+	 */
+	return ret;
 }
 
 #if IS_ENABLED(CONFIG_COMPAT)
