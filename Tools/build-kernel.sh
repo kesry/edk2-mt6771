@@ -498,6 +498,44 @@ if [ -d "$PEEK_DIR" ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# microSD pad muxing (MSDC1 = GPIO29..34, see docs/kernel-6.18.md).
+#
+# Built as a module and never autoloaded: it programs GPIO mode / pull / drive
+# registers, so it only runs when someone insmods it with apply=1. The in-tree
+# drivers/pinctrl/mediatek/pinctrl-a3.c owns the same block for its gpiochip,
+# which is why this stays out of Image instead of being another patch hunk.
+#
+# Built and packaged unconditionally when the sources are there: a typo in this
+# driver must fail the kernel job, not disappear into "note: build failed".
+# ---------------------------------------------------------------------------
+PINCTRL_KO=""
+PINCTRL_DIR="$VENDOR/pinctrl/a3-pinctrl-msdc1"
+if [ -d "$PINCTRL_DIR" ]; then
+  echo "== building a3-pinctrl-msdc1 =="
+  rm -f "$PINCTRL_DIR"/a3-pinctrl-msdc1.ko
+  PINCTRL_LOG=$PWD/a3-pinctrl-msdc1-build.log
+  if make -C "$SRC" ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" \
+          M="$PINCTRL_DIR" modules >"$PINCTRL_LOG" 2>&1; then
+    PINCTRL_KO=$(find "$PINCTRL_DIR" -name 'a3-pinctrl-msdc1.ko' 2>/dev/null | head -1)
+  fi
+  if [ -z "$PINCTRL_KO" ]; then
+    echo "   ERROR: a3-pinctrl-msdc1.ko was not built; see $PINCTRL_LOG" >&2
+    tail -n 40 "$PINCTRL_LOG" >&2 || true
+    exit 1
+  fi
+  echo "   built $PINCTRL_KO"
+  PINCTRL_VERMAGIC=$(grep -ao 'vermagic=[[:print:]]*' "$PINCTRL_KO" | head -1 | cut -d= -f2)
+  echo "   vermagic: $PINCTRL_VERMAGIC"
+  case "$PINCTRL_VERMAGIC" in
+    "$KVER"*) ;;
+    *) echo "   ERROR: a3-pinctrl-msdc1 vermagic '$PINCTRL_VERMAGIC' does not start with $KVER" >&2
+       exit 1 ;;
+  esac
+else
+  echo "   note: no $PINCTRL_DIR sources, skipping the MSDC1 pinmux module"
+fi
+
 RELEASE=$(make -s ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease)
 #
 # Post-build verification: count the newest eMMC sentinel in every stage - object file,
@@ -551,6 +589,14 @@ if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
   mkdir -p "$STAGE/tools"
   cp "$PEEK_KO" "$STAGE/tools/a3_peek.ko"
   echo "   packaged tools/a3_peek.ko"
+fi
+
+# MSDC1 pad muxing module: shipped next to the kernel bundle as a normal .ko, so
+# installing it does not mean rebuilding, and running it stays a manual insmod.
+if [ -n "$PINCTRL_KO" ] && [ -f "$PINCTRL_KO" ]; then
+  mkdir -p "$STAGE/pinctrl"
+  cp "$PINCTRL_KO" "$STAGE/pinctrl/a3-pinctrl-msdc1.ko"
+  echo "   packaged pinctrl/a3-pinctrl-msdc1.ko"
 fi
 
 
@@ -699,6 +745,14 @@ fi
 if [ -f tools/a3_peek.ko ]; then
   mkdir -p "$R/lib/modules/$VER/extra"
   cp -v tools/a3_peek.ko "$R/lib/modules/$VER/extra/"
+fi
+
+# MSDC1 pad muxing module, also /lib/modules/<ver>/extra, but deliberately not
+# activated: no modules-load.d entry and no autoload alias, so it exists on the
+# target and does nothing until someone insmods it.
+if [ -f pinctrl/a3-pinctrl-msdc1.ko ]; then
+  mkdir -p "$R/lib/modules/$VER/extra"
+  cp -v pinctrl/a3-pinctrl-msdc1.ko "$R/lib/modules/$VER/extra/"
 fi
 
 # Refresh the module index for the target rootfs.
