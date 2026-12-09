@@ -34,7 +34,22 @@
 #define GPIO_BASE 0x10005000UL
 #define GPIO_MAP_SIZE 0x1000UL
 #define PIN_STRIDE 0x10UL
-#define MODE_MASK 0x07U
+
+/*
+ * Register offsets come from the vendor pin controller, not from inspection.
+ * drivers/pinctrl/mediatek/pinctrl-mt6771.c (android10 branch of
+ * Winkmoon/android_kernel_xinran_oppo_mt6771) says:
+ *
+ *     mt6771_pin_mode_range[] = { PIN_FIELD(0, 192, 0x300, 0x10, 0, 4) };
+ *     mt6771_pin_dir_range[]  = { PIN_FIELD(0, 192, 0x0,   0x10, 0, 1) };
+ *
+ * so MODE lives at 0x300 + pin*0x10 and is four bits wide, while 0x0 + pin*0x10
+ * is the direction register. The first version of this tool used 0x0 and a
+ * three-bit mask: it read DIR values (which is where the misleading 5 and 6 came
+ * from) and its writes never touched the mux at all.
+ */
+#define MODE_OFFSET 0x300UL
+#define MODE_MASK 0x0FU
 
 static const unsigned pins[] = { 29, 30, 31, 32, 33, 34 };
 static const char *const pin_names[] = {
@@ -75,8 +90,8 @@ int main(int argc, char **argv)
 	printf("\n%-4s %-6s %-6s %s\n", "pin", "name", "mode", "before");
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++)
 		printf("%-4u %-6s 0x%02x   %s\n", pins[i], pin_names[i],
-		       base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK,
-		       (base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK) == 1 ? "already MSDC1"
+		       base[(MODE_OFFSET + pins[i] * PIN_STRIDE) / 4] & MODE_MASK,
+		       (base[(MODE_OFFSET + pins[i] * PIN_STRIDE) / 4] & MODE_MASK) == 1 ? "already MSDC1"
 								    : "not muxed");
 
 	if (!apply) {
@@ -87,7 +102,7 @@ int main(int argc, char **argv)
 	}
 
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++) {
-		off = pins[i] * PIN_STRIDE;
+		off = MODE_OFFSET + pins[i] * PIN_STRIDE;
 		/*
 		 * Word access on purpose: the first version used a byte store and the
 		 * write silently did not take - the tool read back the old mode. These
@@ -99,7 +114,7 @@ int main(int argc, char **argv)
 	printf("\n%-4s %-6s %s\n", "pin", "name", "after");
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++)
 		printf("%-4u %-6s 0x%02x\n", pins[i], pin_names[i],
-		       base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK);
+		       base[(MODE_OFFSET + pins[i] * PIN_STRIDE) / 4] & MODE_MASK);
 
 	munmap((void *)base, GPIO_MAP_SIZE);
 	close(fd);
