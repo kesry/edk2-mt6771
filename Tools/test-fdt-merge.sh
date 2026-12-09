@@ -19,12 +19,13 @@ trap 'rm -f "$OUT"' EXIT
 [ -f "$OURS" ] || { echo "FAIL: missing $OURS" >&2; exit 1; }
 [ -f "$LKD" ] || { echo "FAIL: missing $LKD" >&2; exit 1; }
 
-LOG=$(node "$HERE/fdt_merge.js" "$OURS" "$LKD" "$OUT" 2>&1)
+# Exercise the opt-in wirings too: the checks below assert all of them.
+LOG=$(A3_WIRE_VCODEC_PD=1 A3_WIRE_VCODEC_IRQ=1 node "$HERE/fdt_merge.js" "$OURS" "$LKD" "$OUT" 2>&1)
 echo "$LOG" | tail -4
 
 fail=0
 check() {
-	if echo "$LOG" | grep -q -- "$1"; then
+	if echo "$LOG" | grep -q -F -- "$1"; then
 		echo "ok    $1"
 	else
 		echo "FAIL  $1 (missing from merge output)" >&2
@@ -37,6 +38,7 @@ check "venc_gcon -> power-domain 2 (VEN)"
 check "vdec_gcon -> SPI 250"
 check "venc_gcon -> SPI 247"
 check "merged 22 region(s)"
+check "reg[1]=0x11e10000"
 
 # A merged tree that did not grow at all means the merge wrote nothing useful.
 size=$(wc -c < "$OUT")

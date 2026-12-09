@@ -310,6 +310,13 @@ function wireConsys(root) {
   return done.length ? done.join(" ") : "no regulators found";
 }
 
+function findExact(node, name) {
+  // find()/findPath() match by basename, which is wrong for msdc@11230000 vs
+  // msdc@11240000: both strip to "msdc", so the SD wiring kept hitting the eMMC
+  // node that sorts first. Match the full node name here.
+  return node.children.find((c) => c.name === name);
+}
+
 function find(node, name) {
   return node.children.find((c) => c.name.split("@")[0] === name);
 }
@@ -362,7 +369,7 @@ const MMC_CAPS_STEP1 = ["cap-mmc-highspeed", "mmc-ddr-1_8v", "mmc-hs200-1_8v",
 //
 function wireMsdcTopBase(root) {
   if (process.env.NO_MMC_TOP === "1") return "skipped (NO_MMC_TOP=1)";
-  const n = findPath(root, ["msdc@11230000"]);
+  const n = findExact(root, "msdc@11230000");
   if (!n) return "no msdc@11230000 node";
   const prop = n.props.find(([name]) => name === "reg");
   if (!prop) return "no reg property";
@@ -376,11 +383,118 @@ function wireMsdcTopBase(root) {
   return "msdc0@11f50000 added as reg[1]";
 }
 
+
+// ---------------------------------------------------------------------------
+// microSD (MSDC1) wiring: the controller is already bound by mainline mtk-sd
+// (compatible "mediatek,msdc" -> mt6771_compat), but the node still carries the
+// vendor shape that mainline cannot consume:
+//
+//   clocks = <&infracfg_ao 41> <&infracfg_ao 30>   clock-names "msdc1-clock","msdc1-hclock"
+//     -> mtk-sd wants "source" + "hclk"; 41/30 are MT6771 gates no driver provides
+//   reg = <0 0x11240000 0 0x10000>   -> needs reg[1] = 0x11e10000 (msdc1_top)
+//   vmmc/vqmmc -> ldo_vmch/ldo_vmc in the vendor "mt6358regulator" container,
+//     but the binding driver is mt6357-regulator ("regulators" + hyphen names)
+//   cd-gpios -> mt6771-pinctrl, which has no mainline driver: -EPROBE_DEFER forever
+//
+// Fix all four here, same style as wireMsdcTopBase / wireConsys.
+//   source = 200 MHz (MSDC30_CLKSRC_200MHZ): mtk-sd derives the divider from
+//   clk_get_rate(), so marking it 400 MHz would overclock exactly like the old
+//   eMMC mistake. hclk = clk26m, matching msdc0.
+function maxPhandle(node, m) {
+  if (node.props) for (const [n, b] of node.props)
+    if ((n === "phandle" || n === "linux,phandle") && b.length >= 4)
+      m = Math.max(m, b.readUInt32BE(0));
+  for (const c of node.children || []) m = maxPhandle(c, m);
+  return m;
+}
+
+function wireMsdc1Sd(root) {
+  if (process.env.NO_SD_WIRING === "1") return "skipped (NO_SD_WIRING=1)";
+  const sd = findExact(root, "msdc@11240000");
+  if (!sd) return "no msdc@11240000 node";
+
+  const note = [];
+
+  // 1) reg[1] = msdc1_top@11e10000 (needs_top_base ioremaps reg index 1)
+  const reg = sd.props.find(([n]) => n === "reg");
+  if (reg && reg[1].length < 32) {
+    const extra = Buffer.alloc(16);
+    extra.writeUInt32BE(0x0, 0); extra.writeUInt32BE(0x11e10000, 4);
+    extra.writeUInt32BE(0x0, 8); extra.writeUInt32BE(0x1000, 12);
+    setProp(sd, "reg", Buffer.concat([reg[1], extra]));
+    note.push("reg[1]=0x11e10000");
+  }
+
+  // 2) 200 MHz fixed source clock + "source"/"hclk" names
+  const clkCont = findPath(root, ["clocks"]);
+  if (clkCont) {
+    let c30 = clkCont.children.find((c) => c.name === "clk_msdc30");
+    if (!c30) {
+      const ph = maxPhandle(root, 0) + 1;
+      const u = (v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v >>> 0, 0); return b; };
+      c30 = { name: "clk_msdc30", props: [
+        ["compatible", Buffer.from("fixed-clock\0", "latin1")],
+        ["#clock-cells", u(0)],
+        ["clock-frequency", u(200000000)],
+        ["clock-output-names", Buffer.from("msdc30_fixed\0", "latin1")],
+        ["phandle", u(ph)],
+      ], children: [] };
+      clkCont.children.push(c30);
+    }
+    const c26 = findPath(root, ["clocks", "clk26m"]);
+    const ph30 = phandleOf(c30), ph26 = phandleOf(c26);
+    if (ph30 !== null && ph26 !== null) {
+      const clks = Buffer.alloc(8);
+      clks.writeUInt32BE(ph30, 0); clks.writeUInt32BE(ph26, 4);
+      setProp(sd, "clocks", clks);
+      setProp(sd, "clock-names", Buffer.from("source\0hclk\0", "latin1"));
+      note.push("clocks=clk_msdc30(200M)+clk26m");
+    }
+  }
+
+  // 3) rebind ldo_vmch/ldo_vmc into the mt6357 "regulators" container (hyphens),
+  //    keeping their phandles so the existing vmmc/vqmmc refs keep resolving.
+  const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+  const lkRegs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
+  if (pmic) {
+    let regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "regulators"]);
+    if (!regs) { regs = { name: "regulators", props: [], children: [] }; pmic.children.push(regs); }
+    for (const [lkName, mlName] of [["ldo_vmch", "ldo-vmch"], ["ldo_vmc", "ldo-vmc"]]) {
+      let node = regs.children.find((c) => c.name === mlName);
+      if (!node) {
+        const src = lkRegs && lkRegs.children.find((c) => c.name === lkName);
+        if (!src) continue;
+        node = {
+          name: mlName,
+          props: src.props.filter(([n]) => n !== "compatible" && n !== "phandle" && n !== "linux,phandle"),
+          children: [],
+        };
+        const sph = phandleOf(src);
+        if (sph !== null) {
+          const b = Buffer.alloc(4); b.writeUInt32BE(sph, 0);
+          node.props.push(["phandle", b]);
+        }
+        regs.children.push(node);
+        note.push(mlName);
+      }
+    }
+    if (lkRegs)
+      lkRegs.children = lkRegs.children.filter((c) => !["ldo_vmch", "ldo_vmc"].includes(c.name));
+  }
+
+  // 4) drop cd-gpios/cd_level: no mt6771 pinctrl driver exists, so mmc_gpiod_request_cd
+  //    defers forever. Polled card detection is the minimal usable shape.
+  sd.props = sd.props.filter(([k]) => k !== "cd-gpios" && k !== "cd_level");
+  note.push("cd-gpios dropped (polled detect)");
+
+  return note.join(" ");
+}
+
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
   // with what the 6.12 kernel boots.
   if (process.env.NO_MMC_TIMING === "1") return "skipped (NO_MMC_TIMING=1)";
-  const n = findPath(root, ["msdc@11230000"]);
+  const n = findExact(root, "msdc@11230000");
   if (!n) return "no msdc@11230000 node";
   const added = [];
   for (const name of MMC_CAPS_STEP1) {
@@ -712,6 +826,7 @@ function main() {
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   const mmctop = wireMsdcTopBase(ours.root);
+  const sd = wireMsdc1Sd(ours.root);
   /* these must run before serialisation, or the properties never reach the DTB */
   wireScpsysPowerDomains(ours.root);
   wireVdecInterrupts(ours.root);
@@ -725,6 +840,7 @@ function main() {
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
   console.log(`emmc top base : ${mmctop}`);
+  console.log(`sd msdc1      : ${sd}`);
   return 0;
 }
 
