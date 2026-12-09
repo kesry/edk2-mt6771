@@ -698,7 +698,7 @@ void vdec_power_on(void)
 		pr_info("[VCODEC] vdec_power_on: no VDEC genpd (%d), continuing with clocks\n",
 			ret);
 
-	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
+	/* DIS stays on: it is the display domain, not the codec's to cycle. */
 	smi_bus_prepare_enable(SMI_LARB1, "VDEC");
 	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
 	VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);
@@ -756,8 +756,7 @@ void vdec_power_off(void)
 		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_VDE);
 
 		smi_bus_disable_unprepare(SMI_LARB1, "VDEC");
-
-		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_DIS);
+		/* DIS left on: it is the display domain. */
 
 		/* Release the domain only when the last user is gone. Calling it on
 		 * every power-off, as an earlier version did, drops the domain out
@@ -791,8 +790,7 @@ void venc_power_on(void)
 
 	pr_debug("[VCODEC] %s +\n", __func__);
 
-	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_DIS);
-
+	/* DIS stays on: display domain. */
 	smi_bus_prepare_enable(SMI_LARB4, "VENC");
 
 	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VEN);
@@ -815,8 +813,7 @@ void venc_power_off(void)
 		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_VEN);
 
 		smi_bus_disable_unprepare(SMI_LARB4, "VENC");
-
-		VCODEC_CLK_DISABLE(clk_MT_SCP_SYS_DIS);
+		/* DIS left on: it is the display domain. */
 
 		pr_debug("[VCODEC] %s -\n", __func__);
 	}

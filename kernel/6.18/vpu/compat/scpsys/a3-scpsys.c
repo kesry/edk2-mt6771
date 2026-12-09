@@ -712,9 +712,11 @@ int a3_scpsys_power_on(void)
 		return -ENODEV;
 
 	mutex_lock(&s->lock);
-	ret = a3_mtcmos_dis(s, STA_POWER_ON);
-	if (!ret)
-		ret = a3_mtcmos_ven(s, STA_POWER_ON);
+	/* DIS is the display's power domain and is already on at boot. Cycling it
+	 * from the codec path - especially the power-off, but also re-running its
+	 * MTCMOS sequence - is what turns the panel black after a decode tool exits.
+	 * Only VEN and VDE are the codec's to manage. */
+	ret = a3_mtcmos_ven(s, STA_POWER_ON);
 	if (!ret)
 		ret = a3_mtcmos_vde(s, STA_POWER_ON);
 	mutex_unlock(&s->lock);
