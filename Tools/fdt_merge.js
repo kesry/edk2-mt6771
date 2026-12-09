@@ -558,6 +558,33 @@ function wireChosenAtags(root, lkRoot) {
   return copied.length ? copied.join(" ") : "no atag,* properties";
 }
 
+
+// ---------------------------------------------------------------------------
+// Allow userspace to write MMIO through /dev/mem.
+//
+// The kernel is built with CONFIG_STRICT_DEVMEM=y, which lets /dev/mem reads
+// through but silently drops writes to anything that is not RAM. The SD pinmux
+// tool proved it: MODE reads came back as real values (all zero - the pins were
+// GPIO mode), while every --apply write read back unchanged.
+//
+// CONFIG_IO_STRICT_DEVMEM is not set, so "iomem=relaxed" is the documented switch
+// for exactly this case. It is needed by the bring-up tools in this repo, which
+// poke one-off hardware state by design and never load at boot.
+function wireBootargs(root) {
+  const chosen = findPath(root, ["chosen"]);
+  if (!chosen) return "no chosen node";
+
+  const prop = chosen.props.find(([n]) => n === "bootargs");
+  if (!prop) return "no bootargs";
+
+  let args = prop[1].toString("latin1").replace(/\0+$/, "");
+  if (args.split(" ").includes("iomem=relaxed")) return "already set";
+
+  args = args.length ? args + " iomem=relaxed" : "iomem=relaxed";
+  setProp(chosen, "bootargs", Buffer.from(args + "\0", "latin1"));
+  return "iomem=relaxed appended";
+}
+
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
   // with what the 6.12 kernel boots.
@@ -897,6 +924,7 @@ function main() {
   const sd = wireMsdc1Sd(ours.root);
   const drm = wireDisableDrm(ours.root);
   const atags = wireChosenAtags(ours.root, lk.root);
+  const boot = wireBootargs(ours.root);
   /* these must run before serialisation, or the properties never reach the DTB */
   wireScpsysPowerDomains(ours.root);
   wireVdecInterrupts(ours.root);
@@ -913,6 +941,7 @@ function main() {
   console.log(`sd msdc1      : ${sd}`);
   console.log(`drm disabled  : ${drm}`);
   console.log(`chosen atags  : ${atags}`);
+  console.log(`bootargs      : ${boot}`);
   return 0;
 }
 
