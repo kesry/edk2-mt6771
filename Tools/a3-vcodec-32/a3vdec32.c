@@ -73,12 +73,15 @@ int main(void)
 	volatile unsigned char *p;
 	int fd, ret;
 
+	/* Banner first: a smoke test that only sees "open failed" cannot tell whether
+	 * the binary started at all. */
+	printf("== 32-bit process, sizeof(void*) = %zu\n", sizeof(void *));
+
 	fd = open("/dev/Vcodec", O_RDWR);
 	if (fd < 0) {
 		perror("open /dev/Vcodec");
 		return 1;
 	}
-	printf("== 32-bit process, sizeof(void*) = %zu\n", sizeof(void *));
 
 	tid = (unsigned int)getpid();
 	ret = ioctl(fd, VCODEC_SET_THREAD_ID, &tid);
