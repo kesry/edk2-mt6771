@@ -44,7 +44,7 @@ static const char *const pin_names[] = {
 int main(int argc, char **argv)
 {
 	int apply = 0, i, fd;
-	volatile unsigned char *base;
+	volatile uint32_t *base;
 	unsigned long off;
 
 	if (argc > 1) {
@@ -75,8 +75,8 @@ int main(int argc, char **argv)
 	printf("\n%-4s %-6s %-6s %s\n", "pin", "name", "mode", "before");
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++)
 		printf("%-4u %-6s 0x%02x   %s\n", pins[i], pin_names[i],
-		       base[pins[i] * PIN_STRIDE] & MODE_MASK,
-		       (base[pins[i] * PIN_STRIDE] & MODE_MASK) == 1 ? "already MSDC1"
+		       base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK,
+		       (base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK) == 1 ? "already MSDC1"
 								    : "not muxed");
 
 	if (!apply) {
@@ -88,20 +88,28 @@ int main(int argc, char **argv)
 
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++) {
 		off = pins[i] * PIN_STRIDE;
-		base[off] = (base[off] & ~MODE_MASK) | 1;
+		/*
+		 * Word access on purpose: the first version used a byte store and the
+		 * write silently did not take - the tool read back the old mode. These
+		 * are 32-bit GPIO_MODE registers and this bus ignores byte writes.
+		 */
+		base[off / 4] = (base[off / 4] & ~MODE_MASK) | 1;
 	}
 
 	printf("\n%-4s %-6s %s\n", "pin", "name", "after");
 	for (i = 0; i < (int)(sizeof(pins) / sizeof(pins[0])); i++)
 		printf("%-4u %-6s 0x%02x\n", pins[i], pin_names[i],
-		       base[pins[i] * PIN_STRIDE] & MODE_MASK);
+		       base[(pins[i] * PIN_STRIDE) / 4] & MODE_MASK);
 
 	munmap((void *)base, GPIO_MAP_SIZE);
 	close(fd);
 
-	printf("\nnow trigger a rescan:\n");
-	printf("  echo 1 > /sys/class/mmc_host/mmc1/device/rescan 2>/dev/null || "
-	       "rmmod mtk-msdc && modprobe mtk-msdc\n");
-	printf("  dmesg | grep -i mmc1\n");
+	/*
+	 * No rescan needed: the node carries broken-cd, so the MMC core polls the
+	 * bus about once a second. Just wait and look.
+	 */
+	printf("\nbroken-cd polls every ~1s, so wait a moment and check:\n");
+	printf("  sleep 3 && dmesg | grep -i mmc1\n");
+	printf("  lsblk | grep mmcblk1\n");
 	return 0;
 }
