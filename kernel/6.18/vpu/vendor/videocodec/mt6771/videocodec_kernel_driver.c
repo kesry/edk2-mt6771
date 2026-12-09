@@ -2029,6 +2029,25 @@ struct vcodec_nc_alloc {
 static LIST_HEAD(vcodec_nc_allocs);
 static DEFINE_MUTEX(vcodec_nc_lock);
 
+/*
+ * The vendor grNCMemoryList is a BSS array, so every entry starts zeroed - but
+ * Add_NonCacheMemoryList() and the mmap path only treat an entry as empty when its
+ * ulKVA and ulKPA are -1L. Nothing in this port initialises it, so the allocator
+ * never found a free slot (the vendor init that should have done it lived in the
+ * Android HAL, not the driver), and every mmap of an allocated buffer fell through
+ * to -EAGAIN. Initialise it once, lazily, before the first use.
+ */
+static void vcodec_nc_list_init(void)
+{
+	int i;
+
+	for (i = 0; i < MULTI_INST_NUM_x_10; i++) {
+		grNCMemoryList[i].ulKVA = -1L;
+		grNCMemoryList[i].ulKPA = -1L;
+		grNCMemoryList[i].ulSize = -1L;
+	}
+}
+
 static long vcodec_nc_alloc(struct VAL_MEMORY_T *m)
 {
 	struct vcodec_nc_alloc *a;
@@ -2072,6 +2091,12 @@ static long vcodec_nc_alloc(struct VAL_MEMORY_T *m)
 	mutex_lock(&vcodec_nc_lock);
 	list_add_tail(&a->list, &vcodec_nc_allocs);
 	mutex_unlock(&vcodec_nc_lock);
+
+	static bool nc_list_inited;
+	if (!nc_list_inited) {
+		vcodec_nc_list_init();
+		nc_list_inited = true;
+	}
 
 	Add_NonCacheMemoryList((unsigned long)kva, (unsigned long)pa,
 		       (unsigned long)size, 1, &tid);
