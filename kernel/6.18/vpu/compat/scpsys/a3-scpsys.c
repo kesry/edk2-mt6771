@@ -132,6 +132,24 @@ static struct a3_scpsys *a3_sys;
  *     insmod a3-scpsys.ko power_on_at_probe=1
  *     busybox devmem 0x16020000 32      # must become non-zero
  */
+/*
+ * Boot-time hardware writes are refused unless this is set.
+ *
+ * Everything below writes registers that only behave once the block has power and
+ * clocks: a3-gcon's gate enables and the vendor VDEC reset sequence, a3-scpsys'
+ * MTCMOS power-on, a3-smi's bus test. Putting those switches in /etc/modprobe.d -
+ * which is exactly what happened - makes every boot poke hardware in its
+ * unpowered state, and an unpowered VDEC window stalls the bus: watchdog reset,
+ * boot loop.
+ *
+ * So the switches stay, but they only take effect when this guard is also set.
+ *
+ *     insmod a3-gcon.ko vdec_reset=1 allow_boot_writes=1
+ */
+static bool allow_boot_writes;
+module_param_named(allow_boot_writes, allow_boot_writes, bool, 0444);
+MODULE_PARM_DESC(allow_boot_writes, "permit hardware writes at module init (default: off)");
+
 static bool power_on_at_probe;
 module_param(power_on_at_probe, bool, 0444);
 MODULE_PARM_DESC(power_on_at_probe,
@@ -661,7 +679,9 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d)\n",
 		 SCP_SYS_DIS, SCP_SYS_VEN, SCP_SYS_VDE);
 
-	if (power_on_at_probe) {
+	if (power_on_at_probe && !allow_boot_writes) {
+		dev_info(&pdev->dev, "power_on_at_probe ignored, set allow_boot_writes=1 to permit\n");
+	} else if (power_on_at_probe) {
 		dev_info(&pdev->dev, "power_on_at_probe: bringing up DIS, VEN, VDE\n");
 		ret = a3_mtcmos_dis(s, STA_POWER_ON);
 		if (ret)

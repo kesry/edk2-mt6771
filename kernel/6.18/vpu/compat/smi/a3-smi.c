@@ -85,6 +85,24 @@ struct a3_smi_dev {
  *
  *     modprobe a3-smi power_on_test=1
  */
+/*
+ * Boot-time hardware writes are refused unless this is set.
+ *
+ * Everything below writes registers that only behave once the block has power and
+ * clocks: a3-gcon's gate enables and the vendor VDEC reset sequence, a3-scpsys'
+ * MTCMOS power-on, a3-smi's bus test. Putting those switches in /etc/modprobe.d -
+ * which is exactly what happened - makes every boot poke hardware in its
+ * unpowered state, and an unpowered VDEC window stalls the bus: watchdog reset,
+ * boot loop.
+ *
+ * So the switches stay, but they only take effect when this guard is also set.
+ *
+ *     insmod a3-gcon.ko vdec_reset=1 allow_boot_writes=1
+ */
+static bool allow_boot_writes;
+module_param_named(allow_boot_writes, allow_boot_writes, bool, 0444);
+MODULE_PARM_DESC(allow_boot_writes, "permit hardware writes at module init (default: off)");
+
 static bool power_on_test;
 module_param(power_on_test, bool, 0444);
 MODULE_PARM_DESC(power_on_test, "enable LARB0/1/4 and dump VDEC/VENC registers");
@@ -213,7 +231,9 @@ static int __init a3_smi_init(void)
 		pr_info("a3-smi: %s ready (%d clocks)\n", name, s->num_clks);
 	}
 
-	if (power_on_test) {
+	if (power_on_test && !allow_boot_writes) {
+		pr_info("a3-smi: power_on_test ignored, set allow_boot_writes=1 to permit\n");
+	} else if (power_on_test) {
 		smi_bus_prepare_enable(0, "test");
 		smi_bus_prepare_enable(1, "test");
 		smi_bus_prepare_enable(4, "test");
