@@ -360,6 +360,13 @@ if [ -f "$KB/tools/a3_peek.ko" ]; then
   cp "$KB/tools/a3_peek.ko" "$ROOT/lib/modules/$KVER/extra/a3_peek.ko"
   echo "   installed a3_peek.ko"
 fi
+
+# MSDC1 pad muxing: installed but never loaded by anything at boot.
+if [ -f "$KB/pinctrl/a3-pinctrl-msdc1.ko" ]; then
+  mkdir -p "$ROOT/lib/modules/$KVER/extra"
+  cp "$KB/pinctrl/a3-pinctrl-msdc1.ko" "$ROOT/lib/modules/$KVER/extra/a3-pinctrl-msdc1.ko"
+  echo "   installed a3-pinctrl-msdc1.ko (manual insmod only)"
+fi
 cp "$KB/boot/System.map-$KVER" "$ROOT/boot/" 2>/dev/null || true
 
 echo "== injecting modules $KVER =="
