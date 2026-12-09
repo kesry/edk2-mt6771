@@ -41,6 +41,7 @@ check "merged 22 region(s)"
 check "reg[1]=0x11e10000"
 check "dsi0@14014000"
 check "devinfo"
+check "broken-cd"
 
 # A merged tree that did not grow at all means the merge wrote nothing useful.
 size=$(wc -c < "$OUT")
