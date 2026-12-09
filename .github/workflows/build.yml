@@ -150,6 +150,10 @@ jobs:
           # dynamically linked 32-bit binary would fail on /lib/ld-linux-armhf.so.3
           # before printing anything. Statically linked, it runs as shipped and the
           # compat ioctl path can be tested without adding a foreign architecture.
+          aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-msdc1-pinmux \
+            Tools/a3-msdc1-pinmux.c
+          file out-tools/a3-msdc1-pinmux
+
           arm-linux-gnueabihf-gcc -O2 -Wall -static -o out-tools/a3vdec32 \
             Tools/a3-vcodec-32/a3vdec32.c
           file out-tools/a3vdec32
