@@ -36,14 +36,11 @@ Last verified: **2026-12-08** (HEAD `a218449`). Each row is one of three states 
 | 6.18.58 build | ✅ Passes | `Tools/build-kernel.sh`, CI job `kernel` |
 | 6.18.58 boots on device | ✅ Verified | First boot 2026-12-02 |
 | eMMC **HS400** | ✅ 200 MHz reached | 2026-12-07 (rev 36 / run #955): `timing spec: 10 (mmc HS400)`, **184 MB/s** (HS200: 108 MB/s) — see [docs/emmc-timing.md](docs/emmc-timing.md) |
-| WiFi (MT6631) | ✅ Works | 2026-12-06: `wlan0` up, 2.4 and 5 GHz scan and associate, MAC from NVRAM, regdomain CN |
+| WiFi (MT6631) | ✅ Works | 2026-12-06: `wlan0` up, 2.4 and 5 GHz scan and associate, MAC from NVRAM, regdomain CN; the full flow and its traps are in [docs/wifi.md](docs/wifi.md) |
 | USB gadget (RNDIS + ACM) | ✅ Verified | Default gadget, `ttyGS0` with autologin, SSH over USB |
 | VPU / VDEC / VENC codec | ❌ **Does not work** | Modules load and `/dev/Vcodec` exists, but every register window reads back `0x00000000`. The SMI LARB fix (`a218449`, 2026-12-08) is **not yet verified on device** |
 | Display / touch (Linux side) | ⬜ Unverified | The panel driver (`panel-a3-nt36672.c`), `simple-framebuffer` and the NT36672A touch driver are all written, but no document records a working screen or working touch under Linux |
 | BT / GPS / FM | ⬜ Unverified | Compiles, never tested on hardware |
-
-> **WiFi documentation is split**: the fact that WiFi works is backed on `main` only by code and commit `bab8bae`. The full write-up, `docs/wifi.md`, exists **only on the `wink-port` branch**.
-> On `main`, `docs/wifi-6.18-blocker.md`, `docs/a3-wifi-state.md` and friends still conclude "stuck at the TOP2 ack / no wlan0". Those conclusions are **obsolete**.
 
 ### Known open issues
 
@@ -259,7 +256,7 @@ WebUI, or restored by `a3-fix-vol1.sh`.
 | Boot chain, GRUB, partition layout | [docs/boot-flow.md](docs/boot-flow.md) |
 | eMMC / HS400 / write-protect region | [docs/emmc-timing.md](docs/emmc-timing.md) |
 | Kernel 6.18 assembly and DTB strategy | [docs/kernel-6.18.md](docs/kernel-6.18.md) |
-| WiFi status | `docs/wifi.md` on the `wink-port` branch (the `WIFI_*` files on `main` are obsolete) |
+| WiFi (MT6631 / CONSYS) | [docs/wifi.md](docs/wifi.md) |
 | VPU / codec | [docs/vpu-port.md](docs/vpu-port.md), [docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
 | USB (host / role / ACM) | [docs/otg.md](docs/otg.md), [docs/usb-role.md](docs/usb-role.md), [docs/usb-acm.md](docs/usb-acm.md) |
 | Physical keys | [docs/keys.md](docs/keys.md) |

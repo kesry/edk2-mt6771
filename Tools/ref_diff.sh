@@ -5,7 +5,7 @@
 #   Tools/ref_diff.sh wmt_drv        # one subtree
 #   Tools/ref_diff.sh --ids btif     # identifier-level diff: real API/register differences only
 #
-# Reference at $REF (default /workspace/test/ref-a10), pinned in docs/wifi-a10-recheck.md.
+# Reference at $REF (default /workspace/test/ref-a10), pinned in docs/wifi.md.
 set -u
 REF=${REF:-/workspace/test/ref-a10}
 OURS=$(cd "$(dirname "$0")/.." && pwd)/kernel/6.18/connectivity

@@ -34,7 +34,7 @@ ExecStartPre=/sbin/modprobe -q wlan_drv_gen3
 # a3wcn bringup is the userspace half of the stock Android stack:
 #   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
 #   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch
-#   WR-BUF:NVRAM (1026 bytes from /lib/firmware/APRDEB_WIFI)
+#   WR-BUF:NVRAM (1024-byte record, trimmed from the 1026-byte /lib/firmware/APRDEB_WIFI)
 #   write("1") to /dev/wmtWifi - power on, patch, probe
 # The srh_patch answerer has to be running first: the driver asks for the patch list
 # synchronously inside that blocking write and stalls without a listener.

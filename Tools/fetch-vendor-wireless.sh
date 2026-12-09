@@ -11,7 +11,7 @@
 # Tree: huawei-mediatek-devs/android_kernel_huawei_kobe2 (MT6765, lineage-18.1).
 # MT6765 is the same "connac" generation as MT6771 and its wlan_drv_gen4m carries
 # chips/connac - the backend for the MT6631 in this phone. Its Kconfig also offers
-# MTK_COMBO_CHIP_CONSYS_6771. See docs/wifi-research.md.
+# MTK_COMBO_CHIP_CONSYS_6771. See docs/wifi.md.
 set -eu
 
 SRC=${1:?kernel source directory}

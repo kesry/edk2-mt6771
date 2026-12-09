@@ -37,15 +37,11 @@
 | 6.18.58 构建 | ✅ 通过 | `Tools/build-kernel.sh`，CI job `kernel` |
 | 6.18.58 真机启动 | ✅ 已验证 | 2026-12-02 首次启动 |
 | eMMC **HS400** | ✅ 已达 200 MHz | 2026-12-07（rev 36 / run #955）：`timing spec: 10 (mmc HS400)`，**184 MB/s**（HS200 为 108 MB/s），见 [docs/emmc-timing.md](docs/emmc-timing.md) |
-| WiFi（MT6631） | ✅ 可用 | 2026-12-06：`wlan0` 上线，2.4/5 GHz 扫描与关联，NVRAM 提供 MAC，regdomain CN |
+| WiFi（MT6631） | ✅ 可用 | 2026-12-06：`wlan0` 上线，2.4/5 GHz 扫描与关联，NVRAM 提供 MAC，regdomain CN；完整流程与排错见 [docs/wifi.md](docs/wifi.md) |
 | USB gadget（RNDIS + ACM） | ✅ 已验证 | 默认 gadget，`ttyGS0` autologin，SSH over USB |
 | VPU / VDEC / VENC 编解码 | ❌ **不工作** | 模块可加载、`/dev/Vcodec` 存在，但所有寄存器窗口读回 `0x00000000`；SMI LARB 修复（`a218449`，2026-12-08）**尚未实机验证** |
 | 显示 / 触控（Linux 侧） | ⬜ 未验证 | 面板驱动 `panel-a3-nt36672.c`、`simple-framebuffer` 与 NT36672A 触控驱动都已写，但没有任何文档记录 Linux 下亮屏或触控可用 |
 | BT / GPS / FM | ⬜ 未验证 | 已编译，从未实测 |
-
-> **WiFi 文档分裂提醒**：WiFi 能用这件事在 `main` 上只有代码和 commit `bab8bae` 佐证；
-> 完整流程文档 `docs/wifi.md` 只存在于 **`wink-port` 分支**。
-> `main` 上的 `docs/wifi-6.18-blocker.md`、`docs/a3-wifi-state.md` 等仍是"卡在 TOP2 ack / 没有 wlan0"的旧结论，**已作废**。
 
 ### 已知未解决
 
@@ -259,7 +255,7 @@ head -3 /usr/bin/mount                        # 应是过滤脚本，不是 ELF
 | 启动链、GRUB、分区布局 | [docs/boot-flow.md](docs/boot-flow.md) |
 | eMMC / HS400 / 写保护区 | [docs/emmc-timing.md](docs/emmc-timing.md) |
 | 内核 6.18 组装与 DTB 策略 | [docs/kernel-6.18.md](docs/kernel-6.18.md) |
-| WiFi 现状 | `wink-port` 分支的 `docs/wifi.md`（`main` 上的 `WIFI_*` 系列已过期） |
+| WiFi（MT6631 / CONSYS） | [docs/wifi.md](docs/wifi.md) |
 | VPU / 编解码 | [docs/vpu-port.md](docs/vpu-port.md)、[docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
 | USB（host / role / ACM） | [docs/otg.md](docs/otg.md)、[docs/usb-role.md](docs/usb-role.md)、[docs/usb-acm.md](docs/usb-acm.md) |
 | 实体按键 | [docs/keys.md](docs/keys.md) |

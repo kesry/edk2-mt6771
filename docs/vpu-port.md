@@ -1,4 +1,4 @@
-# MT6771 硬件编解码：厂商驱动移植（分支 `vpu-port`）
+# MT6771 硬件编解码：厂商驱动移植
 
 > 起点：`docs/vpu-mainline-analysis.md`（P0 分析）。
 > 参考实现：`Winkmoon/android_kernel_xinran_oppo_mt6771` 分支 `android10`，
@@ -49,14 +49,11 @@ VPU 0x19100000 / 0x19200000         ← drivers/misc/mediatek/vpu/2.0      (两�
 
 ---
 
-## 1. 分支与工作流
+## 1. 工作流
 
-```
-vpu-port      本分支，从 wink-port@0afc826（P0 分析提交）拉出
-main          未改动，一个字节都没碰
-```
-
-`vpu-port` 上新增的全部内容：
+这项工作原先在 `vpu-port` 分支上做，现已合入 `main`，分支本身不再保留
+（`main` 是本仓库唯一的分支）。所以下文里"`vpu-port` 上新增的内容"读作
+"这次移植给 `main` 新增的内容"：
 
 ```
 kernel/6.18/vpu/                    厂商驱动 + 兼容层（唯一新增目录）
