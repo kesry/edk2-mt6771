@@ -540,6 +540,25 @@ function wireWifiDmaClock(root) {
  * nothing and the block never leaves reset.
  */
 function wireScpsysPowerDomains(root) {
+  /*
+   * Off unless A3_WIRE_VCODEC_PD=1.
+   *
+   * Writing power-domains onto vdec_gcon makes the platform bus attach our VDE
+   * domain before the codec driver probes (platform_probe calls
+   * dev_pm_domain_attach with PD_FLAG_ATTACH_POWER_ON). VDE is a child of DIS, so
+   * genpd then powers DIS up through a3_mtcmos_dis() - and DIS contains mmsys, the
+   * display block. With the panel showing a lit but black screen and the boot log
+   * reporting "a3-scpsys-dis on -> 0", that is the most likely culprit: our vendor
+   * MTCMOS sequence touches the display's power domain at boot.
+   *
+   * Keeping the provider registered is harmless - it only acts when a consumer
+   * attaches - so the default tree carries no consumers at all.
+   */
+  if (!process.env.A3_WIRE_VCODEC_PD) {
+    console.log("   scpsys power-domain wiring: skipped (set A3_WIRE_VCODEC_PD=1 to enable)");
+    return;
+  }
+
   const sys = find(root, "scpsys");
   if (!sys) {
     console.log("   scpsys node not found, power domains not wired");
@@ -587,6 +606,18 @@ function wireScpsysPowerDomains(root) {
  * are the numbers from their stock device tree.
  */
 function wireVdecInterrupts(root) {
+  /*
+   * Off unless A3_WIRE_VCODEC_IRQ=1. The driver requests this IRQ in probe and
+   * masks it immediately afterwards, but a level-low line that is already asserted
+   * can still run the vendor ISR in that window, and that ISR reads decoder
+   * registers - which stalls the bus when the block has no clock. Enable it only
+   * together with the power-domain wiring, when the block is known to be up.
+   */
+  if (!process.env.A3_WIRE_VCODEC_IRQ) {
+    console.log("   vdec/venc interrupt wiring: skipped (set A3_WIRE_VCODEC_IRQ=1 to enable)");
+    return;
+  }
+
   const spec = [
     { name: "vdec_gcon", irq: 250 },
     { name: "venc_gcon", irq: 247 },

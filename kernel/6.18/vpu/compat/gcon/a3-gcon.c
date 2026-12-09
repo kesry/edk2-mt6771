@@ -48,6 +48,24 @@
  *
  *     modprobe a3-gcon enable_at_init=1
  */
+/*
+ * Boot-time hardware writes are refused unless this is set.
+ *
+ * Everything below writes registers that only behave once the block has power and
+ * clocks: a3-gcon's gate enables and the vendor VDEC reset sequence, a3-scpsys'
+ * MTCMOS power-on, a3-smi's bus test. Putting those switches in /etc/modprobe.d -
+ * which is exactly what happened - makes every boot poke hardware in its
+ * unpowered state, and an unpowered VDEC window stalls the bus: watchdog reset,
+ * boot loop.
+ *
+ * So the switches stay, but they only take effect when this guard is also set.
+ *
+ *     insmod a3-gcon.ko vdec_reset=1 allow_boot_writes=1
+ */
+static bool allow_boot_writes;
+module_param_named(allow_boot_writes, allow_boot_writes, bool, 0444);
+MODULE_PARM_DESC(allow_boot_writes, "permit hardware writes at module init (default: off)");
+
 static bool enable_at_init;
 module_param(enable_at_init, bool, 0444);
 MODULE_PARM_DESC(enable_at_init, "enable all registered gates at load time");
@@ -311,7 +329,9 @@ static int a3_register_gates(struct device_node *node,
 
 	pr_info("a3-gcon: registered %u gates for %pOF\n", n, node);
 
-	if (enable_at_init) {
+	if (enable_at_init && !allow_boot_writes) {
+		pr_info("a3-gcon: enable_at_init ignored, set allow_boot_writes=1 to permit\n");
+	} else if (enable_at_init) {
 		for (i = 0; i < n; i++) {
 			struct clk_hw *hw = clk_data->hws[descs[i].id];
 
@@ -441,8 +461,11 @@ static int __init a3_gcon_init(void)
 		pr_warn("a3-gcon: no mediatek,venc_gcon node\n");
 	}
 
-	if (vdec_reset)
+	if (vdec_reset && allow_boot_writes) {
 		a3_vdec_reset_hw();
+	} else if (vdec_reset) {
+		pr_info("a3-gcon: vdec_reset ignored, set allow_boot_writes=1 to permit writes at init\n");
+	}
 
 	if (dump_regs) {
 		a3_dump_block(A3_DUMP_VDEC_MAIN, "VDEC main");
