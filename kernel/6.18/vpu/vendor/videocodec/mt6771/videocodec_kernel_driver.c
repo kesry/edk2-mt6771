@@ -665,11 +665,66 @@ static bool vcodec_lock_kernel;
 module_param_named(lock_kernel, vcodec_lock_kernel, bool, 0644);
 MODULE_PARM_DESC(lock_kernel, "grant the HW lock without the wait-event handshake");
 
+/*
+ * Release the VDEC block from reset, the way the vendor HAL does it.
+ *
+ * Powering the domain and enabling the clocks is not enough: until this sequence
+ * has run the MISC window reads 0x00000000 for every word, which is what made the
+ * whole bring-up look dead. The fifteen writes were recovered from libvcodecdrv.so
+ * (H264_HAL_ResetHW at 0x3d99c plus one extra write from H264_HAL_InitVDecHW) and
+ * verified from userspace: afterwards MISC+0x004 reads back 0x10, the value step 15
+ * writes, and the values persist.
+ *
+ * Called from vdec_power_on() on the first user, so it runs when a client asks for
+ * the hardware - never at boot.
+ */
+static void a3_vdec_reset_hw(void)
+{
+	void __iomem *sys, *misc, *vld;
+	int i;
+
+	sys = ioremap(VDEC_BASE_PHY, 0x1000);
+	misc = ioremap(VDEC_BASE_PHY + 0x20000, 0x1000);
+	vld = ioremap(VDEC_BASE_PHY + 0x21000, 0x1000);
+	if (!sys || !misc || !vld) {
+		pr_info("[VCODEC] VDEC reset: ioremap failed\n");
+		goto out;
+	}
+
+	writel(0x1, sys + 0x000);
+	for (i = 0; i < 50000; i++)
+		if (readl(vld + 0xf4) & (1u << 15))
+			break;
+
+	writel(0x101, vld + 0x108);
+	writel(0x00000002, misc + 0x084);
+	writel((readl(misc) & 0xff401ff0u) | 0x00800000u, misc);
+	writel(0x000001f7, misc + 0x0c8);
+	writel(0x13e3180, misc + 0x0cc);
+	writel(0xffffffe1, misc + 0x178);
+	writel(0x00000000, misc + 0x0f4);
+	writel(0x00000002, misc + 0x084);
+	writel(0x0, vld + 0x108);
+	writel(0x1, sys + 0x018);
+	writel(0x1, misc + 0x0ec);
+	writel(0x0065ff10, misc + 0x160);
+	writel(0x00000010, misc + 0x004);
+
+	pr_info("[VCODEC] VDEC reset released: vld+f4 polls=%d MISC=%08x MISC+4=%08x\n",
+		i, readl(misc), readl(misc + 0x004));
+out:
+	if (sys) iounmap(sys);
+	if (misc) iounmap(misc);
+	if (vld) iounmap(vld);
+}
+
 void vdec_power_on(void)
 {
 	int ret = 0;
+	bool first_user;
 
 	mutex_lock(&VdecPWRLock);
+	first_user = (gu4VdecPWRCounter == 0);
 	gu4VdecPWRCounter++;
 	mutex_unlock(&VdecPWRLock);
 	ret = 0;
@@ -702,6 +757,10 @@ void vdec_power_on(void)
 	smi_bus_prepare_enable(SMI_LARB1, "VDEC");
 	VCODEC_CLK_ENABLE(clk_MT_SCP_SYS_VDE);
 	VCODEC_CLK_ENABLE(clk_MT_CG_VDEC);
+
+	/* First user: release the block from reset, otherwise every register reads 0. */
+	if (first_user)
+		a3_vdec_reset_hw();
 }
 
 #ifdef VCODEC_DEBUG_SYS
