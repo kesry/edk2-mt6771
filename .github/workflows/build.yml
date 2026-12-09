@@ -126,6 +126,10 @@ jobs:
           arm-linux-gnueabihf-gcc -O2 -Wall -static -o out-tools/a3vdec32 \
             Tools/a3-vcodec-32/a3vdec32.c
           file out-tools/a3vdec32
+
+          # The 32-bit runtime the vendor codec stack needs, extracted from the stock
+          # images ahead of time: the device has no way to obtain those files itself.
+          cp Tools/prebuilt/bionic32.tar.gz out-tools/
           ls -l out-tools
 
       - name: Upload the debug tools
