@@ -122,8 +122,18 @@ int main(int argc, char **argv)
 	report("DecodeOneUnit", sym_decode);
 	report("GetDecoderAPI", sym_api);
 
-	/* GetDecoderAPI() takes no arguments and returns the codec API table. */
-	if (sym_api) {
+	/*
+	 * GetDecoderAPI() takes no arguments and returns the codec API table.
+	 *
+	 * Only call it with A3_TRY_GETAPI set. Its signature is reconstructed -
+	 * nothing in the shipped headers declares it - and it is the first vendor
+	 * instruction this program runs, so on 2026-12-09 the harness died here with
+	 * SIGSEGV before printing any result. It is informational only and is not
+	 * needed to open the decoder.
+	 */
+	if (sym_api && getenv("A3_TRY_GETAPI")) {
+		printf("== calling GetDecoderAPI() ...\n");
+		fflush(stdout);
 		void *api = ((get_decoder_api_fn)sym_api)();
 		printf("== GetDecoderAPI() -> %p%s\n", api,
 		       api ? "" : "  <NULL>");
@@ -140,6 +150,8 @@ int main(int argc, char **argv)
 		return g_fail ? 2 : 0;
 	}
 
+	printf("== calling Vdec_Drv_H264_open(&handle) ...\n");
+	fflush(stdout);
 	r = ((vdec_h264_open_fn)sym_open)(&h);
 	printf("== Vdec_Drv_H264_open(handle*) = %d, handle = 0x%lx\n", r, h);
 	if (r != 0 || !h) {
@@ -148,6 +160,8 @@ int main(int argc, char **argv)
 	}
 
 	if (sym_init && r == 0 && h) {
+		printf("== calling Vdec_Drv_H264_init(handle) ...\n");
+		fflush(stdout);
 		r = ((vdec_h264_init_fn)sym_init)(h);
 		printf("== Vdec_Drv_H264_init(handle) = %d\n", r);
 		if (r != 0)
