@@ -18,6 +18,17 @@
  *   LD_PRELOAD=/vendor/lib/libionshim.so \
  *   /vendor/bin/a3vdec_val
  *
+ * Diagnose a linker crash (same binary, no extra tooling on the device):
+ *   /vendor/bin/a3vdec_val /vendor/lib/libvcodecdrv.so /vendor/lib/libbwc.so ...
+ * With arguments the harness becomes a "load one library at a time" walker: it
+ * prints the path, flushes, then dlopen()s it. If the bionic linker dies, the last
+ * path printed is the library it died on - that is the only reliable way to
+ * bisect a SIGSEGV that kills the process inside the linker before dlerror()
+ * ever gets a chance to report anything.
+ *   /vendor/bin/a3vdec_val /vendor/lib            # every *.so in that directory
+ * A directory argument is expanded to its *.so files in sorted order, so the tree
+ * can be walked partition by partition without typing 35 paths by hand.
+ *
  * The four symbols resolved below are exported directly by libvcodecdrv.so (the
  * VAL/DRV body) - no OMX/binder is required for them.
  *
@@ -36,9 +47,12 @@
  * or a nonsense return, the signatures are the first thing to re-check - the
  * harness prints enough to confirm which symbol was reached.
  */
+#include <dirent.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "val_types_public.h"
 
@@ -68,7 +82,9 @@ static void report(const char *what, const void *p)
 		g_fail = 1;
 }
 
-int main(void)
+int a3_load_each(int argc, char **argv);
+
+int main(int argc, char **argv)
 {
 	void *lib;
 	void *sym_open, *sym_init, *sym_decode, *sym_api;
@@ -77,6 +93,11 @@ int main(void)
 
 	printf("== a3vdec_val: 32-bit process, sizeof(void*) = %u\n",
 	       (unsigned int)sizeof(void *));
+
+	/* Diagnostic mode: "a3vdec_val [--order] <lib> ..." walks the libraries one
+	 * by one so a linker-side crash can be attributed to a single file. */
+	if (argc > 1)
+		return a3_load_each(argc, argv);
 	printf("   VAL_DRIVER_TYPE_H264_DEC = %d, VAL_RESULT_NO_ERROR = %d\n",
 	       (int)VAL_DRIVER_TYPE_H264_DEC, (int)VAL_RESULT_NO_ERROR);
 
@@ -135,4 +156,98 @@ int main(void)
 
 	printf("== %s\n", g_fail ? "RESULT: FAIL" : "RESULT: OK");
 	return g_fail ? 1 : 0;
+}
+
+/*
+ * Diagnostic mode: load libraries one at a time and say which one is being loaded
+ * *before* the load happens, with stdout flushed.
+ *
+ * A SIGSEGV inside the bionic linker leaves nothing behind - no dlerror(), no
+ * tombstone (debuggerd does not exist on a mainline device), just
+ * "libc: Fatal signal 11 ... in tid (linker)". Printing and flushing first turns
+ * that silence into an attribution: the last "-> " line is the culprit.
+ *
+ * A directory argument is expanded to its *.so files (sorted), so
+ * `a3vdec_val /system/lib` then `a3vdec_val /vendor/lib` tells you which half of
+ * the runtime is broken.
+ */
+static int load_one(const char *path)
+{
+	void *h;
+	printf("-> %s\n", path);
+	fflush(stdout);
+	h = dlopen(path, RTLD_NOW);
+	if (!h) {
+		printf("   FAILED: %s\n", dlerror());
+		fflush(stdout);
+		return 1;
+	}
+	printf("   ok %p\n", h);
+	fflush(stdout);
+	/* Intentionally not dlclose()d: unloading hides the state the next load
+	 * would see, and the interesting failures are at load time. */
+	return 0;
+}
+
+static int load_dir(const char *dir)
+{
+	DIR *d;
+	struct dirent *de;
+	char **names = NULL;
+	size_t n = 0, cap = 0, i, j;
+	char path[512];
+	int fails = 0;
+
+	d = opendir(dir);
+	if (!d) {
+		printf("   cannot open directory %s\n", dir);
+		return 1;
+	}
+	while ((de = readdir(d)) != NULL) {
+		size_t len = strlen(de->d_name);
+		if (len < 4 || strcmp(de->d_name + len - 3, ".so") != 0)
+			continue;
+		if (n == cap) {
+			cap = cap ? cap * 2 : 16;
+			char **grown = realloc(names, cap * sizeof(*names));
+			if (!grown) { closedir(d); free(names); return 1; }
+			names = grown;
+		}
+		names[n] = strdup(de->d_name);
+		if (!names[n]) { closedir(d); return 1; }
+		n++;
+	}
+	closedir(d);
+	/* insertion sort: no qsort, this list is tiny and it keeps the shim free of
+	 * extra bionic surface */
+	for (i = 1; i < n; i++) {
+		char *k = names[i];
+		for (j = i; j > 0 && strcmp(names[j - 1], k) > 0; j--)
+			names[j] = names[j - 1];
+		names[j] = k;
+	}
+	for (i = 0; i < n; i++) {
+		snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+		fails += load_one(path);
+		free(names[i]);
+	}
+	free(names);
+	printf("== %s: %u library file(s), %d failed to load\n",
+	       dir, (unsigned int)n, fails);
+	return fails ? 1 : 0;
+}
+
+int a3_load_each(int argc, char **argv)
+{
+	int i, fails = 0;
+
+	for (i = 1; i < argc; i++) {
+		if (argv[i][0] == '/')
+			fails += load_one(argv[i]);
+		else
+			fails += load_dir(argv[i]);
+	}
+	printf("== load walk: %d failure(s)%s\n", fails,
+	       fails ? "" : "  (every library loaded)");
+	return fails ? 1 : 0;
 }
