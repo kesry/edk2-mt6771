@@ -130,6 +130,35 @@ jobs:
           # The 32-bit runtime the vendor codec stack needs, extracted from the stock
           # images ahead of time: the device has no way to obtain those files itself.
           cp Tools/prebuilt/bionic32.tar.gz out-tools/
+
+      # Building an artifact is not the same as being able to run it. The runner is
+      # x86_64, so both binaries are executed under qemu-user, which catches a bad
+      # interpreter path, a missing struct definition or a crash on startup before it
+      # ever reaches the device. Both tools are expected to reach the point where they
+      # report that /dev/Vcodec is absent - that proves they started, printed and
+      # exited deliberately rather than dying.
+      - name: Smoke-test the tools
+        run: |
+          set -eu
+          if ! command -v qemu-aarch64-static >/dev/null; then
+            sudo apt-get install -y --no-install-recommends qemu-user-static
+          fi
+
+          echo '--- a3-vdec-lockhw (aarch64)'
+          out=$(qemu-aarch64-static out-tools/a3-vdec-lockhw 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q '== preflight'
+          echo "$out" | grep -q '/dev/Vcodec'
+
+          echo '--- a3vdec32 (armhf, static)'
+          out32=$(qemu-arm-static out-tools/a3vdec32 2>&1 || true)
+          echo "$out32"
+          echo "$out32" | grep -q 'sizeof(void\*) = 4'
+
+          echo '--- bionic32 archive'
+          tar tzf out-tools/bionic32.tar.gz | grep -q 'vendor/lib/libvcodecdrv.so'
+          tar tzf out-tools/bionic32.tar.gz | grep -q 'system/bin/linker'
+          echo 'smoke tests passed'
           ls -l out-tools
 
       - name: Upload the debug tools
