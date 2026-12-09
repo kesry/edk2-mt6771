@@ -10,7 +10,11 @@ Layout, ready to unpack at `/opt/bionic`:
 
 ```
 system/bin/linker        bionic dynamic linker (32-bit)
-system/bin/toybox        used as /system/bin/sh
+system/bin/toybox        used as /system/bin/sh (64-bit, for reference only)
+system/bin/canary32      a 32-bit bionic executable (vendor vtservice_hidl), used to
+                         prove the 32-bit bionic linker starts: /system/bin/sh and
+                         toybox are both 64-bit on this device, so neither can
+                         exercise the 32-bit linker
 system/lib/*.so          libc, libm, libdl, libc++, liblog, libcutils, libutils,
                          libui, libhardware, libion, libbinder, libsync,
                          libstagefright_omx, libmedia_omx
