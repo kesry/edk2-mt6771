@@ -36,11 +36,18 @@
  * 64-bit one, so the fields have to be where the vendor's 32-bit structure puts them.
  * Pointers are 4 bytes here, which is the whole reason the two paths differ.
  */
+/*
+ * Must match the driver's COMPAT_VAL_MEMORY_T field for field, in this order:
+ * eMemType, u4MemSize, pvMemVa, pvMemPa, eAlignment, pvAlignMemVa, pvAlignMemPa,
+ * eMemCodec, i4IonShareFd, pIonBufhandle, pvReserved, u4ReservedSize.
+ *
+ * The first version put a u4MemSign first and padded the tail, which shifted
+ * every field: the compat handler read u4MemSize from offset 4 - where this struct
+ * had eMemType (zero) - so the allocator got a zero size and returned -EINVAL.
+ */
 struct val_memory32 {
-	uint32_t u4MemSign;
 	uint32_t eMemType;
 	uint32_t u4MemSize;
-	uint32_t u4MemSize_hi;	/* upper half of the 64-bit union on 32-bit */
 	uint32_t pvMemVa;
 	uint32_t pvMemPa;
 	uint32_t eAlignment;
@@ -49,7 +56,8 @@ struct val_memory32 {
 	uint32_t eMemCodec;
 	uint32_t i4IonShareFd;
 	uint32_t pIonBufhandle;
-	uint32_t tail[6];
+	uint32_t pvReserved;
+	uint32_t u4ReservedSize;
 };
 
 struct val_hw_lock32 {
