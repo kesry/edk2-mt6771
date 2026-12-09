@@ -522,6 +522,33 @@ function wireDisableDrm(root) {
   return off.length ? off.join(" ") : "no dsi nodes";
 }
 
+
+// ---------------------------------------------------------------------------
+// Carry the LK "chosen" ATAGs over into the booted device tree.
+//
+// LK leaves a full set of atag,* properties in its own DTB - devinfo, mem, boot,
+// masp, ptp, videolfb*, mdinfo and so on. The merge used to take only the
+// reserved-memory children from that tree, so all of these were dropped and the
+// booted kernel had a chosen node with nothing but bootargs.
+//
+// That is not cosmetic: the vendor codec userspace reads
+// /proc/device-tree/chosen/atag,devinfo (the string is in libvcodecdrv.so) to
+// identify the platform, and Vdec_Drv_H264_open() returns -1 without touching
+// /dev/Vcodec at all when it is absent. Copy every atag,* property across.
+function wireChosenAtags(root, lkRoot) {
+  const ours = findPath(root, ["chosen"]);
+  const theirs = findPath(lkRoot, ["chosen"]);
+  if (!ours || !theirs) return "no chosen node";
+
+  const copied = [];
+  for (const [name, val] of theirs.props) {
+    if (!name.startsWith("atag,")) continue;
+    setProp(ours, name, val);
+    copied.push(name.slice(5));
+  }
+  return copied.length ? copied.join(" ") : "no atag,* properties";
+}
+
 function wireMmcTiming(root) {
   // Same guard style as wireConsys: the A/B reference tree must stay byte-exact
   // with what the 6.12 kernel boots.
@@ -860,6 +887,7 @@ function main() {
   const mmctop = wireMsdcTopBase(ours.root);
   const sd = wireMsdc1Sd(ours.root);
   const drm = wireDisableDrm(ours.root);
+  const atags = wireChosenAtags(ours.root, lk.root);
   /* these must run before serialisation, or the properties never reach the DTB */
   wireScpsysPowerDomains(ours.root);
   wireVdecInterrupts(ours.root);
@@ -875,6 +903,7 @@ function main() {
   console.log(`emmc top base : ${mmctop}`);
   console.log(`sd msdc1      : ${sd}`);
   console.log(`drm disabled  : ${drm}`);
+  console.log(`chosen atags  : ${atags}`);
   return 0;
 }
 
