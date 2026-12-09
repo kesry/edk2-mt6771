@@ -165,6 +165,26 @@ jobs:
           file out-tools/libionshim.so
           file out-tools/libionshim.so | grep -q 'ELF 32-bit.*shared object'
 
+          # No-op stand-in for the vendor libpowerhalwrap_vendor.so. The real one
+          # is a PowerHAL PMQoS hint wrapper whose only purpose in the codec graph
+          # is to DT_NEEDED the whole MediaTek HIDL power chain (libhidlbase,
+          # android.hardware.power@1.x, libhwbinder, ...). libvcodecdrv.so and
+          # libHEVCdec_sa.ca7.android.so only use five PowerHal_Wrap_scn* symbols
+          # from it, so this exports exactly those and returns success; the HIDL
+          # libraries are then not needed in the chroot at all.
+          # Same bare-shared-object recipe as libionshim.so: no libc DT_NEEDED,
+          # so it can sit next to bionic libraries loaded by the bionic linker.
+          arm-linux-gnueabihf-gcc -marm -O2 -shared -fPIC -nostdlib -nostartfiles \
+            -Wl,-soname,libpowerhalwrap_vendor.so -Wl,--allow-shlib-undefined \
+            -Wl,-z,noexecstack \
+            -o out-tools/libpowerhalwrap_vendor.so \
+            Tools/a3-vcodec-32/powerhalwrap-stub.c
+          file out-tools/libpowerhalwrap_vendor.so
+          file out-tools/libpowerhalwrap_vendor.so | grep -q 'ELF 32-bit.*shared object'
+          # it must not have grown a DT_NEEDED on libc: that would make it
+          # unloadable in the bionic chroot
+          ! node Tools/a3-elf32-dyn.js needed out-tools/libpowerhalwrap_vendor.so | grep -q .
+
           # Minimal 32-bit bionic VAL/DRV harness. This is the only artifact that
           # needs the Android NDK: it must link against bionic (armv7a), not
           # armhf/glibc, because it runs inside the extracted bionic chroot next to
@@ -208,15 +228,44 @@ jobs:
           echo '--- bionic32 archive'
           tar tzf out-tools/bionic32.tar.gz | grep -q 'vendor/lib/libvcodecdrv.so'
           tar tzf out-tools/bionic32.tar.gz | grep -q 'system/bin/linker'
-          echo 'smoke tests passed'
-          echo '--- boot the 32-bit bionic runtime under qemu (informational)'
-          rm -rf /tmp/bionic32
-          tar xzf out-tools/bionic32.tar.gz -C /tmp
-          if qemu-arm-static -L /tmp/bionic32 /tmp/bionic32/system/bin/linker \
-               /system/bin/toybox echo BIONIC-OK 2>&1 | tee /tmp/bionic.out | grep -q BIONIC-OK; then
-            echo 'bionic runtime booted and ran toybox under qemu'
+          # The archive is the *minimal* runtime: the HIDL power chain that the
+          # real libpowerhalwrap_vendor.so used to drag in must not be in it.
+          for l in libhidlbase.so libhidltransport.so libhwbinder.so \
+                   android.hardware.power@1.0.so vendor.mediatek.hardware.power@2.0.so \
+                   libbinder.so libui.so libMtkOmxVdecEx.so; do
+            if tar tzf out-tools/bionic32.tar.gz | grep -q "/$l\$"; then
+              echo "::error::bionic32.tar.gz still contains $l"; exit 1
+            fi
+          done
+          rm -rf /tmp/verify32 && mkdir -p /tmp/verify32
+          tar xzf out-tools/bionic32.tar.gz -C /tmp/verify32
+
+          # Static closure check: every DT_NEEDED and every undefined non-weak
+          # symbol of every library must have a provider in the tree, with the
+          # five PowerHal symbols coming from the stub. A gap here shows up on the
+          # device as a SIGSEGV inside the linker, not as a nice error message.
+          echo '--- dependency closure of the extracted runtime'
+          node Tools/a3-verify-bionic32.js --dir /tmp/verify32/bionic32 \
+            --stub out-tools/libpowerhalwrap_vendor.so
+
+          # ...and again with the stub installed where the chroot will have it, so
+          # the built stub itself is validated (marker + five required exports).
+          mkdir -p /tmp/verify32/bionic32/vendor/lib
+          install -m0644 out-tools/libpowerhalwrap_vendor.so /tmp/verify32/bionic32/vendor/lib/
+          node Tools/a3-verify-bionic32.js --dir /tmp/verify32/bionic32 \
+            --stub out-tools/libpowerhalwrap_vendor.so --quiet
+
+          echo '--- try the 32-bit bionic runtime under qemu (informational)'
+          mkdir -p /tmp/verify32/bionic32/vendor/bin
+          cp out-tools/a3vdec_val /tmp/verify32/bionic32/vendor/bin/
+          if timeout 60 qemu-arm-static -L /tmp/verify32/bionic32 \
+               /tmp/verify32/bionic32/system/bin/linker \
+               --library-path /system/lib:/vendor/lib \
+               /vendor/bin/a3vdec_val 2>&1 | tee /tmp/a3vdec_val.out | grep -q '32-bit process'; then
+            echo 'the 32-bit bionic linker started and reached the harness main()'
           else
-            echo 'WARNING: bionic runtime did not boot under qemu (not fatal)'
+            echo 'WARNING: a3vdec_val did not reach main() under qemu (not fatal)'
+            sed -n '1,20p' /tmp/a3vdec_val.out || true
           fi
           ls -l out-tools
 
