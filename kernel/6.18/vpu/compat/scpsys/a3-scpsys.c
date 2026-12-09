@@ -445,9 +445,17 @@ struct a3_pg_desc {
  * CAM, AUDIO, MD1 and CONN; they are left out on purpose - see the file header.
  */
 static const struct a3_pg_desc a3_pg_descs[] = {
-	{ SCP_SYS_DIS, "pg_dis", NULL,     a3_mtcmos_dis },
-	{ SCP_SYS_VEN, "pg_ven", "pg_dis", a3_mtcmos_ven },
-	{ SCP_SYS_VDE, "pg_vde", "pg_dis", a3_mtcmos_vde },
+	{ SCP_SYS_DIS, "pg_dis", NULL, a3_mtcmos_dis },
+	/*
+	 * VEN and VDE must NOT list pg_dis as their parent. If they did, enabling the
+	 * codec clock would walk the CCF parent chain and enable pg_dis, which runs
+	 * a3_mtcmos_dis(ON) - the DIS MTCMOS sequence that disturbs the already-on
+	 * display domain and turns the panel black. DIS is powered by the display/LK
+	 * path at boot and stays on; the codec only manages its own VEN/VDE domains,
+	 * which are physically powered independently of DIS in the SPM.
+	 */
+	{ SCP_SYS_VEN, "pg_ven", NULL, a3_mtcmos_ven },
+	{ SCP_SYS_VDE, "pg_vde", NULL, a3_mtcmos_vde },
 };
 
 #define A3_PG_NUM ARRAY_SIZE(a3_pg_descs)
