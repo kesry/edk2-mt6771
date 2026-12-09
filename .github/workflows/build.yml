@@ -145,7 +145,7 @@ jobs:
           fi
 
           echo '--- a3-vdec-lockhw (aarch64)'
-          out=$(qemu-aarch64-static out-tools/a3-vdec-lockhw 2>&1 || true)
+          out=$(qemu-aarch64-static -L /usr/aarch64-linux-gnu out-tools/a3-vdec-lockhw 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q '== preflight'
           echo "$out" | grep -q '/dev/Vcodec'
