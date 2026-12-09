@@ -94,10 +94,23 @@ sudo chroot /opt/bionic /system/bin/linker \
 #   == a3vdec_val: 32-bit process, sizeof(void*) = 4
 #   == dlopen(libvcodecdrv.so) ok (...)
 #   == exported DRV symbols ...
-#   == Vdec_Drv_H264_open(handle*) = 0, handle = 0x...
-#   == Vdec_Drv_H264_init(handle) = 0
-#   == RESULT: OK
+#   == DRV layer ABI (measured with Tools/a3-arm32-dis.js)
+#   == not calling Vdec_Drv_H264_open/init: both need the ...
+#   == RESULT: OK (library loads, DRV exports resolve)
+#   == note: no vendor decoder code was executed by this run
 ```
+
+**注意默认跑法不执行任何厂商指令**——原因见下面「`eVDecDrvInit` 的真实签名」一节。
+想试调用就加环境变量（每个都可能在设备上 SIGSEGV，这正是它们存在的意义）：
+
+```sh
+A3_TRY_DRVINIT=1   # eVDecDrvInit(伪造 ctx, NULL, &in)，ctx[0]=0x100（可用 A3_DRVINIT_CODE 改）
+A3_TRY_GETAPI=1    # GetDecoderAPI(codec_id, "a3vdec_val", &out, NULL)，codec_id 默认 1
+A3_TRY_H264_OPEN=1 # Vdec_Drv_H264_open(0,0,0,0)，应当确定性返回 0xff000000
+```
+
+`A3_TRY_GETAPI` 最值得先试：它是 `libvcodecdrv.so` 里**唯一** `dlopen` 具体解码库
+（`libh264dec_sa.ca7.so` 等）的入口。
 
 也可以 `chroot /opt/bionic /system/bin/sh` 进壳后手动跑，方便设 `LD_PRELOAD`。
 
@@ -130,6 +143,133 @@ node Tools/a3-verify-bionic32.js --dir /opt/bionic \
 两个脚本都只依赖 node。`a3-elf32-dyn.js` 的 `.dynsym` 条目数取自 `DT_GNU_HASH`：这批库
 **没有** `DT_HASH`（tag 4），按 `nchain` 解析会得到 0 个符号、然后"什么都没缺"地骗过自己。
 
+## `eVDecDrvInit` 的真实签名（反汇编实测）
+
+本机没有 binutils（没有 objdump/readelf，也没有 gcc/NDK），所以这一节的数据是用
+**自写的** `Tools/a3-arm32-dis.js` 从 `libvcodecdrv.so` 里直接解出来的：
+
+```sh
+node Tools/a3-arm32-dis.js func    <lib> eVDecDrvInit     # 反汇编单个导出函数
+node Tools/a3-arm32-dis.js callers <lib> dlopen           # 谁调用了某个导入符号
+node Tools/a3-arm32-dis.js strings <lib> "lib.*\\.so"     # 运行期 dlopen 目标
+node Tools/a3-arm32-dis.js plt     <lib> dlopen           # .plt 桩 -> 符号
+node Tools/a3-arm32-dis.js ldrdist <lib> <addr> <len>     # 结构体偏移直方图
+```
+
+这个库只有 `DT_GNU_HASH`（没有 `DT_HASH`）、保留着节头（`.plt`/`.rodata`/`.text`），
+所以工具做三件事：ELF32 解析 → 解 `.plt` 的 16 字节桩（`add ip,pc,#0` /
+`add ip,ip,#0x78000` / `ldr pc,[ip,#off]`）拿到 GOT 槽，再用 `.rel.plt` 换回符号名 →
+**手写 Thumb-2 反汇编器**（16 位编码全覆盖 + gcc/clang `-O2` 实际会生成的 32 位编码；
+不认识的按 `.word32` 原样打印，不会"猜得像模像样"）。
+
+### 函数结构
+
+```
+2bb60  e92d4ff0  push.w {r4-r11, lr}
+2bb64  b089      sub sp, #36
+2bb66  4604      mov r4, r0              ; arg0 -> r4
+2bb6a  4692      mov r10, r2             ; arg2 -> r10（存下来，说明真的用）
+2bb6c  4689      mov r9,  r1             ; arg1 -> r9 （同上）
+2bb68  48d1      ldr r0, [pc, #836]      ; = 0xc88fe
+2bb6e  4478      add r0, pc              ; -> .got，0xc88fe + 0x2bb72 = 0xf4470
+2bb70  f8d0b000  ldr.w r11, [r0, #0]     ; GOT[0]
+2bb74  f8db0000  ldr.w r0, [r11, #0]
+2bb78  9008      str r0, [sp, #32]       ; __stack_chk_guard（栈保护）
+2bb7a  2000      movs r0, #0
+2bb7c  f8928018  ldrb.w r8, [r2, #24]    <<== 崩在这里
+2bb80  2900      cmp r1, #0
+2bb82  f8840370  strb.w r0, [r4, #880]
+2bb86  d016      beq ...
+```
+
+三个结论：
+
+* **Thumb**：dynsym 的 `st_value` 是 `0x2bb61`，最低位 = 1。函数体 `0x2bb60`，长度
+  `0x3f0`（`st_size` = 1008，正好到下一个函数的字面量池）。
+* **三个指针参数**：`r0`/`r1`/`r2` 在入口就被搬进 callee-saved 寄存器，然后
+  `r2` 第 8 条指令就被解引用（`+0x18` 取一个字节）。`r1` 在 `cmp r1,#0` 里判空，
+  后面又作为第 4 个参数传给 ctx 里的函数指针。所以**不是** `int f(void **)`。
+* **`r0` 不是出参，是调用者自己持有的上下文**：进入函数后立刻
+  `ldr r0,[r4,#0]` + 一长串 `cmp.w r0,#0x2000 / #0x200000 / #0x10000000 ...` 的
+  分派，把 `[r4+0]` 这个"码"翻译成一个 `VAL_DRIVER_TYPE_T` 写回 `[r4+60]`
+  （`str r6,[r4,#60]` 紧跟 `add.w r7,r4,#60` + `blx eValInit`）。
+  `0x100` 这一支翻译出 `6`，正好是 `val_types_public.h` 里的
+  `VAL_DRIVER_TYPE_H264_DEC = 6`；`0x2000` 那支翻译出 `26` = `HEVC_ENC`，
+  `0x3f`(31) 出 `10` = `MP1_MP2_DEC`。所以 `[r4+0]` 是"drv/编解码码"。
+* 函数尾部 `add.w r7,r4,#60; blx eValInit` / `add.w r8,r4,#52; blx eHalInit`，
+  再 `ldr.w r5,[r11,#4]!` + `blx r5`（调用 `[ctx+4]` 里的驱动 ops），
+  参数是 `(ctx+44, [ctx+52], [ctx+60], arg1, arg2, [ctx])`。
+  返回 `r5`：0 = 成功，1 = 失败，2 = 另一种失败。
+
+上下文结构（四个导出函数共用，最大偏移 880，故 ≥ 888 字节）：
+
+| 偏移 | 类型 | 含义 |
+|---|---|---|
+| +0 | u32 | drv/编解码码，`eVDecDrvInit+0x56` 的分派依据 |
+| +4 | ptr | 驱动 ops 入口，`eVDecDrvInit+0x30` BLX |
+| +28 | ptr | `eVDecDrvDeInit` 用的清理回调 |
+| +44 | ptr | 传给 ops 的第一参数 |
+| +48/+56/+64 | u8 | "cleanup / HAL 已 init / VAL 已 init" 标志 |
+| +52 | obj | HAL 对象（`eHalInit`/`eHalDeInit`） |
+| +60 | obj | VAL 对象（`eValInit`/`eValDeInit`），首字段是 `VAL_DRIVER_TYPE_T` |
+| +774/+776 | u16 | 源宽/高 |
+| +800 | FILE* | 可选日志文件，`eVDecDrvRelease` 会 `fclose` |
+| +864/+868/+872/+880 | — | `eVideoSetParam` key / 标志 / 重试计数 / 日志+perf 标志 |
+
+### 崩溃点根因
+
+`fault addr 0x18` = 某个 `[rX, #0x18]` 里 `rX == 0`。整个 1008 字节里**只有两条**
+指令碰偏移 `0x18`：
+
+```
+2bb7c  f8928018  ldrb.w r8, [r2, #24]     ; 读
+2bdc6  f88a0018  strb.w r0, [r10, #24]    ; 写（r10 == r2，在函数很后面）
+```
+
+崩的是**读**那一条，而它在第 8 条指令。harness 只传了 `&drv`，`r2` 是上一个
+`printf`/`dlsym` 留下来的垃圾；实测 `r2 == 0`，于是 `0 + 0x18 = 0x18`。
+**这跟 `dlopen` 毫无关系**：`eVDecDrvInit` 里 20 个调用点全是
+`eValInit/eHalInit/eValDeInit/eHalDeInit/eVideoSetParam/property_set/fwrite/fflush/
+fileno/fsync/syscall/__android_log_print/DrvEnablePerfService*/__stack_chk_fail`，
+**一个 `dlopen`/`dlsym` 都没有**，所以不需要 `libperfservice` stub。
+库里那句 `[ERROR] eVEncDrvInit dlopen perfservice failed, %s` 属于**编码器**路径
+（`eVEncDrvInit` 在同一个 .so 的 `.text+0x2d740`）；全库 `dlopen` 只被
+`DrvEnableVencPerfService`/`DrvDisableVencPerfService`/`GetEncoderAPI`/
+`GetDecoderAPI` 调用，和 `eVDecDrvInit` 无关：
+
+```sh
+node Tools/a3-arm32-dis.js callers <lib> dlopen
+#   0x2c96e in DrvEnableVencPerfService+0x5a    0x2e1b6 in GetEncoderAPI+0x8a
+#   0x2e5f6 in GetDecoderAPI+0x1ae ...          0x2e63e / 0x2e69c ...
+```
+
+——也就是说，"init 之后没看到 `[VCODEC]` dmesg"这个现象是对的（确实一条厂商指令
+都没进到打开 `/dev/Vcodec` 的地方），但原因不是设备/DTB/atag，而是调用约定从第一
+条指令就是错的。
+
+### 运行期 `dlopen` 清单（不在 `DT_NEEDED` 里的 `lib*.so`）
+
+`DT_NEEDED` 只有 14 个。从 `.rodata` 抽出来的其余 `lib*.so` 都是运行期 `dlopen`
+目标，**只有用到对应编解码器时才会被打开**，打不开只打一行日志并降级：
+
+| 目标 | tarball 里有没有 | 什么时候要 |
+|---|---|---|
+| `/vendor/lib/libh264dec_sa.ca7.so` | ✅ | H.264 解码（单线程 / 非交织） |
+| `/vendor/lib/libh264dec_se.ca7.so` | ✅ | H.264 解码（交织多线程） |
+| `/vendor/lib/libh264dec_sd.ca7.so` | ✅ | H.264 纯软解 |
+| `/vendor/lib/libvp9dec_sa.ca7.so` | ✅ | VP9 解码 |
+| `/vendor/lib/libHEVCdec_sa.ca7.android.so` | ✅ | HEVC 解码 |
+| `/vendor/lib/libpowerhalwrap_vendor.so` | ✅（stub） | 性能提示；同时也在 `DT_NEEDED` |
+| `/vendor/lib/libvp9dec_sa.ca7_2core.so` | ❌ | VP9 双核变体 |
+| `/vendor/lib/libvc1dec_sa.ca9.so` | ❌ | VC-1（`DT_NEEDED` 里那个是 `ca7`，两个不是一回事）|
+| `/vendor/lib/libh264enc_sa.ca7.so` / `_sb` / `_xa` | ❌ | **H.264 编码**（DRV 解码路径不会碰） |
+| `/vendor/lib/libvp8enc_sa.ca7.so` / `libhevce_sb.ca7.android.so` | ❌ | 编码 |
+| `/vendor/lib/libMtkH264SecVdecTLCLib.so` / `libMtkH264SecVencTLCLib.so` / `AVCSecureVencCA.so` / `lib_uree_mtk_video_secure_al.so` | ❌ | 安全（TEE/secure）解码/编码 |
+| `liblic_s263.so` / `liblic_divx.so` | ❌ | 专利许可库（S263/DivX 解码） |
+
+缺的那些**不影响 H.264 解码 bring-up**：都是编码器或非 H.264/安全路径，而且 `dlopen`
+失败是良性的。整张闭包图仍然 CLOSED（35 库 / 0 问题）。
+
 ## 已知限制
 
 1. **解码库已补齐**：曾经缺的 `libmp4enc_sa.ca7.so` / `libvp8dec_sa.ca7.so` /
@@ -143,11 +283,10 @@ node Tools/a3-verify-bionic32.js --dir /opt/bionic \
    而 `libvcodecdrv` 每个 `scn*` 调用点前都有 `cmp r0,#1; blt` 护栏，于是整条 power 路径
    被跳过——这正是想要的（19 个调用点全部核对过，句柄只回传给这 5 个 stub，从不被解引用、
    不会被 `free()`）。
-3. **DRV 层签名是重建的**：仓库只有 VAL API 头（`val_api_public.h` 等）和 HAL API 头，
-   **没有** codec 级 `vcodec_drv.h`。`Vdec_Drv_H264_open(VCODEC_DRV_HANDLE_T *)` /
-   `Vdec_Drv_H264_init(VCODEC_DRV_HANDLE_T)` 是按 MediaTek `vcodec_drv.h` 惯例重建的
-   （与 `eVDecDrvInit(void **)`/`eVDecDrvDeInit(void *)` 同一套句柄约定）。设备跑出来若
-   崩溃或返回荒谬值，先查这里。
+3. **DRV 层签名已实测**（不再是猜测）：仓库只有 VAL API 头（`val_types_public.h` 等）和
+   HAL API 头，**没有** codec 级 `vcodec_drv.h`。旧版本按 MediaTek 惯例重建出来的
+   `eVDecDrvInit(void **)` 是**错的**，实机 `fault addr 0x18` 就是它导致的。
+   真实 ABI 见下一节；`Vdec_Drv_H264_open` 需要 4 个参数（旧的 1 参调用同样不成立）。
 4. **shim 的 ION 语义是近似**：`ION_IOC_MAP/SHARE` 返回的是 `dup(Vcodec fd)`，依赖 shim
    的 `mmap` interpose 把 `offset=0` 改成 PA；`ION_IOC_IMPORT` 未实现（走默认透传 →
    `-ENOTTY`）。这对"厂商库把 fd 当句柄、真正映射靠 PA"的用法够用，但不是完整 ION。

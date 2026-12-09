@@ -255,6 +255,38 @@ jobs:
           node Tools/a3-verify-bionic32.js --dir /tmp/verify32/bionic32 \
             --stub out-tools/libpowerhalwrap_vendor.so --quiet
 
+          # Regression guard for the DRV ABI analysis. The device run died with
+          #   libc: Fatal signal 11, fault addr 0x18
+          # because eVDecDrvInit was declared int(void **) and called as
+          # eVDecDrvInit(&drv): it actually takes three pointers and loads a byte
+          # at [arg2+0x18] as its 8th instruction. The three facts the fix rests
+          # on are asserted here, straight out of the shipped .so, so a vendor
+          # library swap breaks the build instead of the device.
+          # Everything below comes from Tools/a3-arm32-dis.js - a self-contained
+          # ELF32 + bionic-.plt + Thumb-2 decoder, because the runner has no
+          # objdump/readelf for ELF32 ARM.
+          echo '--- DRV ABI of libvcodecdrv.so'
+          VCDRV=/tmp/verify32/bionic32/vendor/lib/libvcodecdrv.so
+          node Tools/a3-arm32-dis.js func "$VCDRV" eVDecDrvInit > /tmp/evdecinit.dis
+          # 1) Thumb prologue, and r1/r2 are saved -> they are real arguments
+          sed -n '2p' /tmp/evdecinit.dis | grep -q 'push.w {r4, r5, r6, r7, r8, r9, r10, r11, lr}'
+          grep -q 'mov r10, r2' /tmp/evdecinit.dis
+          grep -q 'mov r9, r1' /tmp/evdecinit.dis
+          # 2) ...and arg2 is dereferenced at +0x18 = the observed fault address
+          grep -q 'ldrb\.w r8, \[r2, #24\]' /tmp/evdecinit.dis
+          # 3) nothing is dlopen()'d in here, so no perfservice stub is required.
+          #    (dlopen in this .so belongs to Get[De|En]coderAPI and the encoder
+          #    perf-service wrappers only - see the README.)
+          if grep -qE '<(dlopen|dlsym)@plt>' /tmp/evdecinit.dis; then
+            echo '::error::eVDecDrvInit now dlopen()s something; re-check the ABI notes'
+            exit 1
+          fi
+          # 4) the "handle" is a caller-owned context, not a scalar: the sibling
+          #    entry points taking the same pointer reach offset 880 (>= 888 bytes)
+          node Tools/a3-arm32-dis.js func "$VCDRV" eVDecDrvDeInit | grep -q '\[r4, #880\]'
+          echo "eVDecDrvInit prologue: $(sed -n '2p' /tmp/evdecinit.dis | tr -s ' ')"
+          echo "arg2 load            : $(grep 'ldrb.w r8, \[r2, #24\]' /tmp/evdecinit.dis | tr -s ' ')"
+
           echo '--- try the 32-bit bionic runtime under qemu (informational)'
           mkdir -p /tmp/verify32/bionic32/vendor/bin
           cp out-tools/a3vdec_val /tmp/verify32/bionic32/vendor/bin/

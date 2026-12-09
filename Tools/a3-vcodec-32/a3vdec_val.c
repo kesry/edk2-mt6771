@@ -32,20 +32,76 @@
  * The four symbols resolved below are exported directly by libvcodecdrv.so (the
  * VAL/DRV body) - no OMX/binder is required for them.
  *
- * NOTE ON SIGNATURES: the kernel tree ships the *VAL* API headers
- * (val_api_public.h / val_types_public.h) and the HAL API header, but not the
- * codec-specific DRV API header (vcodec_drv.h). The DRV entry points below are
- * therefore reconstructed from the MediaTek vcodec_drv.h convention:
+ * ==========================================================================
+ * NOTE ON SIGNATURES - measured, not guessed (2026-12-09)
+ * ==========================================================================
+ * The kernel tree ships the *VAL* API headers (val_types_public.h) and the HAL
+ * API header, but not the codec-specific DRV API header (vcodec_drv.h), so the
+ * DRV prototypes were originally reconstructed "from the MediaTek convention".
+ * That reconstruction was wrong and it is what killed the first device run:
  *
- *   VCODEC_DRV_ERRNO_T Vdec_Drv_H264_open(VCODEC_DRV_HANDLE_T *a_phDrvHandle);
- *   VCODEC_DRV_ERRNO_T Vdec_Drv_H264_init(VCODEC_DRV_HANDLE_T  a_hDrvHandle);
- *   void               *GetDecoderAPI(void);
+ *   libc: Fatal signal 11, fault addr 0x18
  *
- * VCODEC_DRV_ERRNO_T is a 32-bit enum (VAL_RESULT_T-compatible); the handle is
- * unsigned long. These are the same calling conventions the OMX glue uses for
- * eVDecDrvInit(void **) / eVDecDrvDeInit(void *). If a device run shows a crash
- * or a nonsense return, the signatures are the first thing to re-check - the
- * harness prints enough to confirm which symbol was reached.
+ * The ABI below was then read straight out of the shipped binary with
+ * Tools/a3-arm32-dis.js (a self-contained ARM/Thumb-2 disassembler + bionic .plt
+ * resolver - the build host has no binutils). Everything in this block is
+ * reproducible with:
+ *
+ *   node Tools/a3-arm32-dis.js func   <lib> eVDecDrvInit
+ *   node Tools/a3-arm32-dis.js func   <lib> eVDecDrvDeInit
+ *   node Tools/a3-arm32-dis.js callers <lib> dlopen
+ *   node Tools/a3-arm32-dis.js strings <lib> 'lib.*\.so'
+ *
+ * 1) eVDecDrvInit is at .text+0x2bb60, size 0x3f0, Thumb (dynsym st_value has
+ *    bit0 set). Its prologue is
+ *
+ *        2bb60  e92d4ff0  push.w {r4-r11, lr}
+ *        2bb64  b089      sub sp, #36
+ *        2bb66  4604      mov r4, r0        ; arg0 -> r4
+ *        2bb6a  4692      mov r10, r2       ; arg2 -> r10  (saved, so it is used)
+ *        2bb6c  4689      mov r9,  r1       ; arg1 -> r9   (saved, so it is used)
+ *        2bb7c  f8928018  ldrb.w r8, [r2, #24]   <<== the crash
+ *
+ *    i.e. it takes THREE pointer arguments, and the very first thing it does
+ *    with arg2 is load a byte at +0x18. Called as eVDecDrvInit(&drv) the
+ *    leftover r2 was 0, so the load faulted at 0 + 0x18 = 0x18. That is the
+ *    whole crash: it never reaches /dev/Vcodec, which is why dmesg was empty.
+ *
+ *    arg0 is NOT an out-parameter. It is a large (>= 888 byte) caller-owned
+ *    context that must already be filled in: [0] = drv/codec code (switched on
+ *    immediately at 0x2bbb6 against 1..32, 64, 128, 0x2000, 0x200000 ... and
+ *    translated into a VAL_DRIVER_TYPE_T), [4] = a code pointer that is BLX'd at
+ *    0x2bd30/0x2bf0, [52] = HAL object (eHalInit/eHalDeInit), [60] = VAL object
+ *    (eValInit/eValDeInit, its first field being the VAL_DRIVER_TYPE_T),
+ *    [800] = FILE* log file, [880] = "property_set + perf service" flag.
+ *    eVDecDrvDeInit/eVDecDrvRelease/eVDecDrvDecode all take that same single
+ *    context pointer, which is why the harness never saw a handle come back.
+ *
+ * 2) eVDecDrvInit does NOT dlopen anything. All 20 call sites inside it are
+ *    eValInit/eHalInit/eValDeInit/eHalDeInit/eVideoSetParam/property_set/
+ *    fwrite/fflush/fileno/fsync/syscall/__android_log_print/DrvEnablePerfService
+ *    and __stack_chk_fail. The "[ERROR] eVEncDrvInit dlopen perfservice failed"
+ *    string belongs to the *encoder* path (eVEncDrvInit lives at .text+0x2d740
+ *    in the same .so) and dlopen() is only ever called from
+ *    Drv[En|Dis]ableVencPerfService and Get[En|De]coderAPI, never from
+ *    eVDecDrvInit. So no libperfservice stub is needed - see the README.
+ *
+ * 3) GetDecoderAPI takes FOUR arguments (r0..r3 saved in the prologue) and is
+ *    the function that dlopen()s the per-codec implementation libraries
+ *    (libh264dec_sa.ca7.so, ...). It additionally calls AssertionFailed() when
+ *    arg1 is NULL, so GetDecoderAPI(void) is not a legal call either.
+ *
+ * 4) Vdec_Drv_H264_open reads r0, r2 and r3 (and r1) and returns 0xff000000 on
+ *    the early-out paths. Vdec_Drv_H264_init only ever reads r0 - its arity in
+ *    the old harness was right, its *argument* was not (it also wants the
+ *    caller-built context, not &handle).
+ *
+ * Because of all of that, this harness no longer pretends it can initialise the
+ * DRV layer. The default run only proves the 32-bit library loads and that its
+ * DRV exports resolve - it executes no vendor code. The individual experiments
+ * are opt-in via the A3_TRY_* environment variables and each one documents what
+ * it assumes; they are expected to be able to crash, that is the point of them.
+ * ==========================================================================
  */
 #include <dirent.h>
 #include <dlfcn.h>
@@ -65,13 +121,57 @@
  * pulled in for the real enums so the constants below cannot drift.
  */
 
-/* Reconstructed MediaTek DRV layer ABI (see note above). */
+/*
+ * MediaTek DRV layer ABI, as measured from the binary (see the big note in the
+ * file header). VCODEC_DRV_HANDLE_T is NOT an opaque 32-bit handle: it is the
+ * address of a caller-owned context struct (>= 888 bytes) whose layout the
+ * vendor code walks directly. Offsets proven from the disassembly, and shared
+ * by eVDecDrvInit / eVDecDrvDeInit / eVDecDrvRelease / eVDecDrvDecode:
+ *
+ *   +0     u32   drv/codec code, switched on at eVDecDrvInit+0x56
+ *   +4     ptr   codec ops entry point, BLX'd from eVDecDrvInit+0x30
+ *   +28    ptr   cleanup callback used by eVDecDrvDeInit
+ *   +44    ptr   sub-object passed as the first argument of the ops entry
+ *   +48    u8    "cleanup registered" flag
+ *   +52    obj   HAL object (eHalInit/eHalDeInit from libvcodec_utility.so)
+ *   +56    u8    "HAL inited" flag
+ *   +60    obj   VAL object (eValInit/eValDeInit); first field is the
+ *                VAL_DRIVER_TYPE_T that eVDecDrvInit writes before eValInit
+ *   +64    u8    "VAL inited" flag
+ *   +774   u16   source width   (read back into arg2 on some code paths)
+ *   +776   u16   source height  (ditto)
+ *   +800   FILE* optional log file, fclose'd by eVDecDrvRelease
+ *   +864   u32   eVideoSetParam key set by eVDecDrvInit
+ *   +868   u8    "eVideoSetParam(5,0,0) at the end of init" flag
+ *   +872   u32   retry counter
+ *   +880   u8    "log file + DrvEnablePerfService" flag, also property_set()
+ */
 typedef unsigned long VCODEC_DRV_HANDLE_T;
 typedef int VCODEC_DRV_ERRNO_T;
 
-typedef VCODEC_DRV_ERRNO_T (*vdec_h264_open_fn)(VCODEC_DRV_HANDLE_T *ph);
-typedef VCODEC_DRV_ERRNO_T (*vdec_h264_init_fn)(VCODEC_DRV_HANDLE_T h);
-typedef void *(*get_decoder_api_fn)(void);
+/* Sizes chosen from the highest offsets the vendor code touches; the extra tail
+ * keeps the fabricated experiment area away from what the DRV layer writes. */
+#define A3_DRV_CTX_SIZE   1024
+#define A3_DRV_INDATA_SIZE 128
+
+typedef struct {
+	unsigned char raw[A3_DRV_CTX_SIZE];
+} a3_drv_ctx;
+
+typedef struct {
+	unsigned char raw[A3_DRV_INDATA_SIZE];
+} a3_drv_indata;
+
+/* real arities, all confirmed from their prologues / register use */
+typedef VCODEC_DRV_ERRNO_T (*vdec_h264_open_fn)(VCODEC_DRV_HANDLE_T ctx, void *a1,
+					       void *a2, void *a3);
+typedef VCODEC_DRV_ERRNO_T (*vdec_h264_init_fn)(VCODEC_DRV_HANDLE_T ctx);
+typedef void *(*get_decoder_api_fn)(int codec_id, const char *tag, void *out, void *a4);
+typedef VCODEC_DRV_ERRNO_T (*evdec_init_fn)(VCODEC_DRV_HANDLE_T ctx, void *a1, void *a2);
+typedef VCODEC_DRV_ERRNO_T (*evdec_deinit_fn)(VCODEC_DRV_HANDLE_T ctx);
+
+/* the operand size of the DRV "handle" - kept in one place for the report */
+#define A3_DRV_HANDLE_BYTES 888
 
 static int g_fail;
 
@@ -84,15 +184,25 @@ static void report(const char *what, const void *p)
 
 int a3_load_each(int argc, char **argv);
 
-typedef int (*evdec_init_fn)(void **);
-typedef int (*evdec_deinit_fn)(void *);
+/* little-endian peek/poke so the experiment does not depend on struct packing */
+static void wr32(void *base, unsigned int off, unsigned int v)
+{
+	unsigned char *p = (unsigned char *)base + off;
+	p[0] = (unsigned char)(v & 0xff);
+	p[1] = (unsigned char)((v >> 8) & 0xff);
+	p[2] = (unsigned char)((v >> 16) & 0xff);
+	p[3] = (unsigned char)((v >> 24) & 0xff);
+}
+
+static void wr8(void *base, unsigned int off, unsigned char v)
+{
+	*((unsigned char *)base + off) = v;
+}
 
 int main(int argc, char **argv)
 {
 	void *lib;
 	void *sym_open, *sym_init, *sym_decode, *sym_api;
-	VCODEC_DRV_HANDLE_T h = 0;
-	VCODEC_DRV_ERRNO_T r;
 
 	printf("== a3vdec_val: 32-bit process, sizeof(void*) = %u\n",
 	       (unsigned int)sizeof(void *));
@@ -126,78 +236,142 @@ int main(int argc, char **argv)
 	report("GetDecoderAPI", sym_api);
 
 	/*
-	 * GetDecoderAPI() takes no arguments and returns the codec API table.
-	 *
-	 * Only call it with A3_TRY_GETAPI set. Its signature is reconstructed -
-	 * nothing in the shipped headers declares it - and it is the first vendor
-	 * instruction this program runs, so on 2026-12-09 the harness died here with
-	 * SIGSEGV before printing any result. It is informational only and is not
-	 * needed to open the decoder.
+	 * ABI report. This is the whole point of the harness now: say out loud what
+	 * the DRV layer actually is, so the next person does not repeat the
+	 * "eVDecDrvInit(&drv)" mistake.
+	 */
+	printf("== DRV layer ABI (measured with Tools/a3-arm32-dis.js)\n");
+	printf("   eVDecDrvInit        : e92d4ff0 push.w {r4-r11, lr}; 3 pointer args\n");
+	printf("                         arg2 is dereferenced at +0x18 before any call\n");
+	printf("   VCODEC_DRV_HANDLE_T : caller-owned context, >= %d bytes, not a scalar\n",
+	       A3_DRV_HANDLE_BYTES);
+	printf("   eVDecDrvInit        : no dlopen()/dlsym() inside -> nothing to stub\n");
+
+	/*
+	 * GetDecoderAPI is the one entry that dlopen()s the per-codec .so files
+	 * (libh264dec_sa.ca7.so, ...), so it is the only interesting one to poke.
+	 * It takes FOUR arguments; it also calls AssertionFailed() when arg1 is
+	 * NULL, so it must be given a real string. arg1=tag, arg2=out area that it
+	 * reads at +0 (hence a zeroed buffer, not NULL).
 	 */
 	if (sym_api && getenv("A3_TRY_GETAPI")) {
-		printf("== calling GetDecoderAPI() ...\n");
+		static a3_drv_indata api_out;
+		void *api;
+		int codec_id = 1;	/* GetDecoderAPI switches on r0 over 1..63 */
+		const char *e = getenv("A3_GETAPI_CODEC");
+
+		if (e && *e)
+			codec_id = atoi(e);
+		memset(&api_out, 0, sizeof(api_out));
+		printf("== calling GetDecoderAPI(%d, \"a3vdec_val\", &out, NULL) ...\n",
+		       codec_id);
+		printf("   (WARNING: unverified ABI, this may SIGSEGV)\n");
 		fflush(stdout);
-		void *api = ((get_decoder_api_fn)sym_api)();
-		printf("== GetDecoderAPI() -> %p%s\n", api,
-		       api ? "" : "  <NULL>");
-		if (!api)
-			g_fail = 1;
+		api = ((get_decoder_api_fn)sym_api)(codec_id, "a3vdec_val",
+						   &api_out, NULL);
+		printf("== GetDecoderAPI -> %p%s\n", api, api ? "" : "  <NULL>");
+		fflush(stdout);
 	}
 
 	/*
-	 * Open + init the H.264 decoder. This is the first code that actually
-	 * runs vendor instructions, so a clean 0 return here is the milestone.
-	 */
-	if (!sym_open) {
-		printf("== skip open/init: Vdec_Drv_H264_open missing\n");
-		return g_fail ? 2 : 0;
-	}
-
-	/*
-	 * The DRV layer has to be initialised before any per-codec entry point.
-	 * libvcodecdrv.so exports eVDecDrvInit for that, and it is the call that
-	 * actually opens /dev/Vcodec - calling Vdec_Drv_H264_open cold returns -1
-	 * without touching the driver, which is exactly what the device showed
-	 * (no [VCODEC] ioctl lines in dmesg at all).
+	 * eVDecDrvInit experiment.
+	 *
+	 * Off by default. Calling it at all requires a context that the *caller*
+	 * owns: eVDecDrvInit switches on ctx[0] and then BLXes ctx[4]. The only
+	 * value for ctx[0] whose path is fully understood is 0x100, which the
+	 * switch at eVDecDrvInit+0x56 translates into
+	 * VAL_DRIVER_TYPE_H264_DEC (= 6, see val_types_public.h) before calling
+	 * eValInit(&ctx[60]); that path also fills ctx[4..44] with the decoder ops
+	 * table itself, so no function pointer has to be invented. Everything else
+	 * (HAL object at +52, VAL object at +60) is zeroed and left for
+	 * eHalInit/eValInit to fill, exactly as the vendor glue does.
+	 *
+	 * arg2 must be a real pointer: it is read at +0x18 (a flag byte), at +0
+	 * and +4 (width x height, multiplied and compared against 0x7e8fff) and
+	 * written back at +8/+12 (coded size) and +0x18.
+	 *
+	 * This is an experiment, not a supported path: it can still fault further
+	 * in, because the real caller supplies more of the context than we know
+	 * about. It exists to find out where.
 	 */
 	{
-		void *drv = NULL;
-		evdec_init_fn drv_init = (evdec_init_fn)dlsym(lib, "eVDecDrvInit");
+		void *sym_init_drv = dlsym(lib, "eVDecDrvInit");
 
-		report("eVDecDrvInit", drv_init);
-		if (drv_init) {
+		report("eVDecDrvInit", sym_init_drv);
+		if (sym_init_drv && getenv("A3_TRY_DRVINIT")) {
+			static a3_drv_ctx ctx;
+			static a3_drv_indata in;
+			const char *e = getenv("A3_DRVINIT_CODE");
+			unsigned int code = 0x100;
 			int ir;
-			printf("== calling eVDecDrvInit(&drv) ...\n");
+
+			if (e && *e)
+				code = (unsigned int)strtoul(e, NULL, 0);
+
+			memset(&ctx, 0, sizeof(ctx));
+			memset(&in, 0, sizeof(in));
+			wr32(&ctx, 0, code);		/* drv/codec code   */
+			wr32(&in, 0, 1920);		/* width            */
+			wr32(&in, 4, 1088);		/* height           */
+			wr8(&in, 0x18, 1);		/* the byte at +0x18 */
+
+			printf("== calling eVDecDrvInit(ctx, NULL, &in) with ctx[0]=0x%x ...\n",
+			       code);
+			printf("   (WARNING: unverified ABI, this may SIGSEGV)\n");
 			fflush(stdout);
-			ir = drv_init(&drv);
-			printf("== eVDecDrvInit = %d, drv = %p\n", ir, drv);
+			ir = ((evdec_init_fn)sym_init_drv)((VCODEC_DRV_HANDLE_T)&ctx,
+							  NULL, &in);
+			printf("== eVDecDrvInit = %d\n", ir);
+			printf("   ctx: code=0x%x ops=%p hal=%p val=%p file=%p\n",
+			       *(unsigned int *)&ctx.raw[0],
+			       *(void **)&ctx.raw[4], *(void **)&ctx.raw[52],
+			       *(void **)&ctx.raw[60], *(void **)&ctx.raw[800]);
 			fflush(stdout);
-			if (ir != 0) {
-				printf("== RESULT: FAIL (DRV layer did not initialise)\n");
-				return 1;
-			}
 		}
 	}
 
-	printf("== calling Vdec_Drv_H264_open(&handle) ...\n");
-	fflush(stdout);
-	r = ((vdec_h264_open_fn)sym_open)(&h);
-	printf("== Vdec_Drv_H264_open(handle*) = %d, handle = 0x%lx\n", r, h);
-	if (r != 0 || !h) {
-		printf("   (VAL_RESULT_T: 0 = no error; nonzero = error)\n");
-		g_fail = 1;
-	}
+	/*
+	 * Vdec_Drv_H264_open / Vdec_Drv_H264_init experiment.
+	 *
+	 * These are per-codec wrappers over the same context, they do not create
+	 * one. open() reads r0/r1/r2/r3 and its first act after the stack canary is
+	 *
+	 *        3354c  f1ba0f00  cmp.w r10, #0        ; r10 = arg0
+	 *        33550  f04f36ff  mov.w r6, #0xff000000
+	 *        33554  bf18      it ne
+	 *        33556  2f00      cmpne r7, #0          ; r7 = arg2
+	 *        33558  d006      beq 0x33568
+	 *
+	 * and 0x33568 is the function epilogue (`mov r0, r6` + pop), so passing
+	 * a NULL arg0 returns 0xff000000 deterministically without touching any
+	 * vendor state. That is what this opt-in path does: it verifies the
+	 * measured signature (0xff000000 on the NULL early-out) and nothing else.
+	 * Vdec_Drv_H264_init is not called at all - its one-argument shape is right
+	 * but it expects the caller-built context, so there is nothing to gain from
+	 * passing a fabricated one here.
+	 */
+	if (!sym_open) {
+		printf("== skip open/init: Vdec_Drv_H264_open missing\n");
+	} else if (getenv("A3_TRY_H264_OPEN")) {
+		VCODEC_DRV_ERRNO_T r;
 
-	if (sym_init && r == 0 && h) {
-		printf("== calling Vdec_Drv_H264_init(handle) ...\n");
+		printf("== calling Vdec_Drv_H264_open(0, NULL, NULL, NULL) ...\n");
+		printf("   (WARNING: unverified ABI, this may SIGSEGV)\n");
 		fflush(stdout);
-		r = ((vdec_h264_init_fn)sym_init)(h);
-		printf("== Vdec_Drv_H264_init(handle) = %d\n", r);
-		if (r != 0)
-			g_fail = 1;
+		r = ((vdec_h264_open_fn)sym_open)(0, NULL, NULL, NULL);
+		printf("== Vdec_Drv_H264_open(0,0,0,0) = 0x%x (%d)\n",
+		       (unsigned int)r, r);
+		printf("   0xff000000 == its documented early-out error code\n");
+		fflush(stdout);
+	} else {
+		printf("== not calling Vdec_Drv_H264_open/init: both need the\n");
+		printf("   caller-built context that this harness does not have\n");
+		printf("   (set A3_TRY_H264_OPEN=1 to try anyway)\n");
 	}
 
-	printf("== %s\n", g_fail ? "RESULT: FAIL" : "RESULT: OK");
+	printf("== %s\n", g_fail ? "RESULT: FAIL (exports missing)"
+				 : "RESULT: OK (library loads, DRV exports resolve)");
+	printf("== note: no vendor decoder code was executed by this run\n");
 	return g_fail ? 1 : 0;
 }
 
