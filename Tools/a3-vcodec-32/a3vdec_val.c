@@ -84,6 +84,9 @@ static void report(const char *what, const void *p)
 
 int a3_load_each(int argc, char **argv);
 
+typedef int (*evdec_init_fn)(void **);
+typedef int (*evdec_deinit_fn)(void *);
+
 int main(int argc, char **argv)
 {
 	void *lib;
@@ -148,6 +151,32 @@ int main(int argc, char **argv)
 	if (!sym_open) {
 		printf("== skip open/init: Vdec_Drv_H264_open missing\n");
 		return g_fail ? 2 : 0;
+	}
+
+	/*
+	 * The DRV layer has to be initialised before any per-codec entry point.
+	 * libvcodecdrv.so exports eVDecDrvInit for that, and it is the call that
+	 * actually opens /dev/Vcodec - calling Vdec_Drv_H264_open cold returns -1
+	 * without touching the driver, which is exactly what the device showed
+	 * (no [VCODEC] ioctl lines in dmesg at all).
+	 */
+	{
+		void *drv = NULL;
+		evdec_init_fn drv_init = (evdec_init_fn)dlsym(lib, "eVDecDrvInit");
+
+		report("eVDecDrvInit", drv_init);
+		if (drv_init) {
+			int ir;
+			printf("== calling eVDecDrvInit(&drv) ...\n");
+			fflush(stdout);
+			ir = drv_init(&drv);
+			printf("== eVDecDrvInit = %d, drv = %p\n", ir, drv);
+			fflush(stdout);
+			if (ir != 0) {
+				printf("== RESULT: FAIL (DRV layer did not initialise)\n");
+				return 1;
+			}
+		}
 	}
 
 	printf("== calling Vdec_Drv_H264_open(&handle) ...\n");
