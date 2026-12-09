@@ -292,6 +292,7 @@ int main(void)
 	struct val_hw_lock arg;
 	volatile uint32_t *reg;
 	int fd, ret;
+	int locked = 0;
 
 	preflight();
 
@@ -312,7 +313,12 @@ int main(void)
 	printf("== before LOCKHW (block is expected to be unpowered)\n");
 	dump("gcon ", reg + OFF_GCON / 4, 8);
 	dump("misc ", reg + OFF_MISC / 4, 8);
-	dump("vld  ", reg + OFF_VLD / 4, 8);
+	/*
+	 * The VLD window is deliberately NOT read here. It is the window that stalled
+	 * the bus and reset the board once before: while the block has no clock, a read
+	 * there can hang the interconnect, and in kernel context that is a dead machine.
+	 * Nothing below needs it before the hardware is locked and powered.
+	 */
 
 	/* this is what powers the block: pm_runtime_get_sync() inside the driver */
 	/*
@@ -351,10 +357,25 @@ int main(void)
 	       ret == 255 ? " (VAL_RESULT_INVALID_ISR: wait timed out, block not powered)" :
 	       " (unexpected)");
 
+	/*
+	 * Everything below writes registers, so it may only run when the lock actually
+	 * succeeded: LOCKHW is the only path that powers the block, and writing to an
+	 * unpowered window stalls the bus. If it failed, stop here - no dumps, no reset
+	 * sequence, and no UNLOCKHW either, because the power-off path polls VDEC
+	 * registers that are just as unresponsive.
+	 */
+	if (ret != 0) {
+		printf("== LOCKHW failed, skipping every register access\n");
+		munmap((void *)reg, VDEC_REGION);
+		close(fd);
+		return 2;
+	}
+
+	locked = 1;
+
 	printf("== after LOCKHW\n");
 	dump("gcon ", reg + OFF_GCON / 4, 8);
 	dump("misc ", reg + OFF_MISC / 4, 8);
-	dump("vld  ", reg + OFF_VLD / 4, 8);
 
 	/* the vendor HAL's reset sequence, steps 3 and 12 */
 	printf("== VLD software reset (HAL ResetHW steps 3 and 12)\n");
@@ -416,7 +437,8 @@ int main(void)
 
 	dump_codec_irqs();
 
-	ioctl(fd, VCODEC_UNLOCKHW, &arg);
+	if (locked)
+		ioctl(fd, VCODEC_UNLOCKHW, &arg);
 	munmap((void *)reg, VDEC_REGION);
 	close(fd);
 	return 0;
