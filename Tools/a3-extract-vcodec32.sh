@@ -1,16 +1,17 @@
 #!/bin/sh
-# Extract the 32-bit vendor codec stack from the Android images.
+# Extract the 32-bit vendor codec stack and its full runtime dependency set.
 #
-# The decoder libraries in vendor.img are ELF32 ARM, and the bionic runtime they
-# need lives in system.img, so both images are required. Nothing is built here:
-# the files are copied out of the ext4 images by path.
+# The decoder libraries in vendor.img are ELF32 ARM, and everything they need from
+# the Android runtime lives in system.img - bionic, the HIDL power chain that
+# libpowerhalwrap_vendor pulls in, and the cgroup/unwind helpers those pull in
+# turn. Missing one shows up as "library X not found" from the bionic linker, so
+# this script resolves the graph instead of shipping a hand-written list.
 #
 # Usage:
 #   Tools/a3-extract-vcodec32.sh <vendor.img> <system.img> <outdir>
 #
-# Two plain node helpers do the work, so no root, mount or debugfs is needed:
-#   Tools/a3-ext4ls.js    - walk the image and report size + first data offset
-#   Tools/a3-ext4-copy.js - copy a byte range out of the image
+# Needs only node: a3-ext4ls lists the images, a3-ext4-copy pulls a byte range,
+# and a small inline parser reads DT_NEEDED out of each extracted ELF.
 set -eu
 
 VENDOR_IMG=${1:?usage: a3-extract-vcodec32.sh <vendor.img> <system.img> <outdir>}
@@ -22,59 +23,109 @@ LS="$HERE/a3-ext4ls.js"
 CP="$HERE/a3-ext4-copy.js"
 [ -f "$LS" ] && [ -f "$CP" ] || { echo "missing ext4 helpers in $HERE" >&2; exit 1; }
 
-# One manifest per image, so the per-file lookup is a grep and not a rescan.
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-node "$LS" "$VENDOR_IMG" > "$TMP/vendor.lst"
-node "$LS" "$SYSTEM_IMG" > "$TMP/system.lst"
+mkdir -p "$OUT/system/lib" "$OUT/system/bin" "$OUT/vendor/lib" "$OUT/vendor/etc"
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+node "$LS" "$VENDOR_IMG" > "$TMP/vendor.lst" 2>/dev/null
+node "$LS" "$SYSTEM_IMG" > "$TMP/system.lst" 2>/dev/null
 
-pull() {
-  # $1 = manifest, $2 = image, $3 = path on device, $4 = destination dir
-  line=$(awk -v p="$3" '$NF == p { print; exit }' "$1")
-  if [ -z "$line" ]; then
-    echo "   MISSING $3" >&2
-    return 0
-  fi
-  size=$(echo "$line" | awk '{ print $3 }')
-  off=$(echo "$line" | awk '{ print $4 }' | sed 's/^off=//')
-  mkdir -p "$4"
-  node "$CP" "$2" "$size" "$off" "$4/$(basename "$3")"
+# copy_exact <outdir> <path in image>: copy one specific path.
+copy_exact() {
+	dir=$1; want=$2
+	for pair in "$TMP/vendor.lst:$VENDOR_IMG" "$TMP/system.lst:$SYSTEM_IMG"; do
+		lst=${pair%%:*}; img=${pair##*:}
+		line=$(awk -v p="$want" '$NF == p { print $3 "\t" $4; exit }' "$lst")
+		[ -z "$line" ] && continue
+		size=$(echo "$line" | cut -f1); off=$(echo "$line" | cut -f2 | sed 's/^off=//')
+		node "$CP" "$img" "$size" "$off" "$dir/$(basename "$want")" >/dev/null
+		return 0
+	done
+	echo "   MISSING $want" >&2
+	return 1
 }
 
-echo "== codec stack (vendor.img)"
-for f in \
-  /lib/libvcodecdrv.so \
-  /lib/libvcodec_utility.so \
-  /lib/libvcodec_oal.so \
-  /lib/libh264dec_sa.ca7.so \
-  /lib/libh264dec_customize.so \
-  /lib/libHEVCdec_sa.ca7.android.so \
-  /lib/libion_mtk.so \
-  /lib/libmtk_drvb.so \
-  /lib/libbwc.so \
-  /lib/libmp4enc_sa.ca7.so \
-  /lib/libvp8dec_sa.ca7.so \
-  /lib/libvc1dec_sa.ca7.so ; do
-  pull "$TMP/vendor.lst" "$VENDOR_IMG" "$f" "$OUT/vendor/lib"
+# pull <outdir> <name>: find a real /lib/<name> (skipping 0-byte symlinks).
+pull() {
+	dir=$1; name=$2
+	for pair in "$TMP/vendor.lst:$VENDOR_IMG" "$TMP/system.lst:$SYSTEM_IMG"; do
+		lst=${pair%%:*}; img=${pair##*:}
+		line=$(awk -v n="$name" '$NF ~ ("/lib/" n "$") && $3 > 0 { print $3 "\t" $4; exit }' "$lst")
+		[ -z "$line" ] && continue
+		size=$(echo "$line" | cut -f1); off=$(echo "$line" | cut -f2 | sed 's/^off=//')
+		node "$CP" "$img" "$size" "$off" "$dir/$name" >/dev/null
+		return 0
+	done
+	echo "   MISSING $name" >&2
+	return 1
+}
+
+# The codec stack, the OMX glue, and the vendor helpers they import.
+for n in libvcodecdrv.so libvcodec_utility.so libvcodec_oal.so \
+         libMtkOmxCore.so libMtkOmxVdecEx.so libh264dec_sa.ca7.so \
+         libh264dec_customize.so libHEVCdec_sa.ca7.android.so \
+         libmp4enc_sa.ca7.so libvp8dec_sa.ca7.so libvc1dec_sa.ca7.so \
+         libion_mtk.so libion_ulit.so libmtk_drvb.so libbwc.so libged.so \
+         libdpframework.so libgralloc_extra.so libpowerhalwrap_vendor.so \
+         libthha.so libmhalImageCodec.so libladder.so ; do
+	pull "$OUT/vendor/lib" "$n" || true
+done
+copy_exact "$OUT/vendor/etc" /etc/mtk_omx_core.cfg || true
+
+# bionic core. /system/lib/libc.so and friends are symlinks, so take the real
+# files out of the flattened APEX directory instead of name-searching.
+APEX=/system/apex/com.android.runtime.release
+for f in "$APEX/lib/bionic/libc.so" "$APEX/lib/bionic/libm.so" \
+         "$APEX/lib/bionic/libdl.so" "$APEX/lib/libbase.so" \
+         /system/lib/ld-android.so "$APEX/bin/linker" ; do
+	copy_exact "$OUT/system/lib" "$f" || true
+done
+# the linker must live in system/bin, not system/lib
+[ -f "$OUT/system/lib/linker" ] && mv "$OUT/system/lib/linker" "$OUT/system/bin/linker"
+
+for n in libc++.so liblog.so libcutils.so libutils.so libui.so libhardware.so libion.so ; do
+	pull "$OUT/system/lib" "$n" || true
 done
 
-echo "== 32-bit bionic runtime (system.img)"
-for f in \
-  /system/apex/com.android.runtime.release/lib/bionic/libc.so \
-  /system/apex/com.android.runtime.release/lib/bionic/libm.so \
-  /system/apex/com.android.runtime.release/lib/bionic/libdl.so \
-  /system/apex/com.android.runtime.release/bin/linker \
-  /system/lib/liblog.so \
-  /system/lib/libcutils.so \
-  /system/lib/libutils.so \
-  /system/lib/libion.so \
-  /system/lib/libhardware.so \
-  /system/lib/libui.so ; do
-  pull "$TMP/system.lst" "$SYSTEM_IMG" "$f" "$OUT/system/lib"
+# Resolve DT_NEEDED transitively until nothing is missing.
+cat > "$TMP/needed.js" <<'JSEOF'
+const fs = require("fs");
+const b = fs.readFileSync(process.argv[2]);
+if (b[4] !== 1) process.exit(0);
+const phoff = b.readUInt32LE(0x1c), phsz = b.readUInt16LE(0x2a), phnum = b.readUInt16LE(0x2c);
+let dyn = 0, dynsz = 0;
+for (let i = 0; i < phnum; i++) {
+  const o = phoff + i * phsz;
+  if (b.readUInt32LE(o) === 2) { dyn = b.readUInt32LE(o + 4); dynsz = b.readUInt32LE(o + 16); }
+}
+let st = 0; const ents = [];
+for (let o = dyn; o < dyn + dynsz; o += 8) {
+  const t = b.readUInt32LE(o), v = b.readUInt32LE(o + 4);
+  if (t === 0) break; ents.push([t, v]); if (t === 5) st = v;
+}
+for (const [t, v] of ents) {
+  if (t !== 1) continue;
+  let e = st + v, x = e;
+  while (b[x] !== 0) x++;
+  console.log(b.slice(e, x).toString("latin1"));
+}
+JSEOF
+
+for round in 1 2 3 4 5 6 7 8; do
+	missing=0
+	for f in "$OUT"/system/lib/*.so "$OUT"/vendor/lib/*.so ; do
+		[ -e "$f" ] || continue
+		for dep in $(node "$TMP/needed.js" "$f") ; do
+			if [ -e "$OUT/system/lib/$dep" ] || [ -e "$OUT/vendor/lib/$dep" ] ; then
+				continue
+			fi
+			if pull "$OUT/system/lib" "$dep" 2>/dev/null ; then
+				missing=1
+			elif pull "$OUT/vendor/lib" "$dep" 2>/dev/null ; then
+				missing=1
+			fi
+		done
+	done
+	[ "$missing" -eq 0 ] && { echo "== dependency graph complete after $round round(s)"; break; }
 done
 
-echo
-echo "== result"
-find "$OUT" -type f -printf '%10s  %p\n' 2>/dev/null | sort -k2 || ls -lR "$OUT"
-echo
-echo "All of these are 32-bit ARM; verify with:  file $OUT/vendor/lib/libvcodecdrv.so"
+echo "== extracted $(find "$OUT" -name '*.so' | wc -l) libraries"
+echo "Verify with: file $OUT/vendor/lib/libvcodecdrv.so"
