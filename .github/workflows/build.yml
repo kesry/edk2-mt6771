@@ -104,6 +104,33 @@ jobs:
             android-sdk-libsparse-utils \
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
+      # The bionic harness (a3vdec_val) is the one thing in this repo that must
+      # be built with the Android NDK rather than the glibc armhf cross-gcc.
+      # The NDK zip is ~1.1 GB, so keep the extracted tree in the actions cache
+      # keyed by NDK version. Only a version bump re-downloads it.
+      - name: Restore Android NDK cache
+        id: ndkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk
+          key: android-ndk-r26d
+
+      - name: Install Android NDK r26d (armv7a, for the bionic harness)
+        if: steps.ndkcache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p ~/android-ndk
+          cd ~/android-ndk
+          echo "downloading Android NDK r26d (~1.1 GB zip)"
+          curl -fL --retry 3 --retry-all-errors --retry-delay 5 \
+            -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          command -v unzip >/dev/null 2>&1 || sudo apt-get install -y -qq unzip
+          unzip -q ndk.zip
+          rm -f ndk.zip
+          NDK_CLANG=android-ndk-r26d/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang
+          test -x "$NDK_CLANG" || { echo "::error::NDK clang missing after extraction"; exit 1; }
+          echo "NDK ready at $HOME/android-ndk/android-ndk-r26d"
+
       # Debug tools are built here because this job already installs the aarch64
       # cross compiler and the target libc headers; a separate job would repeat a
       # 45 MB apt install for a two second compile (run 998 timed out doing it).
@@ -126,6 +153,29 @@ jobs:
           arm-linux-gnueabihf-gcc -O2 -Wall -static -o out-tools/a3vdec32 \
             Tools/a3-vcodec-32/a3vdec32.c
           file out-tools/a3vdec32
+
+          # LD_PRELOAD shim that emulates /dev/ion over /dev/Vcodec. Built as a
+          # bare shared object (-nostdlib/-nostartfiles): it has no libc DT_NEEDED,
+          # uses only raw syscalls, and resolves syscall/memset/strcmp from bionic
+          # at load time. It is *not* run here - the CI only checks it is a 32-bit
+          # shared object; the code is exercised on the device inside /opt/bionic.
+          arm-linux-gnueabihf-gcc -marm -O2 -shared -fPIC -nostdlib -nostartfiles \
+            -Wl,-soname,libionshim.so -Wl,--allow-shlib-undefined \
+            -o out-tools/libionshim.so Tools/a3-vcodec-32/ionshim.c
+          file out-tools/libionshim.so
+          file out-tools/libionshim.so | grep -q 'ELF 32-bit.*shared object'
+
+          # Minimal 32-bit bionic VAL/DRV harness. This is the only artifact that
+          # needs the Android NDK: it must link against bionic (armv7a), not
+          # armhf/glibc, because it runs inside the extracted bionic chroot next to
+          # the vendor .so files. It dlopens libvcodecdrv.so and reports whether
+          # the H.264 DRV open/init entry points load and run.
+          NDK_BIN="$HOME/android-ndk/android-ndk-r26d/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK_BIN/armv7a-linux-androideabi24-clang" -O2 -Wall \
+            -I kernel/6.18/vpu/vendor/videocodec/include \
+            -o out-tools/a3vdec_val Tools/a3-vcodec-32/a3vdec_val.c -ldl
+          file out-tools/a3vdec_val
+          file out-tools/a3vdec_val | grep -q 'ELF 32-bit.*ARM'
 
           # The 32-bit runtime the vendor codec stack needs, extracted from the stock
           # images ahead of time: the device has no way to obtain those files itself.

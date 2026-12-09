@@ -51,7 +51,10 @@ for f in \
   /lib/libHEVCdec_sa.ca7.android.so \
   /lib/libion_mtk.so \
   /lib/libmtk_drvb.so \
-  /lib/libbwc.so ; do
+  /lib/libbwc.so \
+  /lib/libmp4enc_sa.ca7.so \
+  /lib/libvp8dec_sa.ca7.so \
+  /lib/libvc1dec_sa.ca7.so ; do
   pull "$TMP/vendor.lst" "$VENDOR_IMG" "$f" "$OUT/vendor/lib"
 done
 
