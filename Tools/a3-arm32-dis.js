@@ -217,13 +217,13 @@ function dec16(hw, addr, ctx) {
     return { text: `${L ? "ldr" : "str"}${mn === "b" ? "" : ""}${op >= 2 ? "b" : ""} ${R(rt)}, [${R(rn)}, #${imm5 * scale}]` };
   }
   // ---- 1000: load/store imm8 ----
-  if ((hw & 0xf000) === 0x8000) {
+  if ((hw & 0xe000) === 0x8000) {
     const op = (hw >> 11) & 0x1f;
     const rt = (hw >> 8) & 7;
     const imm8 = hw & 0xff;
+    // 0x8000 STRH(imm8) / 0x8800 LDRH / 0x9000 STR / 0x9800 LDR
     const tbl = {
-      0x10: ["str", 4], 0x11: ["strh", 2], 0x12: ["strb", 1], 0x13: ["ldrsb", 1],
-      0x14: ["ldr", 4], 0x15: ["ldrh", 2], 0x16: ["ldrb", 1], 0x17: ["ldrsh", 1],
+      0x10: ["strh", 2], 0x11: ["ldrh", 2], 0x12: ["str", 4], 0x13: ["ldr", 4],
     }[op];
     if (tbl) return { text: `${tbl[0]} ${R(rt)}, [${R(13)}, #${imm8 * tbl[1]}]` };
     return { text: ".word " + hx };
@@ -251,11 +251,11 @@ function dec16(hw, addr, ctx) {
       const mn = { 0: "sxth", 1: "sxtb", 2: "uxth", 4: "sxtb16", 5: "uxtb" }[op] || "ext" + op;
       return { text: `${mn} ${R(hw & 7)}, ${R((hw >> 3) & 7)}` };
     }
-    if ((hw & 0xf600) === 0xb400) {
+    if ((hw & 0xfe00) === 0xb400) {
       const lr = (hw >> 8) & 1;
       return { text: `push ${rlist(hw & 0xff, lr ? "lr" : null)}` };
     }
-    if ((hw & 0xf600) === 0xb600) {
+    if ((hw & 0xfe00) === 0xbc00) {
       const pc = (hw >> 8) & 1;
       return { text: `pop ${rlist(hw & 0xff, pc ? "pc" : null)}`,
                flow: pc ? "stop" : "seq" };
@@ -301,297 +301,255 @@ function dec16(hw, addr, ctx) {
 }
 
 /* ----------------------------------------------------- 32-bit Thumb-2 decode */
+// Thumb-2 encoding, ARMv7-A. Coverage: the data-processing (shifted register /
+// modified immediate), load/store single + multiple, branch/misc groups. Anything
+// not recognised prints ".word32" with the raw halfwords so a wrong guess is
+// visible rather than silently plausible.
 function dec32(hw1, hw2, addr, ctx) {
-  const insn = (hw1 * 0x10000 + hw2) >>> 0;
   const raw = "0x" + hw1.toString(16).padStart(4, "0") + hw2.toString(16).padStart(4, "0");
   const R = rg;
+  const unk = { text: ".word32 " + raw };
 
-  const A = (hw1 >> 11) & 3; // 1 => A5.3.5, 2/3 => A5.3.6
-
-  /* ---- A5.3.6: branch / misc control (hw2 top bits 0b1x) ---- */
-  if ((hw2 & 0x8000) !== 0) {
+  /* ================= A5.3.6: hw2 bit15 set => branch / misc control ========= */
+  if ((hw1 & 0xf800) === 0xf000 && (hw2 & 0x8000) !== 0) {
     const S = (hw1 >> 10) & 1;
     const imm10 = hw1 & 0x3ff;
+    const J1 = (hw2 >> 13) & 1, J2 = (hw2 >> 11) & 1, imm11 = hw2 & 0x7ff;
+    // BL / BLX (immediate)
     if ((hw2 & 0xc000) === 0xc000) {
-      const J1 = (hw2 >> 13) & 1, J2 = (hw2 >> 11) & 1;
-      const imm11 = hw2 & 0x7ff;
       const I1 = 1 ^ (J1 ^ S), I2 = 1 ^ (J2 ^ S);
       const off = sext((S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1), 25);
       const bl = ((hw2 >> 12) & 1) === 1;
       const base = bl ? (addr + 4) : ((addr + 4) & ~3);
       const target = (base + off) >>> 0;
-      return { text: `${bl ? "bl" : "blx"} 0x${target.toString(16)}`, flow: "call", target, literal: bl ? null : target };
+      return { text: `${bl ? "bl" : "blx"} 0x${target.toString(16)}`, flow: "call", target };
     }
+    // B (T4, wide) vs B<cond> (T3)
     if ((hw2 & 0xc000) === 0x8000) {
-      const J1 = (hw2 >> 13) & 1, J2 = (hw2 >> 11) & 1;
-      const imm11 = hw2 & 0x7ff;
+      const I1 = 1 ^ (J1 ^ S), I2 = 1 ^ (J2 ^ S);
       const cond = (hw1 >> 6) & 0xf;
-      if ((hw2 & 0x1000) === 0 || cond >= 0xe) {
-        // B (T4), unconditional wide
-        const I1 = 1 ^ (J1 ^ S), I2 = 1 ^ (J2 ^ S);
+      const wide = (hw2 & 0x1000) !== 0;
+      if (wide || cond >= 0xe) {
         const off = sext((S << 24) | (I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1), 25);
         const target = (addr + 4 + off) >>> 0;
         return { text: `b.w 0x${target.toString(16)}`, flow: "jmp", target };
       }
-      // B<cond> (T3)
-      const imm6 = (hw1 >> 0) & 0x3f;
-      const I1 = 1 ^ (J1 ^ S), I2 = 1 ^ (J2 ^ S);
+      const imm6 = hw1 & 0x3f;
       const off = sext((S << 20) | (J2 << 19) | (J1 << 18) | (imm6 << 12) | (imm11 << 1), 21);
       const target = (addr + 4 + off) >>> 0;
       const cc = ["eq","ne","cs","cc","mi","pl","vs","vc","hi","ls","ge","lt","gt","le"][cond] || ("c" + cond);
       return { text: `b${cc}.w 0x${target.toString(16)}`, flow: "cond", target };
     }
-    // ---- misc control: MSR/MRS, barriers, etc. (0xF3xx) ----
-    if ((hw1 & 0xfff0) === 0xf3e0) return { text: `mrs ${R((hw2 >> 8) & 0xf)}, ${hw2 & 0xff}` };
-    if ((hw1 & 0xfff0) === 0xf380) return { text: `msr ${hw1 & 0xf}, ${R((hw2 >> 8) & 0xf)}` };
-    return { text: ".word32 " + raw };
+    // misc control (MRS/MSR/barriers)
+    if ((hw1 & 0xfff0) === 0xf3e0) return { text: `mrs ${R((hw2 >> 8) & 0xf)}, sysreg` };
+    if ((hw1 & 0xfff0) === 0xf380) return { text: `msr sysreg, ${R((hw2 >> 8) & 0xf)}` };
+    return unk;
   }
 
-  /* ---- 0xF8xx/0xF9xx: load/store single data item (T2/T3/T4) ---- */
-  // Discriminator is the hw1 low-nibble of the second byte: 0x_8..0x_D with the
-  // imm12 forms, 0x_0..0x_7 with the imm8 P/U/W forms. hw1 bit12 set (0xF9xx)
-  // means the signed loads (LDRSB/LDRSH) / PLD.
-  if ((hw1 & 0xf800) === 0xf800) {
+  /* ================= load/store single data item: 0xF8xx / 0xF9xx ========== */
+  // hw1 = 0xF8?Rn / 0xF9?Rn: the operation is hw1 bits[7:4] (NOT bits[11:8]),
+  // bit8 selects the signed loads, and op >= 8 means the imm12 form
+  // (hw2 = Rt:imm12) while op < 8 means the imm8 P/U/W form
+  // (hw2 = Rt:1:P:U:W:imm8).
+  if ((hw1 & 0xfe00) === 0xf800) {
+    const op = (hw1 >> 4) & 0xf;
+    const sign = (hw1 >> 8) & 1;
     const rn = hw1 & 0xf;
     const rt = (hw2 >> 12) & 0xf;
-    const imm12 = hw2 & 0xfff;
-    const idx = (hw1 >> 8) & 7;         // 0..7 discriminates the operation
-    const sign = (hw1 >> 12) & 1;       // 1 => LDRSB / LDRSH family
-    const isLit = rn === 0xf;
-    // ---- imm12 forms: hw1 bit7 (0x80 of the nibble) set ----
-    if (idx >= 4) {
-      const m = sign
-        ? { 4: "ldrsb", 5: "ldrsh", 6: "ldrsb", 7: "ldrsh" }[idx]
-        : { 4: "strb", 5: "ldrb", 6: "strh", 7: "ldrh" }[idx];
-      // 0xF8x D/C = LDR/STR word; 0xF9x D/C = ... keep the general table below
-      const m2 = sign ? null : { 0: "str", 1: "ldr" }[idx & 1];
-      return { text: (isLit ? "ldr" : m) + ".w " + R(rt) + ", [" + (isLit ? "pc" : R(rn)) + ", #" + imm12 + "]",
-               lit: isLit ? (((addr + 4) & ~3) + imm12) >>> 0 : null,
-               note: isLit && ctx && ctx.peek32 ? "  ; = " + ctx.peek32((((addr + 4) & ~3) + imm12) >>> 0) : "" };
+    const base = (addr + 4) & ~3;
+    let mnem;
+    if (!sign) {
+      mnem = { 0x0: "strb", 0x1: "ldrb", 0x2: "strh", 0x3: "ldrh", 0x4: "str", 0x5: "ldr",
+               0x8: "strb", 0x9: "ldrb", 0xa: "strh", 0xb: "ldrh", 0xc: "str", 0xd: "ldr" }[op];
+    } else {
+      mnem = { 0x1: "ldrsb", 0x3: "ldrsh", 0x9: "ldrsb", 0xb: "ldrsh" }[op];
     }
-    // ---- imm8 P/U/W forms ----
+    if (!mnem) return unk;
+    if (op >= 8) {
+      const imm12 = hw2 & 0xfff;
+      if (rn === 0xf) {
+        const tgt = (base + imm12) >>> 0;
+        return { text: mnem + ".w " + R(rt) + ", [pc, #" + imm12 + "]", lit: tgt,
+                 note: ctx && ctx.peek32 ? "  ; = " + ctx.peek32(tgt) : "" };
+      }
+      return { text: mnem + ".w " + R(rt) + ", [" + R(rn) + ", #" + imm12 + "]" };
+    }
     const P = (hw2 >> 10) & 1, U = (hw2 >> 9) & 1, W = (hw2 >> 8) & 1;
     const imm8 = hw2 & 0xff;
     const sgn = U ? "" : "-";
-    let addrTxt;
-    if (P && !W) addrTxt = "[" + R(rn) + ", #" + sgn + imm8 + "]";
-    else if (P && W) addrTxt = "[" + R(rn) + ", #" + sgn + imm8 + "]!";
-    else addrTxt = "[" + R(rn) + "], #" + sgn + imm8;
-    const m8 = sign
-      ? { 0: "ldrsb", 1: "ldrsb", 2: "ldrsh", 3: "ldrsh", 4: "ldrsb", 5: "ldrsb", 6: "ldrsh", 7: "ldrsh" }[idx]
-      : { 0: "strb", 1: "ldrb", 2: "strh", 3: "ldrh", 4: "str", 5: "ldr", 6: "ldrsb", 7: "ldrsh" }[idx];
-    if (isLit) {
-      const tgt = (((addr + 4) & ~3) + (U ? imm8 : -imm8)) >>> 0;
-      return { text: "ldr.w " + R(rt) + ", [pc, #" + sgn + imm8 + "]",
-               lit: tgt, note: ctx && ctx.peek32 ? "  ; = " + ctx.peek32(tgt) : "" };
+    if (rn === 0xf) {
+      const tgt = (base + (U ? imm8 : -imm8)) >>> 0;
+      return { text: mnem + ".w " + R(rt) + ", [pc, #" + sgn + imm8 + "]", lit: tgt,
+               note: ctx && ctx.peek32 ? "  ; = " + ctx.peek32(tgt) : "" };
     }
-    return { text: m8 + ".w " + R(rt) + ", " + addrTxt };
+    let at;
+    if (P && W) at = "[" + R(rn) + ", #" + sgn + imm8 + "]!";
+    else if (P) at = "[" + R(rn) + ", #" + sgn + imm8 + "]";
+    else at = "[" + R(rn) + "], #" + sgn + imm8;
+    return { text: mnem + ".w " + R(rt) + ", " + at };
   }
 
-
-  /* ---- 0xE8xx / 0xE9xx: load/store multiple + dual ---- */
+  /* ================= 0xE8xx / 0xE9xx: LDM/STM + LDRD/STRD ================= */
+  // hw1 = 1110 100 P U d W L Rn  where d = bit6 picks:
+  //   d=0 -> LDM/STM (multiple), d=1 -> LDRD/STRD (immediate, T1)
   if ((hw1 & 0xfe00) === 0xe800) {
-    if (hw1 === 0xe92d) return { text: `push.w ${rlist(hw2)}` };
-    if (hw1 === 0xe8bd) return { text: `pop.w ${rlist(hw2)}`, flow: (hw2 & 0x8000) ? "stop" : "seq" };
-    // LDM/STM (T2): 1110 100x 0xWx Rn  L=hw2<15>
-    const P = (hw1 >> 8) & 1, U = (hw1 >> 7) & 1, W = (hw1 >> 5) & 1, rn = hw1 & 0xf;
-    const L = (hw2 >> 15) & 1;
-    const suf = (P ? (U ? "db" : "ib") : (U ? "ia" : "da"));
-    if ((hw1 & 0x0060) === 0x0000 && (hw1 & 0x0100) === 0x0000) {
-      const mn = (L ? "ldm" : "stm") + suf;
-      return { text: `${mn}.w ${R(rn)}${W ? "!" : ""}, ${rlist(hw2 & 0xdfff)}` };
+    const P = (hw1 >> 8) & 1, U = (hw1 >> 7) & 1;
+    const d = (hw1 >> 6) & 1, W = (hw1 >> 5) & 1, L = (hw1 >> 4) & 1;
+    const rn = hw1 & 0xf;
+    if (hw1 === 0xe92d) return { text: "push.w " + rlist(hw2) };
+    if (hw1 === 0xe8bd) return { text: "pop.w " + rlist(hw2), flow: (hw2 & 0x8000) ? "stop" : "seq" };
+    if (d === 0) {
+      const suf = P ? (U ? "ib" : "db") : (U ? "ia" : "da");
+      return { text: (L ? "ldm" : "stm") + suf + ".w " + R(rn) + (W ? "!" : "") + ", " + rlist(hw2) };
     }
-    // LDRD/STRD (imm8) T1: 1110 100P U1W0 Rn Rt Rt2 imm8
-    if ((hw1 & 0xfe40) === 0xe840 || (hw1 & 0xfe40) === 0xe840) {
-      const mn = (hw2 >> 12) & 0xf;
-      if ((hw1 & 0x00c0) === 0x0000) {
-        // fallthrough below
-      }
-    }
-    if ((hw1 & 0xfe50) === 0xe850) {
-      const P2 = (hw1 >> 8) & 1, U2 = (hw1 >> 7) & 1, W2 = (hw1 >> 5) & 1;
-      const rt = (hw2 >> 12) & 0xf, rt2 = (hw2 >> 8) & 0xf, imm8 = (hw2 & 0xff) * 4;
-      return { text: `ldrd ${R(rt)}, ${R(rt2)}, [${R(hw1 & 0xf)}, #${U2 ? "" : "-"}${imm8}]` };
-    }
-    if ((hw1 & 0xfe50) === 0xe840) {
-      const U2 = (hw1 >> 7) & 1;
-      const rt = (hw2 >> 12) & 0xf, rt2 = (hw2 >> 8) & 0xf, imm8 = (hw2 & 0xff) * 4;
-      return { text: `strd ${R(rt)}, ${R(rt2)}, [${R(hw1 & 0xf)}, #${U2 ? "" : "-"}${imm8}]` };
-    }
-    return { text: ".word32 " + raw };
+    const rt = (hw2 >> 12) & 0xf, rt2 = (hw2 >> 8) & 0xf, imm8 = (hw2 & 0xff) * 4;
+    const sgn = U ? "" : "-";
+    let at;
+    if (P && W) at = "[" + R(rn) + ", #" + sgn + imm8 + "]!";
+    else if (P) at = "[" + R(rn) + ", #" + sgn + imm8 + "]";
+    else at = "[" + R(rn) + "], #" + sgn + imm8;
+    return { text: (L ? "ldrd" : "strd") + " " + R(rt) + ", " + R(rt2) + ", " + at };
   }
 
-  /* ---- 0xEA4F: MOV (register) / shift by immediate ---- */
-  if ((hw1 & 0xffff) === 0xea4f || (hw1 & 0xfff0) === 0xea4f) {
-    const imm3 = (hw2 >> 12) & 7, imm2 = (hw2 >> 6) & 3;
-    const rd = (hw2 >> 8) & 0xf, rm = hw2 & 0xf;
-    const sh = (hw2 >> 4) & 3;
-    const amount = (imm3 << 2) | imm2;
-    const opc = (hw2 >> 5) & 0; // n/a
-    const type = ((hw2 >> 4) & 3);
-    const shn = ["lsl", "lsr", "asr", "ror"][type];
-    // For MOV T3 the shift-type field is bits[5:4] and bits[7:6]=imm2
-    const t2 = ((hw2 >> 4) & 3);
-    if ((hw2 & 0x00f0) === 0) {
-      if (rd === 15 && rm === 15) return { text: "nop.w" };
-      return { text: `mov.w ${R(rd)}, ${R(rm)}` };
-    }
-    return { text: `${shn}.w ${R(rd)}, ${R(rm)}, #${amount}` };
-  }
-
-  /* ---- data processing (register) T2: 1110 101 op Rn ... Rd ... Rm ---- */
+  /* ================= data processing, shifted register: 0xEAxx / 0xEBxx ==== */
+  // opcode bits[24:21] = hw1[8:5]; Rn = hw1[3:0]; Rd = hw2[11:8]; Rm = hw2[3:0]
+  // shift type = hw2[5:4], amount = hw2[14:12]:hw2[7:6]
   if ((hw1 & 0xfe00) === 0xea00) {
-    const opc = (hw1 >> 5) & 0xf;   // hw1[8:5]
+    const opc = (hw1 >> 5) & 0xf;
     const rn = hw1 & 0xf;
-    const rd = (hw2 >> 8) & 0xf, rm = hw2 & 0xf;
-    const shType = (hw1 >> 4) & 3;
-    const imm3 = (hw2 >> 12) & 7, imm2 = (hw2 >> 6) & 3;
-    const negate = (hw2 >> 4) & 1;
-    const amount = (imm3 << 2) | imm2;
-    const sh = ["lsl", "lsr", "asr", "ror"][shType];
-    const shTxt = amount ? `, ${sh} #${amount}` : "";
-    const tbl = { 0x0: "and", 0x1: "bic", 0x2: "orr", 0x3: "orn", 0x4: "eor" };
-    const t = tbl[opc];
-    if (t) return { text: `${t}.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
-    if (opc === 0x8) {
-      const arith = (hw1 >> 4) & 1; // hw1 bit4 = S? for add/sub
-      const op2 = (hw1 >> 4) & 1;
-      return { text: `add.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
-    }
-    if (opc === 0xd) return { text: `sub.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
-    if (opc === 0xe) return { text: `rsb.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
-    return { text: ".word32 " + raw };
-  }
-  if ((hw1 & 0xfe00) === 0xea00 || (hw1 & 0xff00) === 0xea00) {
-    return { text: ".word32 " + raw };
-  }
-  if ((hw1 & 0xff00) === 0xea00) return { text: ".word32 " + raw };
-
-  /* ---- ADD/SUB (register) T3: 1110 1011 xxxx Rn ... ---- */
-  if ((hw1 & 0xff00) === 0xeb00) {
-    const op = (hw1 >> 5) & 0xf;
-    const rn = hw1 & 0xf;
+    const S = (hw1 >> 4) & 1;
     const rd = (hw2 >> 8) & 0xf, rm = hw2 & 0xf;
     const imm3 = (hw2 >> 12) & 7, imm2 = (hw2 >> 6) & 3;
-    const shType = (hw1 >> 4) & 3;
     const amount = (imm3 << 2) | imm2;
+    const shType = (hw2 >> 4) & 3;
     const sh = ["lsl", "lsr", "asr", "ror"][shType];
     const shTxt = amount ? `, ${sh} #${amount}` : "";
-    if (op === 0x8) {
-      const S = (hw2 >> 4) & 1;
-      return { text: `add${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
+    const logical = { 0x0: "and", 0x1: "bic", 0x2: "orr", 0x3: "orn", 0x4: "eor" }[opc];
+    if (logical) {
+      if (rn === 0xf && (opc === 0x2 || opc === 0x3)) {
+        if (!amount) return { text: `mov${opc === 0x3 ? "n" : ""}.w ${R(rd)}, ${R(rm)}` };
+        return { text: `mov${opc === 0x3 ? "n" : ""}.w ${R(rd)}, ${R(rm)}, ${sh} #${amount}` };
+      }
+      if (rd === 0xf) {
+        const t = { 0x0: "tst", 0x4: "teq" }[opc];
+        if (t) return { text: `${t}.w ${R(rn)}, ${R(rm)}${shTxt}` };
+      }
+      return { text: `${logical}${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
     }
-    if (op === 0xd) {
-      const S = (hw2 >> 4) & 1;
-      return { text: `sub${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
+    // 0xEBA0.. : ADD/SUB (register). hw1[8:5] == 0b1000 (add) / 0b1101 (sub)
+    const arith = { 0x8: "add", 0xd: "sub", 0xa: "sub" }[opc];
+    if (arith) {
+      const rdIsPc = rd === 0xf;
+      if (rdIsPc) {
+        const t = { 0x8: "cmn", 0xd: "cmp" }[opc];
+        if (t) return { text: `${t}.w ${R(rn)}, ${R(rm)}${shTxt}` };
+        return unk;
+      }
+      return { text: `${arith}${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, ${R(rm)}${shTxt}` };
     }
-    if (op === 0xa) {
-      const S = (hw2 >> 4) & 1;
-      return { text: `sub${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, #0${shTxt}` };
-    }
-    // CMP/CMN/TST/TEQ are the same encoding with Rd=1111 and op 0b1101/0b1000/0b0000
-    if (rd === 15) {
-      const m2 = { 0x0: "tst", 0x8: "cmn", 0xd: "cmp" }[op];
-      if (m2) return { text: `${m2}.w ${R(rn)}, ${R(rm)}${shTxt}` };
-    }
-    return { text: ".word32 " + raw };
+    return unk;
   }
 
-  /* ---- 0xFBxx: multiply/divide, 0xFAxx: extend/rev/clz ---- */
+  /* ================= multiply / divide: 0xFBxx ============================= */
   if ((hw1 & 0xff00) === 0xfb00) {
-    const op1 = (hw1 >> 4) & 0xf, op2 = (hw2 >> 4) & 0xf;
+    const op1 = (hw1 >> 4) & 0xf;
+    const op2 = (hw2 >> 4) & 0xf;
     const rd = (hw2 >> 8) & 0xf, rn = hw1 & 0xf, rm = hw2 & 0xf;
+    const ra = (hw2 >> 12) & 0xf;
     if (op1 === 0x0) return { text: `mul.w ${R(rd)}, ${R(rn)}, ${R(rm)}` };
     if (op1 === 0x9) return { text: `sdiv ${R(rd)}, ${R(rn)}, ${R(rm)}` };
     if (op1 === 0xb) return { text: `udiv ${R(rd)}, ${R(rn)}, ${R(rm)}` };
-    if (op1 === 0xa && (op2 & 0x8)) return { text: `mls ${R(rd)}, ${R(rn)}, ${R(rm)}, ${R((hw2 >> 12) & 0xf)}` };
-    return { text: `mla/mul ${R(rd)}, ${R(rn)}, ${R(rm)}` };
-  }
-  if ((hw1 & 0xff00) === 0xfa00) {
-    const op1 = (hw1 >> 4) & 0xf;
-    const rd = (hw2 >> 8) & 0xf, rm = hw2 & 0xf;
-    const imm3 = (hw2 >> 12) & 7, imm2 = (hw2 >> 6) & 3;
-    const amount = (imm3 << 2) | imm2;
-    const op2 = (hw2 >> 4) & 0xf;
-    if ((hw1 & 0xf0) === 0x10 && rd === 15) {
-      const mn = { 0x0: "sxth", 0x1: "uxtah", 0x4: "sxtb", 0x5: "uxtab" }[op2];
-      if (mn) return { text: `${mn} ${R((hw2 >> 8) & 0xf)}, ${R(rm)}${amount ? ", ror #" + (amount * 8) : ""}` };
+    if (op1 === 0xa) {
+      if (op2 & 0x8) return { text: `mls ${R(rd)}, ${R(rn)}, ${R(rm)}, ${R(ra)}` };
+      return { text: `mla ${R(rd)}, ${R(rn)}, ${R(rm)}, ${R(ra)}` };
     }
-    if ((hw1 & 0xf0) === 0x50) {
-      const mn = { 0x0: "sxth", 0x4: "sxtb" }[op2];
-      if (mn) return { text: `${mn} ${R(rd)}, ${R(rm)}${amount ? ", ror #" + (amount * 8) : ""}` };
-    }
-    if ((hw1 & 0xf0) === 0x10) {
-      const mn = { 0x0: "sxth", 0x4: "sxtb", 0x8: "sxtb16" }[op2];
-      if (mn) return { text: `${mn}.w ${R((hw2 >> 8) & 0xf)}, ${R(rm)}` };
-    }
-    if ((hw1 & 0xf0) === 0x50) {
-      const mn = { 0x0: "sxth", 0x4: "sxtb", 0xf: "clz" }[op2];
-      if (mn) return { text: `${mn} ${R(rd)}, ${R(rm)}` };
-    }
-    return { text: ".word32 " + raw };
+    if (op1 === 0xc) return { text: `smull ${R(ra)}, ${R(rd)}, ${R(rn)}, ${R(rm)}` };
+    if (op1 === 0xe) return { text: `umull ${R(ra)}, ${R(rd)}, ${R(rn)}, ${R(rm)}` };
+    return { text: `mul/div ${R(rd)}, ${R(rn)}, ${R(rm)}` };
   }
 
-  /* ---- modified immediate / plain binary immediate: 0xF0..0xF7 ---- */
-  if ((hw1 & 0xf800) === 0xf000 && (hw2 & 0x8000) === 0) {
+  /* ================= 0xFAxx: extend / reverse / clz ======================== */
+  if ((hw1 & 0xff00) === 0xfa00) {
+    const rn = hw1 & 0xf;
+    const rd = (hw2 >> 8) & 0xf, rm = hw2 & 0xf;
+    const imm3 = (hw2 >> 12) & 7, imm2 = (hw2 >> 6) & 3;
+    const rot = (imm3 << 2) | imm2;
+    const op2 = (hw2 >> 4) & 0xf;
+    const rorTxt = rot ? `, ror #${rot * 8}` : "";
+    if (rn === 0xf) {
+      const t = { 0x0: "sxth", 0x1: "uxtah", 0x4: "sxtb", 0x5: "uxtab",
+                  0x8: "sxtb16", 0xf: "clz" }[op2];
+      if (t) return { text: `${t} ${R(rd)}, ${R(rm)}` };
+    }
+    const t = { 0x0: "sxth", 0x1: "uxth", 0x4: "sxtb", 0x5: "uxtb",
+                0x8: "sxtb16", 0x9: "uxtb16" }[op2];
+    if (t) return { text: `${t} ${R(rd)}, ${R(rm)}${rorTxt}` };
+    return { text: `.word32 ${raw}   ; fa-group` };
+  }
+
+  /* ================= plain binary immediate: MOVW/MOVT/ADDW/SUBW/ADR ======= */
+  // hw1 = 11110 i 10 xxxx imm4 ; hw2 = 0 imm3 Rd imm8
+  if ((hw1 & 0xf800) === 0xf000 && (hw1 & 0x0200) === 0x0200) {
+    const i = (hw1 >> 10) & 1, imm4 = hw1 & 0xf;
+    const opc = (hw1 >> 4) & 0xf;
+    const imm3 = (hw2 >> 12) & 7, rd = (hw2 >> 8) & 0xf, imm8 = hw2 & 0xff;
+    const imm12 = (i << 11) | (imm3 << 8) | imm8;
+    if (opc === 0x4) return { text: `movw ${R(rd)}, #0x${((imm4 << 12) | imm12).toString(16)}` };
+    if (opc === 0xc) return { text: `movt ${R(rd)}, #0x${((imm4 << 12) | imm12).toString(16)}` };
+    if (opc === 0x0) return { text: `addw ${R(rd)}, ${R(hw1 & 0xf)}, #0x${imm12.toString(16)}` };
+    if (opc === 0xa) return { text: `subw ${R(rd)}, ${R(hw1 & 0xf)}, #0x${imm12.toString(16)}` };
+    if (opc === 0x5) return { text: `subw ${R(rd)}, ${R(hw1 & 0xf)}, #0x${imm12.toString(16)}` };
+    if (opc === 0x8) {
+      // ADR: 11110 i 10 1000 0 imm4 0 imm3 Rd imm8  (Rn field == 0)
+      const imm = ((i << 11) | (imm4 << 12) | (imm3 << 8) | imm8) >>> 0;
+      const tgt = (((addr + 4) & ~3) + imm) >>> 0;
+      return { text: `adr.w ${R(rd)}, 0x${tgt.toString(16)}`, lit: tgt,
+               note: ctx && ctx.peek32 ? "  ; = " + ctx.peek32(tgt) : "" };
+    }
+    return { text: `.word32 ${raw}   ; imm-group` };
+  }
+
+  /* ================= data processing, modified immediate: 0xF0xx-0xF7xx ==== */
+  if ((hw1 & 0xf800) === 0xf000) {
     const i = (hw1 >> 10) & 1;
-    const opc = (hw1 >> 5) & 0xf;   // hw1[8:5]
+    const opc = (hw1 >> 5) & 0xf;
     const S = (hw1 >> 4) & 1;
     const rn = hw1 & 0xf;
     const imm3 = (hw2 >> 12) & 7;
     const rd = (hw2 >> 8) & 0xf;
     const imm8 = hw2 & 0xff;
-    const i2 = (hw1 >> 9) & 1;
-    const th = (i << 3) | imm3;
-    // ThumbExpandImm
+    // ThumbExpandImm_C. imm12 = i:imm3:imm8.
+    //   imm12<11:10> == 00 -> byte-replication form (imm3 = 0..3)
+    //   otherwise         -> ROR(1:imm12<6:0>, imm12<11:7>)   (rotate is 5 bits)
+    const th = (i << 3) | imm3;                    // imm12<11:8>
+    const rot = ((th << 1) | (imm8 >>> 7)) & 0x1f;  // imm12<11:7>
     let imm32;
-    if ((th & 0xc) === 0) {
-      imm32 = [0, 0xff, 0xff00, 0xffff0000, 0xff0000ff, 0xffff, 0xff00ff, 0xffffff][th & 7] >>> 0;
-      imm32 = [0, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000,
-               0x0000ffff, 0x00ff00ff, 0x00ffff00][th] >>> 0;
+    if (i === 0 && imm3 < 4) {
+      // imm12<11:10> == 00 -> the byte-placement form: imm8 << (8 * imm3)
+      imm32 = (imm8 * Math.pow(2, 8 * imm3)) >>> 0;
     } else {
-      const unrot = (0x80 | (th & 0x7f)) >>> 0;
-      const r = (th & 0xc) >> 1;
-      imm32 = ((unrot >>> r) | (unrot << (32 - r))) >>> 0;
+      const unrot = (0x80 | (imm8 & 0x7f)) >>> 0;
+      imm32 = ((unrot >>> rot) | (unrot << (32 - rot))) >>> 0;
+      if (rot === 0) imm32 = unrot;
     }
-    const modImm = "0x" + imm32.toString(16);
-    // plain binary immediate: hw1[9] === 1 handled elsewhere (MOVW/MOVT/ADDW/SUBW/ADR)
-    if (opc === 0x4 && (hw1 & 0x0200) === 0) {
-      // MOVW: 11110 i 10 0100 imm4 -> hw1 & 0xFB00 == 0xF200 ... actually MOVW base 0xF240
-    }
+    const immTxt = "#0x" + imm32.toString(16);
+    const lb = imm32 & 0xff;
+    const immTxt2 = lb === imm32 && lb > 9 ? "#" + lb : immTxt;
     const tbl = { 0x0: "and", 0x1: "bic", 0x2: "orr", 0x3: "orn", 0x4: "eor",
                   0x8: "add", 0xa: "adc", 0xb: "sbc", 0xd: "sub", 0xe: "rsb" };
     const t = tbl[opc];
-    if (t) {
-      if (rn === 15 && (opc === 2 || opc === 3)) {
-        return { text: `mov${opc === 2 ? "" : "n"}${S ? "s" : ""}.w ${R(rd)}, #${modImm}` };
-      }
-      if (rd === 15) {
-        const cmp = { 0x0: "tst", 0x4: "teq", 0x8: "cmn", 0xd: "cmp" }[opc];
-        if (cmp) return { text: `${cmp}.w ${R(rn)}, #${modImm}` };
-      }
-      return { text: `${t}${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, #${modImm}` };
+    if (!t) return { text: `.word32 ${raw}   ; mod-imm-group` };
+    if (rn === 0xf && (opc === 0x2 || opc === 0x3)) {
+      return { text: `mov${opc === 0x3 ? "n" : ""}${S ? "s" : ""}.w ${R(rd)}, ${immTxt2}` };
     }
-    return { text: ".word32 " + raw };
-  }
-  // MOVW / MOVT / ADDW / SUBW / ADR
-  if ((hw1 & 0xfb00) === 0xf200 || (hw1 & 0xfb00) === 0xf2a0) {
-    const i = (hw1 >> 10) & 1, imm4 = hw1 & 0xf;
-    const imm3 = (hw2 >> 12) & 7, rd = (hw2 >> 8) & 0xf, imm8 = hw2 & 0xff;
-    const imm16 = (imm4 << 12) | (i << 11) | (imm3 << 8) | imm8;
-    if ((hw1 & 0xfb00) === 0xf200) return { text: `movw ${R(rd)}, #0x${imm16.toString(16)}` };
-    const op = (hw1 >> 4) & 1;
-    return { text: `movt ${R(rd)}, #0x${imm16.toString(16)}` };
-  }
-  if ((hw1 & 0xfb00) === 0xf240 || (hw1 & 0xfb00) === 0xf2c0) {
-    const i = (hw1 >> 10) & 1, imm4 = hw1 & 0xf;
-    const imm3 = (hw2 >> 12) & 7, rd = (hw2 >> 8) & 0xf, imm8 = hw2 & 0xff;
-    const imm16 = (imm4 << 12) | (i << 11) | (imm3 << 8) | imm8;
-    return { text: `movw/movt ${R(rd)}, #0x${imm16.toString(16)}` };
+    if (rd === 0xf) {
+      const c = { 0x0: "tst", 0x4: "teq", 0x8: "cmn", 0xd: "cmp" }[opc];
+      if (c) return { text: `${c}.w ${R(rn)}, ${immTxt2}` };
+    }
+    return { text: `${t}${S ? "s" : ""}.w ${R(rd)}, ${R(rn)}, ${immTxt2}` };
   }
 
-  /* ---- 0xF3EF etc handled above; 0xF000..0xF7FF with hw2 bit15 clear ---- */
-  return { text: ".word32 " + raw };
+  return unk;
 }
 
 /* ------------------------------------------------------------------ driver */
@@ -728,7 +686,7 @@ function main(argv) {
     }
     const owner = (va) => {
       let best = null;
-      for (const [a, s] of syms) {
+      for (const [a, s] of ctx.named) {
         if (a <= va && va < a + (s.size || 0)) {
           if (!best || a > best[0]) best = [a, s];
         }
