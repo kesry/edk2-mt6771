@@ -484,7 +484,7 @@ int main(int argc, char **argv)
 		 * R1R0/PUPD scheme, 3-bit group at p->pupd.bit (bit = R0, bit+1 = R1,
 		 * bit+2 = PUPD). Vendor mt6771 msdc_pin_config_by_id(1, ...) programs
 		 * the whole MSDC1_PUPD0 register (0x11E80000 + 0xC0) in one shot
-		 * (msdc_cust.c:1036-1079, msdc_cust.h MSDC1_PU_*/PD_*):
+		 * (msdc_cust.c:1036-1079, msdc_cust.h MSDC1_PU_x/PD_x):
 		 *
 		 *   PULL_UP   -> 0x222226: CLK = 50K pull-DOWN (6), CMD/DAT* = 50K pull-UP (2)
 		 *   PULL_DOWN -> 0x666666: all six pads = 50K pull-DOWN (6)
