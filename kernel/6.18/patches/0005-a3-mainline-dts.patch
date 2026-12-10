@@ -33,8 +33,6 @@ What the mainline shape changed (all of it documented in the file itself):
   PMIC           compatible mt6357 -> mt6358 (the register map really is the
                  MT6358 one; see docs/pmic-mt6358.md), plus the ldo_vcn33
                  override the MT6358 regulator driver needs for the wifi rail.
-  wifi           HIF DMA clock index 49 (CLK_IFR_CQ_DMA in the MT6765 clock map
-                 that infracfg_ao binds) instead of 78, plus the NVRAM path.
   consys         pmic = <&mt6358_pmic>, without which the WLAN driver cannot
                  reach a single PMIC register.
   display        dsi0/dsi1 disabled, the same workaround fdt_merge applies to
@@ -1125,7 +1123,7 @@ What the mainline shape changed (all of it documented in the file itself):
 +		id = <0x09>;
 +		reg = <0x00 0x11014000 0x00 0x1000 0x00 0x11000180 0x00 0x80>;
 +		interrupts = <0x00 0x83 0x08>;
-+		clocks = <0x15 0x49 0x15 0x2b 0x15 0x48>;
++		clocks = <0x15 0x4e 0x15 0x2b 0x15 0x48>;
 +		clock-names = "main\0dma\0arb";
 +		clock-div = <0x05>;
 +		mediatek,hs_only;
@@ -2102,16 +2100,24 @@ What the mainline shape changed (all of it documented in the file itself):
 +		reg = <0x00 0x180f0000 0x00 0x1100 0x00 0x10212180 0x00 0x6c 0x00 0x10001000 0x00 0x1000 0x00 0x180e0000 0x00 0x70>;
 +		interrupts = <0x00 0x122 0x08 0x00 0x76 0x08>;
 +		/*
-+		 * HIF DMA clock. The index belongs to the clock provider that
-+		 * actually binds here: infracfg_ao@10001000 is declared
-+		 * "mediatek,mt6765-infracfg", so clk-mt6765 answers the lookup and
-+		 * this gate is CLK_IFR_CQ_DMA = 49 in dt-bindings/clock/
-+		 * mt6765-clk.h. 78 - the value below in the vendor blob, and
-+		 * CLK_INFRA_CQ_DMA in the mt6779 map - makes the kernel print
-+		 * "of_clk_hw_onecell_get: invalid index 78" and the WLAN firmware
-+		 * never reaches CONSYS ("Cannot get HIF DMA clock").
++		 * HIF DMA clock. 78 IS DELIBERATE - do not "fix" it to a valid index.
++		 *
++		 * infracfg_ao here is "mediatek,mt6765-infracfg" (mainline ships no
++		 * MT6771 clock driver), so the clock provider is mt6765's and 78 is
++		 * out of its range (CLK_IFR_NR_CLK = 64). devm_clk_get("wifi-dma")
++		 * therefore fails, and that is exactly what the ported driver wants:
++		 * ahb_pdma.c falls back to wifi_dma_enable_infra_gate(), which
++		 * ioremaps infracfg_ao and writes BIT(WIFI_INFRA_CQDMA_SHIFT) into
++		 * WIFI_INFRA2_CG_SET - the real MT6771 gate - then verifies it
++		 * through WIFI_INFRA2_CG_STA.
++		 *
++		 * Handing it a resolvable index instead (49 = CLK_IFR_CQ_DMA in the
++		 * mt6765 map) makes the lookup succeed, the fallback never runs, and
++		 * the driver enables an mt6765 gate bit that means something else on
++		 * MT6771. The "invalid index 78" line in dmesg is the sound of the
++		 * correct path being taken.
 +		 */
-+		clocks = <&infracfg_ao 49>;
++		clocks = <&infracfg_ao 78>;
 +		clock-names = "wifi-dma";
 +		hardware-values = <0x788 0xa5800 0xa5800>;
 +		/*
