@@ -318,17 +318,28 @@ static void dump(const char *when)
 		const char *bias;
 
 		/*
-		 * R1R0 scheme: r1r0 = 00 disables the bias, otherwise the PUPD bit
-		 * is the polarity (vendor mtk_pinconf_bias_set_pupd_r1_r0: "MTK HW
-		 * PUPD bit: 1 for pull-down, 0 for pull-up") and r1r0 picks the
-		 * resistance.
+		 * R1R0/PUPD scheme, one 3-bit group per pin (bit = R0, bit+1 = R1,
+		 * bit+2 = PUPD). Vendor comment (msdc_cust.c, MSDC0/1 pin config):
+		 *
+		 *   PUPD/R1/R0
+		 *   0/0/0: High-Z              1/0/0: High-Z
+		 *   0/1/0: Pull-up   50K       1/1/0: Pull-down 50K
+		 *   0/0/1: Pull-up   10K       1/0/1: Pull-down 10K
+		 *   0/1/1: Pull-up   8K        1/1/1: Pull-down 8K
+		 *
+		 * i.e. R1 = 50K switch, R0 = 10K switch, PUPD = polarity
+		 * (1 = pull-down, 0 = pull-up); R1R0 = 00 disables the bias.
+		 * This matches mtk_pinconf_bias_set_pupd_r1_r0() in the vendor
+		 * pinctrl driver ("MTK HW PUPD bit: 1 for pull-down, 0 for pull-up").
 		 */
 		if (!r0 && !r1)
-			bias = "off";
+			bias = "off (High-Z)";
 		else if (pen)
-			bias = "pull-down";
+			bias = (r0 && r1) ? "pull-down 8K" :
+			       r1 ? "pull-down 50K" : "pull-down 10K";
 		else
-			bias = "pull-up";
+			bias = (r0 && r1) ? "pull-up 8K" :
+			       r1 ? "pull-up 50K" : "pull-up 10K";
 
 		printf("%-4u %-5s 0x%x   %u    %u    %u    %u    r0=%u r1=%u en=%u %s\n",
 		       p->pin, p->name,
@@ -470,31 +481,42 @@ int main(int argc, char **argv)
 
 	if (have_pull) {
 		/*
-		 * R1R0 scheme, encoded exactly the way the vendor driver does it
-		 * (mtk_pinconf_bias_set_pupd_r1_r0), 3-bit group at p->pupd.bit:
-		 *   r0 = bit, r1 = bit+1, PUPD = bit+2  (PUPD 1 = pull-down)
-		 *   pull-up    r0=0 r1=1 PUPD=0
-		 *   pull-down  r0=1 r1=0 PUPD=1
-		 *   disable    r0=0 r1=0 PUPD=1   (r1r0 = 00 is the "off" code)
+		 * R1R0/PUPD scheme, 3-bit group at p->pupd.bit (bit = R0, bit+1 = R1,
+		 * bit+2 = PUPD). Vendor mt6771 msdc_pin_config_by_id(1, ...) programs
+		 * the whole MSDC1_PUPD0 register (0x11E80000 + 0xC0) in one shot
+		 * (msdc_cust.c:1036-1079, msdc_cust.h MSDC1_PU_*/PD_*):
+		 *
+		 *   PULL_UP   -> 0x222226: CLK = 50K pull-DOWN (6), CMD/DAT* = 50K pull-UP (2)
+		 *   PULL_DOWN -> 0x666666: all six pads = 50K pull-DOWN (6)
+		 *   PULL_NONE -> 0x000000: all High-Z (0)
+		 *
+		 * The old --pull applied a single value to every pad, so CLK was pulled
+		 * up where the vendor pulls it down, and pull-down used the 10K code.
+		 * The polarity itself was already right: PUPD=0 is pull-up.
 		 */
-		uint32_t raw;
+		static const uint32_t PU_50K = 2, PD_50K = 6, OFF = 0;
 
-		if (pull == 1)
-			raw = (0u << 0) | (1u << 1) | (0u << 2);
-		else if (pull == 2)
-			raw = (1u << 0) | (0u << 1) | (1u << 2);
-		else
-			raw = (0u << 0) | (0u << 1) | (1u << 2);
-
-		printf("\npull -> %s (r1r0/pupd = 0x%x):\n",
-		       pull == 1 ? "up" : pull == 2 ? "down" : "off", raw);
+		printf("\npull -> %s (vendor MSDC1_PUPD0: CLK = %u, CMD/DAT = %u):\n",
+		       pull == 1 ? "up" : pull == 2 ? "down" : "off",
+		       (pull == 1) ? PD_50K : (pull == 2) ? PD_50K : OFF,
+		       (pull == 1) ? PU_50K : (pull == 2) ? PD_50K : OFF);
 		for (i = 0; i < NPINS; i++) {
 			const struct pin_cfg *p = &pins[i];
-			int used = field_apply(iocfg, &p->pupd, raw, strat);
+			uint32_t raw;
 
-			printf("  GPIO%-3u %-5s reg 0x%03x bit %2u  -> %s\n",
+			if (pull == 1 && p->pin == 29)
+				raw = PD_50K;	/* CLK: keep it low when idle */
+			else if (pull == 1)
+				raw = PU_50K;	/* CMD/DAT: 50K pull-up */
+			else if (pull == 2)
+				raw = PD_50K;
+			else
+				raw = OFF;
+
+			printf("  GPIO%-3u %-5s reg 0x%03x bit %2u  -> %s (0x%x)\n",
 			       p->pin, p->name, p->pupd.off, p->pupd.bit,
-			       strategy_str(used));
+			       strategy_str(field_apply(iocfg, &p->pupd, raw, strat)),
+			       raw);
 		}
 	}
 
