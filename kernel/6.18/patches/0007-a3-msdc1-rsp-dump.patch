@@ -1,0 +1,119 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: log every latched response (diagnose MSDC1 R1_APP_CMD)
+
+microSD on MSDC1 (0x11240000) still fails with
+
+    mmc1: error -95 whilst initialising SD card
+
+and -95 has exactly one source in the SD stack, mmc_app_cmd() in
+drivers/mmc/core/sd_ops.c:66-71:
+
+    err = mmc_wait_for_cmd(host, &cmd, 0);
+    if (err)
+        return err;
+
+    /* Check that card supported application commands */
+    if (!mmc_host_is_spi(host) && !(cmd.resp[0] & R1_APP_CMD))
+        return -EOPNOTSUPP;
+
+i.e. the CMD55 R1 response came back, the controller reports no error at all
+(no msdc_track_cmd_data line, so host->error == 0, so neither RSPCRCERR nor
+CMDTMO fired), and yet bit 5 of the 32-bit response word is 0. The frame is
+therefore accepted by the controller's checks but we do not know what it
+actually contains - resp[0] is only ever printed by dev_dbg() when cmd->error
+is set, which is never the case here.
+
+This patch adds no behaviour, only logging: for each completed command it
+prints the opcode, argument, flags, the interrupt events that ended the
+command, cmd->error, all four SDC_RESP registers and SDC_ADV_CFG0 with the
+receive-side fields the controller keeps for the last response
+(SDC_ADV_CFG0_RESP_CRC bits 6:0, SDC_ADV_CFG0_RESP_INDEX bits 12:7,
+SDC_ADV_CFG0_RESP_ENDBIT bit 13, all read-only - see the vendor
+ComboA/msdc_reg.h).
+
+That single line decides between the remaining candidates:
+
+  * resp[0] == 0x00000000 and ADV_CFG0.RESP_INDEX == 0: nothing was latched,
+    the "response" is stale/absent - look for a TEST loopback path enabled in
+    the MSDC1 top block (offset 0x11e10030, LOOP_TEST_CONTROL in mainline).
+  * resp[0] == cmd->arg (0 for CMD55, 0x1AA for CMD8) and RESP_INDEX echoes
+    the sent opcode: the command frame is being echoed back as the response.
+  * resp[0] with RESP_INDEX == 0x37 (55) and RESP_ENDBIT == 1: the card really
+    answered CMD55 and really cleared APP_CMD - then the problem is card state
+    (CMD0 not reaching it) rather than the response path.
+
+The first invocation also dumps the three top-block registers that mainline
+programs with eMMC semantics (EMMC_TOP_CONTROL/EMMC_TOP_CMD/LOOP_TEST_CONTROL)
+so a leftover value from LK on the MSDC1 window is visible in the same log
+line. On this board patch 0004 stops the driver from writing that window at
+all, so whatever LK left there is still in effect.
+
+Off switch: a3_dump_rsp=0 (module parameter). Diagnostic only - drop this
+patch once the slot enumerates.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -1500,6 +1500,53 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
+ 		msdc_recheck_sdio_irq(host);
+ }
+ 
++/*
++ * A3 diagnostic: msdc_cmd_done() reads SDC_RESP0 but only logs it from
++ * dev_dbg() on error, and microSD (MSDC1) fails mmc_app_cmd()'s R1_APP_CMD
++ * check while the controller reports no error at all. Print what was
++ * latched instead of guessing. See the patch header for what each field
++ * means.
++ */
++static bool a3_dump_rsp = true;
++module_param_named(a3_dump_rsp, a3_dump_rsp, bool, 0644);
++MODULE_PARM_DESC(a3_dump_rsp, "A3: log every latched MMC/SD response");
++
++static void msdc_a3_dump_rsp(struct msdc_host *host, struct mmc_command *cmd,
++			     int events)
++{
++	static unsigned int n;
++	u32 ctl, top_cmd, loop, adv;
++
++	if (!a3_dump_rsp)
++		return;
++
++	/* Dense at the start, then once every 256 commands. */
++	n++;
++	if (n > 64 && (n & 0xff))
++		return;
++
++	adv = readl(host->base + SDC_ADV_CFG0);
++	dev_err(host->dev,
++		"A3 rsp #%u: op=%u arg=%08X flags=%08X ev=%08X er=%d rsp=%08X %08X %08X %08X adv=%08X crc=%02X idx=%02X endbit=%u\n",
++		n, cmd->opcode, cmd->arg, cmd->flags, (u32)events, cmd->error,
++		cmd->resp[0], cmd->resp[1], cmd->resp[2], cmd->resp[3],
++		adv, adv & 0x7f, (adv >> 7) & 0x3f, (adv >> 13) & 1);
++
++	if (n != 1 || !host->top_base)
++		return;
++
++	ctl = readl(host->top_base + EMMC_TOP_CONTROL);
++	top_cmd = readl(host->top_base + EMMC_TOP_CMD);
++	loop = readl(host->top_base + LOOP_TEST_CONTROL);
++	dev_err(host->dev,
++		"A3 top: ctl=%08X cmd=%08X loop=%08X (eMMC layout: RX_ENH=%u DAT_RXDLY_SEL=%u CMD_RXDLY_SEL=%u LOOP_EN_CLK=%u)\n",
++		ctl, top_cmd, loop,
++		(u32)!!(ctl & SDC_RX_ENH_EN),
++		(u32)!!(ctl & PAD_DAT_RD_RXDLY_SEL),
++		(u32)!!(top_cmd & PAD_CMD_RD_RXDLY_SEL),
++		(u32)!!(loop & LOOP_EN_SEL_CLK));
++}
++
+ /* returns true if command is fully handled; returns false otherwise */
+ static bool msdc_cmd_done(struct msdc_host *host, int events,
+ 			  struct mmc_request *mrq, struct mmc_command *cmd)
+@@ -1543,6 +1590,8 @@ static bool msdc_cmd_done(struct msdc_host *host, int events,
+ 		}
+ 	}
+ 
++	msdc_a3_dump_rsp(host, cmd, events);
++
+ 	if (!sbc_error && !(events & MSDC_INT_CMDRDY)) {
+ 		if ((events & MSDC_INT_CMDTMO && !host->hs400_tuning) ||
+ 		    (!mmc_op_tuning(cmd->opcode) && !host->hs400_tuning))
