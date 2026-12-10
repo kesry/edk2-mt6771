@@ -358,6 +358,7 @@ EDK2 的 eMMC 块设备驱动**不支持写**，所以 GRUB 的 `save_env` 永�
 | 条目 | 作用 |
 |---|---|
 | `A)` | 从根文件系统 `/boot/Image` 启动主力内核；`/boot` 里没有或加载失败时自动退回 ESP 里的 `a3-Image`（同一次启动内重试，不写盘）|
+| `A1)` | **同一个 `/boot/Image`，但用纯主线设备树 `/boot/a3-padt00.dtb`**：那是 `make ARCH=arm64 dtbs` 直接产出的 `mt6771-oppo-a3-padt00.dtb`，没有经过 `Tools/fdt_merge.js` 的 LK 合并（没有 `chosen/atag,*`、没有 LK 的 reserved-memory carve-out）。诊断用条目：`default` 仍指向 `A)`，它起不来只需换一次菜单选择。命令行与 `A)` 逐字相同 |
 | `B)` | **引导 ESP 上的东西**：先看有没有 `/a3-menu.cfg`（或 `/grub/a3-menu.cfg`、`/EFI/BOOT/a3-menu.cfg`），有就把它的条目当子菜单；**没有就直接引导 ESP 上的 `a3-Image` + `a3.dtb`**（与 `A)` 的回退分支同一条命令行）。镜像自带 `a3-menu.cfg.example` 作为模板 |
 | `C)` | **从 eMMC 分区引导安装用的 ISO**（默认找 `/debian-arm64-DVD-1.iso`，无需 U 盘）|
 | `D)` | UEFI Shell（`exit` 回到固件菜单）|

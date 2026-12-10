@@ -4,8 +4,12 @@
 # Layout produced:
 #   /EFI/BOOT/BOOTAA64.EFI   GRUB arm64 standalone
 #   /boot/grub/grub.cfg      embedded, also copied as a file for easy edits
-#   /a3.dtb                  our board device tree
+#   /a3.dtb                  our board device tree (merged vendor blob + LK map)
 #   /Image                   kernel, if provided via $KERNEL (optional)
+#
+# The mainline-ized tree (a3-padt00.dtb) is NOT copied here: it is installed by
+# the kernel bundle's install.sh into the root filesystem /boot, and menu entry
+# A1 loads it from there, exactly like entry A loads /boot/a3.dtb.
 #
 # Usage: Tools/mkesp.sh [-o esp.img] [-k /path/to/Image] [-d a3.dtb]
 set -eu
@@ -107,6 +111,43 @@ menuentry "A) A3 kernel from rootfs /boot (falls back to the ESP kernel)" {
         devicetree ($a3esp)/a3.dtb
         linux ($a3esp)/a3-Image a3_kernel=rollback root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused
     fi
+}
+
+# ---------------------------------------------------------------------------
+# A1) Same rootfs kernel, but the PURE MAINLINE device tree.
+#
+# A boots /boot/a3.dtb: the vendor blob with LK's map merged in by
+# Tools/fdt_merge.js (reserved-memory carve-outs, chosen/atag,*, the PMIC model
+# fix, the SD clock/regulator wiring, DSI off). A1 boots
+# /boot/a3-padt00.dtb instead: exactly what `make ARCH=arm64 dtbs` produced from
+# arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dts, with none of that
+# merging. That is the tree an upstream submission would carry, so booting it is
+# how the mainline description gets tested on the metal.
+#
+# It is deliberately a *diagnostic* entry: A stays the default, so a mainline
+# tree that does not bring something up costs one menu selection, not the
+# machine. What it does not have (documented at the top of the board DTS):
+# chosen/atag,* - no kernel code reads them, but vendor userspace video decode
+# (libvcodecdrv) opens /proc/device-tree/chosen/atag,devinfo and gives up
+# without it, so hardware decode is expected to be unavailable here - and LK's
+# reserved-memory carve-outs, which are harmless above the /memory window but
+# are why this entry is not meant for production/mission-critical use.
+#
+# No if/fallback machinery on purpose, unlike A: a diagnostic entry should say
+# loudly that /boot/Image is missing instead of silently booting the ESP copy.
+# The command line is a verbatim copy of A's (same a3_kernel=prod marker, so a
+# parameter change must be made in both places). Which tree actually booted can
+# be read back at runtime from /proc/device-tree/compatible - the mainline tree
+# says "oppo,a3-padt00", the merged one "mediatek,mt6771".
+# ---------------------------------------------------------------------------
+menuentry "A1) A3 kernel + mainline device tree (a3-padt00.dtb)" {
+    insmod part_gpt
+    insmod ext2
+    insmod fat
+    insmod search
+    search --no-floppy --file --set=root /boot/Image
+    devicetree /boot/a3-padt00.dtb
+    linux /boot/Image a3_kernel=prod root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused
 }
 
 # ---------------------------------------------------------------------------
