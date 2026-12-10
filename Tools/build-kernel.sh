@@ -149,15 +149,19 @@ done
 #                       never enumerates
 #   msdc_is_sd_host     0006, the predicate that selects MSDC1 for the SDC_ADV_CFG0
 #                       INDEX_CHECK/ENDBIT_CHECK clear (same RSPCRCERR root cause)
+#   msdc_a3_vmch_sd_en  0008, the MT6358 VMCH EINT gate clear (register 0x1d70
+#                       bit0) for the microSD slot; the LK tree leaves SD_EN=1, the
+#                       EINT-driven gate that never opens with polled card detect,
+#                       so VMCH never powers the slot and the card cannot answer
 if [ -f "$SRC/drivers/mmc/host/mtk-sd.c" ]; then
-  for sym in msdc_a3_hs400_path msdc_has_emmc_top msdc_is_sd_host; do
+  for sym in msdc_a3_hs400_path msdc_has_emmc_top msdc_is_sd_host msdc_a3_vmch_sd_en; do
     if ! grep -q "$sym" "$SRC/drivers/mmc/host/mtk-sd.c"; then
       echo "ERROR: mtk-sd.c does not contain $sym after patching" >&2
       echo "       patches applied: $(ls "$PATCHDIR" | tr "\n" " ")" >&2
       exit 1
     fi
   done
-  echo "   verified: eMMC HS400 path, MSDC1 top-block guard and MSDC1 endbit-check predicate present in mtk-sd.c"
+  echo "   verified: eMMC HS400 path, MSDC1 top-block guard, MSDC1 endbit-check predicate and MSDC1 VMCH SD_EN fix present in mtk-sd.c"
 fi
 
 # ---------------------------------------------------------------------------
