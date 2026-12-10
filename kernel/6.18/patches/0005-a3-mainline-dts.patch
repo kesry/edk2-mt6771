@@ -42,7 +42,7 @@ What the mainline shape changed (all of it documented in the file itself):
 
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dts
-@@ -0,0 +1,5101 @@
+@@ -0,0 +1,5109 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree,
