@@ -95,6 +95,26 @@ for (const s of ["mediatek,mt8183-wdt","mediatek,mt6771-consys","vcn18-supply","
 The vendor blob (`Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb`) is only an
 input for `Tools/patch-bundle-dtb.sh`'s LK overlay merge, never the kernel DTB.
 
+## microSD (MSDC1) enumeration fixes
+
+MSDC1 (`msdc@11240000`, the microSD slot) failed to enumerate on 6.18: every
+command that waits for a response came back `host->error = 0x1` (REQ_CMD_EIO,
+whose only source is MSDC_INT_RSPCRCERR). Two vendor behaviours were missing:
+
+1. **Clear `SDC_ADV_CFG0` INDEX_CHECK/ENDBIT_CHECK** — `0006-a3-msdc1-check-endbit.patch`.
+   The vendor driver clears both bits for MSDC1 during init
+   (`msdc_set_check_endbit(host, 0)` for `host->id == 1` in `ComboA/sd.c`; bits 15/14
+   of offset `0x64` per `ComboA/msdc_reg.h`). Mainline `mtk-sd.c` never touches either
+   bit, so the controller rejects the response as a CRC error. The patch keys the clear
+   on `msdc_is_sd_host()` — the MT6771 host whose second register window is
+   `msdc1_top@11e10000`, i.e. `top_base_is_emmc == false` from patch 0004.
+
+2. **`no-mmc; no-sdio;` on `msdc@11240000`** — `Tools/fdt_merge.js` `wireMsdc1Sd()`.
+   The vendor `cust_mt6771_msdc.dtsi` marks the slot SD-only. Without these the MMC
+   core also walks the SDIO (CMD5) and MMC (CMD1) probe sequences, which surfaces as
+   "Card stuck being busy! __mmc_poll_for_busy" between every real SD attempt; the SD
+   path (CMD8, ACMD41) is unchanged.
+
 ## Wireless scaffolding
 
 The abandoned vendor gen3/gen4m glue is gone: the A3_* diagnostic drivers

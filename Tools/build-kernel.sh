@@ -147,15 +147,17 @@ done
 #                       registers off MSDC1 (microSD); without it every SD command
 #                       that waits for a response fails with RSPCRCERR and the card
 #                       never enumerates
+#   msdc_is_sd_host     0006, the predicate that selects MSDC1 for the SDC_ADV_CFG0
+#                       INDEX_CHECK/ENDBIT_CHECK clear (same RSPCRCERR root cause)
 if [ -f "$SRC/drivers/mmc/host/mtk-sd.c" ]; then
-  for sym in msdc_a3_hs400_path msdc_has_emmc_top; do
+  for sym in msdc_a3_hs400_path msdc_has_emmc_top msdc_is_sd_host; do
     if ! grep -q "$sym" "$SRC/drivers/mmc/host/mtk-sd.c"; then
       echo "ERROR: mtk-sd.c does not contain $sym after patching" >&2
       echo "       patches applied: $(ls "$PATCHDIR" | tr "\n" " ")" >&2
       exit 1
     fi
   done
-  echo "   verified: eMMC HS400 path and MSDC1 top-block guard present in mtk-sd.c"
+  echo "   verified: eMMC HS400 path, MSDC1 top-block guard and MSDC1 endbit-check predicate present in mtk-sd.c"
 fi
 
 # ---------------------------------------------------------------------------

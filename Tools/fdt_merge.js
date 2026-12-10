@@ -629,6 +629,16 @@ function wireMsdc1Sd(root) {
   setProp(sd, "broken-cd", Buffer.alloc(0));
   note.push("cd-gpios dropped, broken-cd set (polled detect)");
 
+  // 5) The slot is microSD only - the vendor's cust_mt6771_msdc.dtsi says
+  //    no-mmc; no-sdio;. Without them mmc_rescan_try_freq() also walks the SDIO
+  //    (CMD5) and MMC (CMD1) probe sequences; a pure SD card does not answer
+  //    CMD5, which surfaces as "Card stuck being busy! __mmc_poll_for_busy"
+  //    between every real SD attempt. They only drop dead probes: the SD path
+  //    (CMD8, ACMD41) is unchanged.
+  setProp(sd, "no-mmc", Buffer.alloc(0));
+  setProp(sd, "no-sdio", Buffer.alloc(0));
+  note.push("no-mmc,no-sdio");
+
   return note.join(" ");
 }
 
