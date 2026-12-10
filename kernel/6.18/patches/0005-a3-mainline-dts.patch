@@ -42,7 +42,7 @@ What the mainline shape changed (all of it documented in the file itself):
 
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dts
-@@ -0,0 +1,5203 @@
+@@ -0,0 +1,5213 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree,
@@ -564,6 +564,16 @@ What the mainline shape changed (all of it documented in the file itself):
 +		sd-uhs-sdr50;
 +		sd-uhs-sdr104;
 +		sd-uhs-ddr50;
++		/*
++		 * The slot is microSD only, as the vendor's cust_mt6771_msdc.dtsi
++		 * states with the same two flags. Without them mmc_rescan_try_freq()
++		 * walks the SDIO and MMC probe sequences too, which is why dmesg
++		 * shows CMD52 (SDIO) and CMD1 (MMC) traffic on this host between
++		 * every real SD attempt. They only remove dead probes: the SD path
++		 * (CMD8, ACMD41) is unchanged.
++		 */
++		no-mmc;
++		no-sdio;
 +		broken-cd;
 +		/*
 +		 * "source" is the declarative 200 MHz fixed clock (see clk_msdc30
