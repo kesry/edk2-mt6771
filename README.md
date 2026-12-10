@@ -255,6 +255,7 @@ head -3 /usr/bin/mount                        # 应是过滤脚本，不是 ELF
 | 启动链、GRUB、分区布局 | [docs/boot-flow.md](docs/boot-flow.md) |
 | eMMC / HS400 / 写保护区 | [docs/emmc-timing.md](docs/emmc-timing.md) |
 | PMIC 型号 / regulator | [docs/pmic-mt6358.md](docs/pmic-mt6358.md) |
+| microSD（MSDC1）| [docs/sdcard.md](docs/sdcard.md) |
 | 内核 6.18 组装与 DTB 策略 | [docs/kernel-6.18.md](docs/kernel-6.18.md) |
 | WiFi（MT6631 / CONSYS） | [docs/wifi.md](docs/wifi.md) |
 | VPU / 编解码 | [docs/vpu-port.md](docs/vpu-port.md)、[docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
