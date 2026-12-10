@@ -63,19 +63,58 @@
  *
  * ---------------------------------------------------------------------------
  * The pins (from the vendor msdc1 pin group): 29 CLK, 30 DAT3, 31 CMD, 32 DAT0,
- * 33 DAT2, 34 DAT1, all function 1. Mode lives in the GPIO bank (0x10005000),
- * pull/drive/schmitt/input-enable live in iocfg_2 (0x11E70000) - the vendor
- * tables give i_base 2 for pins 13..42, and the device tree's reg_bases list has
- * iocfg_2 as entry 2.
+ * 33 DAT2, 34 DAT1, all function 1. Mode lives in the GPIO bank (0x10005000);
+ * pull/drive/schmitt/input-enable live in an *iocfg* bank, and which one is
+ * decided by the i_base number in the vendor tables, which is an INDEX into the
+ * pinctrl node's reg_bases list - not the number in the bank's name.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THE PAD BANK IS 0x11E80000 AND NOT 0x11E70000
+ * ---------------------------------------------------------------------------
+ * The old version of this tool read the vendor comment at the top of
+ * pinctrl-mt6771.c, saw "iocfg_2:0x11E70000", saw i_base 2 in the tables for
+ * pins 13..34 and concluded that i_base 2 means the bank called iocfg_2. It does
+ * not: i_base is positional. From the phone's own vendor device tree
+ * (Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb, node /1000b000.pinctrl):
+ *
+ *   reg_bases = <&gpio>, <&iocfg_0>, <&iocfg_1>, <&iocfg_2>, <&iocfg_3>,
+ *               <&iocfg_4>, <&iocfg_5>, <&iocfg_6>, <&iocfg_7>;
+ *
+ * expanded in order that is
+ *
+ *   [0] gpio     0x10005000   [3] iocfg_2  0x11E70000   [6] iocfg_5  0x11D20000
+ *   [1] iocfg_0  0x11F20000   [4] iocfg_3  0x11E90000   [7] iocfg_6  0x11C50000
+ *   [2] iocfg_1  0x11E80000   [5] iocfg_4  0x11D30000   [8] iocfg_7  0x11F30000
+ *
+ * The driver indexes that array with i_base (drivers/pinctrl/mediatek/
+ * pinctrl-mtk-common-v2.c: pfd->index = c->i_base, then base[index]), and the
+ * vendor tables give i_base 2 for every field of pins 29..34:
+ *
+ *   mt6771_pin_ies_range[]   PIN_FIELD_BASE(29, 29, 2, 0x000, 0x10, 6, 1) ...
+ *   mt6771_pin_smt_range[]   PIN_FIELD_BASE(29, 29, 2, 0x010, 0x10, 6, 1) ...
+ *   mt6771_pin_drv_range[]   PIN_FIELD_BASE(29, 29, 2, 0x0A0, 0x10, 24, 3) ...
+ *   mt6771_pin_pupd_range[]  PIN_FIELD_BASE(29, 29, 2, 0x0C0, 0x10, 2, 1) ...
+ *
+ * so the SD pads are in entry [2] = **0x11E80000** (iocfg_1). Writing
+ * 0x11E70000 instead (iocfg_2 = i_base 3 = pins 35..49) is why the earlier
+ * --drv/--pull runs "worked" (the values read back from the wrong bank, it is a
+ * normal R/W register block) and changed nothing: the real SD pads were never
+ * touched, so IES stayed 0 on CMD/DAT and the controller read a dead line on
+ * every response - which is exactly one MSDC_INT_RSPCRCERR per command.
+ *
+ * Independent confirmation of the same indexing: the eMMC pads 122..133 are
+ * i_base 8 in those tables, i.e. 0x11F30000, which is what msdc_a3_emmc_pads()
+ * in mtk-sd.c ioremaps and the pins that actually had to be fixed for HS400.
  *
  * Reads only unless --apply is given. Nothing here runs at boot.
  *
- *   a3-msdc1-pinmux                      dump pins 29..34 (GPIO + iocfg_2)
+ *   a3-msdc1-pinmux                      dump pins 29..34 (GPIO + pad bank)
  *   a3-msdc1-pinmux --apply              mux them to MSDC1 and verify
  *   a3-msdc1-pinmux --apply --drv=3      ... and set 3/8 drive strength
  *   a3-msdc1-pinmux --apply --pull=up    ... and enable the pull-ups
  *   a3-msdc1-pinmux --apply --padfix     ... and set input-enable + schmitt
- *   a3-msdc1-pinmux --apply --strategy=mwr
+ *   a3-msdc1-pinmux --apply --padfix --drv=3 --pull=up --strategy=mwr
+ *                                        ^ the one-shot bring-up for the SD slot
  */
 #include <fcntl.h>
 #include <stdint.h>
@@ -88,9 +127,14 @@
 #define GPIO_BASE	0x10005000UL	/* "gpio" bank: MODE / DIR / DOUT / DIN */
 #define GPIO_SIZE	0x1000UL
 
-/* iocfg_2: pull, drive strength, schmitt and input-enable for GPIO13..42. */
-#define IOCFG2_BASE	0x11E70000UL
-#define IOCFG2_SIZE	0x1000UL
+/*
+ * Pad bank for GPIO29..34: reg_bases entry [2] = iocfg_1 (see the header
+ * comment). Everything below (ies/smt at 0x000/0x010, drv at 0x0A0/0x0B0,
+ * pull at 0x0C0) is an offset *inside* this bank, taken verbatim from the
+ * vendor "i_base 2" rows.
+ */
+#define IOCFG_BASE	0x11E80000UL	/* iocfg_1, reg_bases[2] */
+#define IOCFG_SIZE	0x1000UL
 
 /* Register-group aliases inside one 0x10 window (vendor mtk-common-v2.c). */
 #define SET_OFFSET	0x4
@@ -123,9 +167,9 @@ struct field {
  *
  *   mode  0x300 + (pin/8)*0x10, bit (pin%8)*4, 3 bits
  *   dir   0x000 + (pin/32)*0x10, bit pin%32, 1 bit
- *   ies   iocfg_2 0x000, smt iocfg_2 0x010   (per-pin, see table)
- *   drv   iocfg_2 0x0A0/0x0B0, 3 bits
- *   pupd  iocfg_2 0x0C0: r0 = bit, r1 = bit+1, pupd = bit+2
+ *   ies   iocfg_1 0x000, smt iocfg_1 0x010   (per-pin, see table)
+ *   drv   iocfg_1 0x0A0/0x0B0, 3 bits
+ *   pupd  iocfg_1 0x0C0: r0 = bit, r1 = bit+1, pupd = bit+2
  *
  * GPIO32..34 share one drv field and GPIO30/32/33/34 share one ies/smt field in
  * the vendor tables (PINS_FIELD_BASE with fixed=1); that is reproduced verbatim
@@ -153,7 +197,7 @@ static const struct pin_cfg pins[] = {
 
 #define NPINS (sizeof(pins) / sizeof(pins[0]))
 
-static volatile uint32_t *gpio, *iocfg2;
+static volatile uint32_t *gpio, *iocfg;
 
 static uint32_t rd(volatile uint32_t *base, unsigned int off)
 {
@@ -260,14 +304,14 @@ static void dump(const char *when)
 {
 	unsigned int i;
 
-	printf("\n== %s (GPIO 0x%lx / iocfg_2 0x%lx)\n", when,
-	       (unsigned long)GPIO_BASE, (unsigned long)IOCFG2_BASE);
+	printf("\n== %s (GPIO 0x%lx / iocfg_1 0x%lx)\n", when,
+	       (unsigned long)GPIO_BASE, (unsigned long)IOCFG_BASE);
 	printf("%-4s %-5s %-5s %-4s %-4s %-4s %-4s %s\n",
 	       "pin", "name", "mode", "dir", "ies", "smt", "drv", "pull(r1r0/pupd)");
 	for (i = 0; i < NPINS; i++) {
 		const struct pin_cfg *p = &pins[i];
 		unsigned int shift = ((p->pupd.off & 0x3) * 8) + p->pupd.bit;
-		uint32_t raw = rd(iocfg2, p->pupd.off);
+		uint32_t raw = rd(iocfg, p->pupd.off);
 		uint32_t r0  = (raw >> shift) & 1;
 		uint32_t r1  = (raw >> (shift + 1)) & 1;
 		uint32_t pen = (raw >> (shift + 2)) & 1;
@@ -290,9 +334,9 @@ static void dump(const char *when)
 		       p->pin, p->name,
 		       field_get(gpio, &p->mode),
 		       field_get(gpio, &p->dir),
-		       field_get(iocfg2, &p->ies),
-		       field_get(iocfg2, &p->smt),
-		       field_get(iocfg2, &p->drv),
+		       field_get(iocfg, &p->ies),
+		       field_get(iocfg, &p->smt),
+		       field_get(iocfg, &p->drv),
 		       r0, r1, pen, bias);
 	}
 }
@@ -316,7 +360,7 @@ int main(int argc, char **argv)
 	int apply = 0, i, fd, have_drv = 0, have_pull = 0, have_padfix = 0;
 	int mode = 1, drv = 0, pull = 0;	/* pull: 1 up, 2 down, 3 off */
 	enum strategy strat = STRAT_AUTO;
-	unsigned long gpio_off = GPIO_BASE, iocfg_off = IOCFG2_BASE;
+	unsigned long gpio_off = GPIO_BASE, iocfg_off = IOCFG_BASE;
 
 	for (i = 1; i < argc; i++) {
 		const char *a = argv[i];
@@ -367,9 +411,12 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	printf("== a3-msdc1-pinmux: GPIO 0x%lx, iocfg_2 0x%lx, %s, strategy %s\n",
+	printf("== a3-msdc1-pinmux: GPIO 0x%lx, iocfg_1 0x%lx, %s, strategy %s\n",
 	       gpio_off, iocfg_off, apply ? "APPLY" : "read only",
 	       strategy_names[strat]);
+	printf("   pads GPIO29..34 are reg_bases[2] = iocfg_1 0x11E80000; earlier\n"
+	       "   versions of this tool programmed 0x11E70000 (i_base 3, pins 35..49)\n"
+	       "   and therefore never touched them. A reboot clears those stray writes.\n");
 
 	fd = open("/dev/mem", O_RDWR | O_SYNC);
 	if (fd < 0) {
@@ -382,10 +429,10 @@ int main(int argc, char **argv)
 		close(fd);
 		return 1;
 	}
-	iocfg2 = mmap(NULL, IOCFG2_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+	iocfg = mmap(NULL, IOCFG_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
 		      iocfg_off);
-	if (iocfg2 == MAP_FAILED) {
-		perror("mmap iocfg_2");
+	if (iocfg == MAP_FAILED) {
+		perror("mmap iocfg_1");
 		munmap((void *)gpio, GPIO_SIZE);
 		close(fd);
 		return 1;
@@ -413,11 +460,11 @@ int main(int argc, char **argv)
 		printf("\ndrive strength -> %d:\n", drv);
 		for (i = 0; i < NPINS; i++) {
 			const struct pin_cfg *p = &pins[i];
-			int used = field_apply(iocfg2, &p->drv, (uint32_t)drv, strat);
+			int used = field_apply(iocfg, &p->drv, (uint32_t)drv, strat);
 
 			printf("  GPIO%-3u %-5s reg 0x%03x bit %2u  -> %s (readback %u)\n",
 			       p->pin, p->name, p->drv.off, p->drv.bit,
-			       strategy_str(used), field_get(iocfg2, &p->drv));
+			       strategy_str(used), field_get(iocfg, &p->drv));
 		}
 	}
 
@@ -443,7 +490,7 @@ int main(int argc, char **argv)
 		       pull == 1 ? "up" : pull == 2 ? "down" : "off", raw);
 		for (i = 0; i < NPINS; i++) {
 			const struct pin_cfg *p = &pins[i];
-			int used = field_apply(iocfg2, &p->pupd, raw, strat);
+			int used = field_apply(iocfg, &p->pupd, raw, strat);
 
 			printf("  GPIO%-3u %-5s reg 0x%03x bit %2u  -> %s\n",
 			       p->pin, p->name, p->pupd.off, p->pupd.bit,
@@ -453,20 +500,28 @@ int main(int argc, char **argv)
 
 	/*
 	 * Input-enable and schmitt trigger are what turns a pad into a usable
-	 * bidirectional line; the vendor msdc1 pin group leaves them to LK, so
-	 * this only happens with --padfix.
+	 * bidirectional line.
+	 *
+	 * IES is the one that cannot be left out here: with IES = 0 the pad's
+	 * input buffer is off, the controller reads a constant level on CMD/DAT
+	 * instead of the card's answer, and MSDC reports one
+	 * MSDC_INT_RSPCRCERR per command (mtk-sd.c turns that into
+	 * REQ_CMD_EIO, "host->error=0x1"). CMD0, which has no response, is the
+	 * only command that then succeeds - which is the signature we saw.
+	 *
+	 * CLK is driven by the host, so its IES does not matter for the response
+	 * path, but the vendor runs msdc_set_smt(host, 1) over the whole group,
+	 * so set both here for all six pins.
 	 */
 	if (!have_padfix)
 		goto after_padfix;
-	printf("\ninput-enable / schmitt for the bidirectional pads:\n");
+	printf("\ninput-enable (IES) / schmitt trigger (SMT) -> 1:\n");
 	for (i = 0; i < NPINS; i++) {
 		const struct pin_cfg *p = &pins[i];
 
-		if (!strcmp(p->name, "CLK"))
-			continue;			/* CLK is output only */
 		printf("  GPIO%-3u %-5s ies -> %s, smt -> %s\n", p->pin, p->name,
-		       (field_apply(iocfg2, &p->ies, 1, strat) >= 0) ? "set" : "FAILED",
-		       (field_apply(iocfg2, &p->smt, 1, strat) >= 0) ? "set" : "FAILED");
+		       (field_apply(iocfg, &p->ies, 1, strat) >= 0) ? "set" : "FAILED",
+		       (field_apply(iocfg, &p->smt, 1, strat) >= 0) ? "set" : "FAILED");
 	}
 
 after_padfix:
@@ -480,9 +535,18 @@ after_padfix:
 	printf("\nbroken-cd polls every ~1s, so wait a moment and check:\n");
 	printf("  sleep 3 && dmesg | grep -iE 'mmc1|mmcblk1'\n");
 	printf("  lsblk | grep mmcblk1\n");
+	printf("\nread-only MSDC1 controller state (mtk-sd.c register offsets):\n");
+	printf("  busybox devmem 0x11240000 32   # MSDC_CFG  bit7 CKSTB=1, bit1 CKPDN\n"
+	       "                                 #   bits21:20 CKMOD, bits19:8 CKDIV\n"
+	       "  busybox devmem 0x11240008 32   # MSDC_PS   bit24 CMD, bits23:16 DAT7..0\n"
+	       "  busybox devmem 0x1124000c 32   # MSDC_INT  bit10 RSPCRCERR, bit8 CMDRDY\n"
+	       "  busybox devmem 0x11240004 32   # MSDC_IOCON (response sample edge)\n"
+	       "  busybox devmem 0x112400f0 32   # MSDC_PAD_TUNE0\n");
+	printf("With the card idle CMD (bit24) and the DAT lines should read 1 through\n"
+	       "the pad pull-ups - a 0 there means the pad input path is still off.\n");
 
 out:
-	munmap((void *)iocfg2, IOCFG2_SIZE);
+	munmap((void *)iocfg, IOCFG_SIZE);
 	munmap((void *)gpio, GPIO_SIZE);
 	close(fd);
 	return 0;
