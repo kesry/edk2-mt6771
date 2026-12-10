@@ -10,7 +10,7 @@ stale run and every build produces a flashable rootfs.
 
 | Path | Role |
 |---|---|
-| `kernel/6.18/patches/*.patch` | board patches (6.12 board ports rebased to 6.18.58; includes `0001-a3-6.18-board-ports.patch`) |
+| `kernel/6.18/patches/*.patch` | board patches (6.12 board ports rebased to 6.18.58; includes `0001-a3-6.18-board-ports.patch`). `0005-a3-mainline-dts.patch` adds the mainline-ized board tree `mt6771-oppo-a3-padt00.dts`, which `Tools/build-kernel.sh` ships as `boot/a3-padt00.dtb` (GRUB entry A1) - it is a separate file so that `boot/a3.dtb` and the `Tools/fdt_merge.js` path stay untouched |
 | `kernel/6.18/connectivity/` | vendored cosmo-linux618 connectivity stack (CONSYS/WMT/STP/ROM patch/BTIF/EMI/MT6631 WLAN/BT/GPS) |
 | `kernel/6.18/config.fragment` | extra defconfig options, appended after the board patch |
 

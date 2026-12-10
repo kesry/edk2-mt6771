@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# A3_BUNDLE_REV: 28
+# A3_BUNDLE_REV: 29
 #
 # Bump this when the kernel bundle must be rebuilt without any other file changing. The CI
 # keys the kernel-bundle cache on hashFiles(kernel/**, fnnas/kmod/**, Tools/build-kernel.sh),
@@ -19,7 +19,8 @@
 #
 # Output:
 #   $OUT/a3-kernel-boot.tar.gz
-#     boot/Image  boot/a3.dtb  boot/System.map-<ver>  boot/config-<ver>
+#     boot/Image  boot/a3.dtb  boot/a3-padt00.dtb
+#     boot/System.map-<ver>  boot/config-<ver>
 #     lib/modules/<ver>/...
 #     install.sh
 #
@@ -443,8 +444,15 @@ if ! make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" dtbs; th
 fi
 OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
 [ -f "$OUR_DTB" ] || { echo "ERROR: $OUR_DTB missing" >&2; exit 1; }
+# The mainline-ized board tree (kernel/6.18/patches/0005). It is a separate source
+# file on purpose: mt6771-oppo-a3.dts feeds boot/a3.dtb through Tools/fdt_merge.js,
+# and that path must not move. This one is shipped as boot/a3-padt00.dtb with no
+# post-processing at all, for GRUB entry A1.
+OUR_PADT00_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dtb"
+[ -f "$OUR_PADT00_DTB" ] || { echo "ERROR: $OUR_PADT00_DTB missing" >&2; exit 1; }
 # The experimental mt8183.dtsi board file is still listed in the patch dtb-y, but it is
-# deliberately not staged: only boot/a3.dtb ships (see Tools/patch-bundle-dtb.sh).
+# deliberately not staged: only boot/a3.dtb and boot/a3-padt00.dtb ship (see
+# Tools/patch-bundle-dtb.sh).
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" modules
 
 
@@ -591,9 +599,25 @@ else
 fi
 ls -l "$STAGE/boot/a3.dtb"
 
-# Only one device tree ships (boot/a3.dtb, see Tools/patch-bundle-dtb.sh). The
-# a3-mainline / a3-otg / a3-host / a3-stock / a3-custom variants used to be staged
-# here as well; several near-identically named DTBs in /boot made it easy to test
+# ---------------------------------------------------------------------------
+# Second device tree: the mainline-ized one, exactly as the compiler produced it.
+#
+# boot/a3.dtb was staged just above from mt6771-oppo-a3.dtb, but
+# Tools/patch-bundle-dtb.sh replaces that file with the vendor blob merged with
+# LK's map - and that merged tree is what entry A boots. boot/a3-padt00.dtb is
+# the raw `make dtbs` output of mt6771-oppo-a3-padt00.dts instead: no merge, no
+# LK carve-outs, no chosen/atag,*. Staging it here is what lets the device boot a
+# pure mainline tree from /boot without touching boot.img or the ESP - GRUB
+# entry A1 does exactly that, and entry A never looks at this file.
+# ---------------------------------------------------------------------------
+cp "$OUR_PADT00_DTB" "$STAGE/boot/a3-padt00.dtb"
+echo "== mainline board tree: $OUR_PADT00_DTB -> boot/a3-padt00.dtb =="
+ls -l "$STAGE/boot/a3-padt00.dtb"
+
+# Two device trees ship now: boot/a3.dtb (vendor blob + LK merge) and
+# boot/a3-padt00.dtb (mainline tree, untouched by the merge). The a3-mainline /
+# a3-otg / a3-host / a3-stock / a3-custom variants used to be staged here as
+# well; several near-identically named DTBs in /boot made it easy to test
 # against the wrong tree.
 
 if [ -n "$PEEK_KO" ] && [ -f "$PEEK_KO" ]; then
@@ -702,6 +726,16 @@ if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
 fi
 cp -v boot/Image          "$R/boot/Image"
 cp -v boot/a3.dtb         "$R/boot/a3.dtb"
+# The mainline-ized tree, kept in its own file: menu entry A1 boots it, entry A
+# does not look at it, so a bad mainline tree can never take the working boot
+# path with it. Same backup rule as the kernel above (.prev is only written when
+# it does not exist yet, so the oldest good copy is the one that survives).
+if [ -f boot/a3-padt00.dtb ]; then
+  if [ -f "$R/boot/a3-padt00.dtb" ] && [ ! -f "$R/boot/a3-padt00.dtb.prev" ]; then
+    cp -v "$R/boot/a3-padt00.dtb" "$R/boot/a3-padt00.dtb.prev"
+  fi
+  cp -v boot/a3-padt00.dtb "$R/boot/a3-padt00.dtb"
+fi
 cp -v boot/config-$VER    "$R/boot/"
 cp -v boot/System.map-$VER "$R/boot/"
 mkdir -p "$R/lib/modules"
@@ -825,7 +859,8 @@ else
   echo "a3wcn not in bundle - WiFi bring-up will not run" >&2
 fi
 sync
-echo "done. GRUB entry: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
+echo "done. GRUB entry A: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
+echo "      GRUB entry A1: devicetree /boot/a3-padt00.dtb ; linux /boot/Image root=PARTUUID=... (pure mainline tree)"
 INSTALL
 chmod +x "$STAGE/install.sh"
 

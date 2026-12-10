@@ -1,0 +1,5155 @@
+From: a3 port
+Subject: [PATCH] a3: add the mainline-ized board device tree (boot/a3-padt00.dtb)
+
+A second board file for the same phone, written the way an upstream submission
+would be: standard "reg" ranges, label references instead of numeric phandles,
+"source"/"hclk" clock names, supply properties that name the regulator nodes the
+bound driver actually matches, and every LK/vendor-only property either dropped
+or marked as such.
+
+It is a NEW file on purpose. mt6771-oppo-a3.dts is the input of the tree this
+machine boots (boot/a3.dtb = vendor blob + LK map, merged by
+Tools/fdt_merge.js); changing it would move the one DTB that is known to work.
+So the mainline version lives in its own file, compiles to its own blob
+(mt6771-oppo-a3-padt00.dtb, no DTC_FLAGS -@ needed), and Tools/build-kernel.sh
+ships that blob unchanged as boot/a3-padt00.dtb. GRUB entry A1 boots it; entry A
+(boot/a3.dtb) and the whole merge path are untouched.
+
+Root compatible is "oppo,a3-padt00", with "mediatek,mt6771" as the fallback, so
+the booted tree can be told apart from the merged one in dmesg and
+/proc/device-tree/compatible.
+
+What the mainline shape changed (all of it documented in the file itself):
+
+  msdc@11230000  two-range reg (controller + MSDC0 top block at 0x11f50000,
+                 which mtk-sd ioremaps as resource 1 because mt6771_compat sets
+                 needs_top_base), mainline eMMC timing caps, labels for clocks
+                 and vmmc-supply.
+  msdc@11240000  two-range reg (controller + msdc1 top block at 0x11e10000 -
+                 mandatory, probe ioremaps resource 1), "source"/"hclk" clocks
+                 with a declarative 200 MHz fixed source, vmmc/vqmmc pointing at
+                 labelled MT6358 rails, broken-cd instead of the card detect
+                 GPIO that only the vendor pinctrl driver would serve.
+  PMIC           compatible mt6357 -> mt6358 (the register map really is the
+                 MT6358 one; see docs/pmic-mt6358.md), plus the ldo_vcn33
+                 override the MT6358 regulator driver needs for the wifi rail.
+  wifi           HIF DMA clock index 49 (CLK_IFR_CQ_DMA in the MT6765 clock map
+                 that infracfg_ao binds) instead of 78, plus the NVRAM path.
+  consys         pmic = <&mt6358_pmic>, without which the WLAN driver cannot
+                 reach a single PMIC register.
+  display        dsi0/dsi1 disabled, the same workaround fdt_merge applies to
+                 boot/a3.dtb.
+  reserved-memory  the ATF window at 0x54600000 reserved, because it is the one
+                 LK carve-out that falls inside the /memory window Linux gets.
+
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dts
+@@ -0,0 +1,5101 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/*
++ * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree,
++ * MAINLINE-IZED variant.
++ *
++ * WHAT THIS FILE IS
++ * -----------------
++ * The second board file for this phone, and the one that is written the way an
++ * upstream submission would be written. It compiles to
++ * mt6771-oppo-a3-padt00.dtb, which the kernel bundle also ships as
++ * boot/a3-padt00.dtb; GRUB menu entry A1 boots it.
++ *
++ * It is a copy of mt6771-oppo-a3.dts - the decompilation of the known-good DTB
++ * that the port boots with - with the LK/vendor idioms replaced by standard
++ * bindings. It exists *beside* that file rather than replacing it on purpose:
++ *
++ *   boot/a3.dtb, the tree the machine actually boots, is built from the vendor
++ *   blob Platform/OPPO/A3Pkg/Blob/a3-v186-tgpio.dtb plus LK's map merged in by
++ *   Tools/fdt_merge.js. mt6771-oppo-a3.dtb is only its fallback input, and
++ *   nothing in the boot path may drift while a bring-up tree is being
++ *   developed. Keeping the two files separate means every change in here is
++ *   opt-in (menu entry A1) and costs one menu selection to test, not the
++ *   machine.
++ *
++ * PROVENANCE
++ * ----------
++ *     dtc -I dtb -O dts mt6771-oppo-a3.dtb > this file, then hand-edited
++ *
++ * The decompiled tree started life as the vendor (Android 4.14) device tree and
++ * was patched for mainline before this copy was taken. Those earlier changes are
++ * inherited and not repeated here:
++ *
++ *   USB (mtu3 + tphy)
++ *     - usb3@11200000: compatible -> "mediatek,mtu3"
++ *     - reg: mac size 0x3000 -> 0x2e00, because the vendor layout puts the
++ *       "ippc" window *inside* the "mac" window and mainline requests both
++ *       with devm_request_mem_region(), which fails with -EBUSY on overlap
++ *     - drop clocks/clock-names/extcon (mainline has no MT6771 clock driver)
++ *     - dr_mode = "peripheral" (get_ssusb_rscs() needs "vbus" otherwise)
++ *     - vusb33-supply -> fixed regulator; mediatek,u3p-dis-msk = <1> (USB2 only)
++ *     - usb0phy@11f40000 -> "mediatek,generic-tphy-v2" with a usb-phy@0 child;
++ *       phys = <&usb-phy@0 PHY_TYPE_USB2> (phandle on the CHILD: mtk_phy_xlate
++ *       matches by child node, and the 2nd cell is the phy *type*, not an index)
++ *
++ *   Display
++ *     - simple-framebuffer at 0x77440000, stride 0x1100 (1088 px)
++ *
++ * MAINLINE SHAPE vs VENDOR-ONLY PROPERTIES
++ * ---------------------------------------
++ * Because this file is a decompilation, it still carries the vendor (LK /
++ * Android 4.14) property names next to the standard bindings mainline reads.
++ * The rule applied below: everything mainline has a binding for is written the
++ * mainline way - standard two-range 'reg' for the MMC controllers, label
++ * references instead of numeric phandles, "source"/"hclk" clock names, supply
++ * properties pointing at labelled regulators - and a property only the vendor
++ * driver understands is marked "vendor-only". Mainline ignores unknown
++ * properties (of_find_property() simply misses), so those are inert; the marker
++ * is there so the next reader knows which of the two names is live, and so the
++ * booted vendor blob stays reproducible.
++ *
++ * Numeric phandles are gone only where this file referenced a node by number.
++ * A <0x...> that survives in the *compiled* blob is dtc resolving a label, not
++ * a literal - the source below uses labels for every reference it touches.
++ *
++ * WHAT THIS FILE IS NOT (and what that costs)
++ * ------------------------------------------
++ * This is the *pure* device tree: the output of `make ARCH=arm64 dtbs`, nothing
++ * else. The tree the device normally boots (boot/a3.dtb) is built from the
++ * vendor blob plus LK's map - reserved-memory carve-outs, chosen/atag,*, the
++ * PMIC model fix, the SD clock/regulator wiring and the DSI shutdown - by
++ * Tools/fdt_merge.js. Nothing of that runs on this file: the kernel bundle
++ * copies the compiled blob to boot/a3-padt00.dtb unchanged, and GRUB entry A1
++ * boots it as-is. Two consequences:
++ *
++ *   chosen/atag,*
++ *     LK publishes devinfo, mem, boot, masp, ptp, mdinfo, videolfb, ... as
++ *     atag,* properties under /chosen. No kernel code in this tree reads them:
++ *     nothing under drivers/ or arch/arm64/ asks for an "atag," property, and
++ *     the vendored MTK drivers get the same information from efuse through
++ *     nvmem (drivers/misc/mediatek-a3codec/compat/vpu/include/mtk_devinfo.h
++ *     replaces get_devinfo_with_index() with an nvmem read). What does read
++ *     them is vendor *userspace*: libvcodecdrv.so opens
++ *     /proc/device-tree/chosen/atag,devinfo to identify the platform, and
++ *     Vdec_Drv_H264_open() bails out without it. So on this tree hardware
++ *     video decode through the vendor codec userspace is unavailable; console,
++ *     storage, USB, WiFi and the regulators do not care.
++ *
++ *     /chosen/bootargs below is ignored as well: under GRUB the command line
++ *     comes from the menu entry (Tools/mkesp.sh), which overwrites the property
++ *     GRUB passes to the kernel.
++ *
++ *   reserved-memory
++ *     LK's carve-outs (TEE, modem/ccci, SCP, SPM, SSPM, framebuffer, pstore,
++ *     minirdump, ATF) are not in this file because LK builds them at boot. Most
++ *     of them sit above the end of the /memory window (LK already removed them
++ *     from it - that is why memory stops at 0x5e605000), where the page
++ *     allocator cannot reach them. The ATF window at 0x54600000 is the one that
++ *     does fall inside the window, so it is reserved explicitly below.
++ *
++ *     Everything else that LK adds (pstore, log_store, minirdump) is
++ *     firmware scratch space: being reused by Linux loses a boot log, nothing
++ *     more.
++ *
++ * Conclusion: this tree is safe to *boot* and is meant for bring-up and
++ * comparison; boot/a3.dtb remains the tree that is expected to run the
++ * machine, and menu entry A still selects it.
++ *
++ * KEEPING THIS FILE IN SYNC
++ * -------------------------
++ * The base (mt6771-oppo-a3.dts) is still the file the patching scripts
++ * regenerate from the vendor DTB. When it gains a hardware description, copy it
++ * here too - but keep in mind that this variant also carries fixes the base
++ * cannot: the merged tree gets them from Tools/fdt_merge.js (PMIC model, MSDC1
++ * reg/clock/supply wiring, broken-cd, HIF DMA clock, DSI shutdown), and this
++ * file has them in the source instead. The comments at each place say which
++ * fdt_merge step they replace, so the two can be diffed against each other.
++ */
++
++/dts-v1/;
++
++/ {
++	/*
++	 * A distinct machine compatible so the booted tree says which variant is
++	 * running (/proc/device-tree/compatible, dmesg), with the SoC as the
++	 * fallback exactly the way the binding expects it. No driver matches on
++	 * the machine compatible on this port - every node below carries its own
++	 * compatible - so this changes identification, not behaviour.
++	 */
++	model = "OPPO A3 (PADT00) - mainline device tree variant";
++	compatible = "oppo,a3-padt00\0mediatek,mt6771";
++	interrupt-parent = <0x01>;
++	#address-cells = <0x02>;
++	#size-cells = <0x02>;
++
++	chosen {
++		/*
++		 * vendor-only: GRUB's 'linux' command overwrites /chosen/bootargs
++		 * with the command line of the menu entry, so this string never
++		 * reaches /proc/cmdline on this port. root=, console=,
++		 * iomem=relaxed and everything else live in Tools/mkesp.sh.
++		 * Kept verbatim so the file still describes the booted blob.
++		 */
++		bootargs = "console=tty0 console=ttyS0,921600n1 vmalloc=400M slub_debug=OFZPU swiotlb=noforce page_owner=on loop.max_part=7 cgroup.memory=nosocket,nokmem androidboot.hardware=mt6771 firmware_class.path=/vendor/firmware";
++		/*
++		 * No atag,* properties here on purpose: LK owns them and
++		 * Tools/fdt_merge.js copies them into boot/a3.dtb. See the
++		 * header comment for what their absence does (and does not) cost.
++		 */
++		kaslr-seed = <0x00 0x00>;
++		phandle = <0x4f>;
++	};
++
++	cpus {
++		#address-cells = <0x01>;
++		#size-cells = <0x00>;
++
++		cpu@000 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x00>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x09>;
++		};
++
++		cpu@001 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x01>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0a>;
++		};
++
++		cpu@002 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x02>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0b>;
++		};
++
++		cpu@003 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x03>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0c>;
++		};
++
++		cpu@100 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a73";
++			reg = <0x100>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0d>;
++		};
++
++		cpu@101 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a73";
++			reg = <0x101>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0e>;
++		};
++
++		cpu@102 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a73";
++			reg = <0x102>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x0f>;
++		};
++
++		cpu@103 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a73";
++			reg = <0x103>;
++			enable-method = "psci";
++			clock-frequency = <0x8b799100>;
++			cpu-idle-states = <0x02 0x03 0x04 0x05 0x06 0x07 0x08>;
++			phandle = <0x10>;
++		};
++
++		cpu-map {
++
++			cluster0 {
++
++				core0 {
++					cpu = <0x09>;
++				};
++
++				core1 {
++					cpu = <0x0a>;
++				};
++
++				core2 {
++					cpu = <0x0b>;
++				};
++
++				core3 {
++					cpu = <0x0c>;
++				};
++			};
++
++			cluster1 {
++
++				core0 {
++					cpu = <0x0d>;
++				};
++
++				core1 {
++					cpu = <0x0e>;
++				};
++
++				core2 {
++					cpu = <0x0f>;
++				};
++
++				core3 {
++					cpu = <0x10>;
++				};
++			};
++		};
++
++		idle-states {
++			entry-method = "arm,psci";
++
++			standby {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x01>;
++				entry-latency-us = <0x258>;
++				exit-latency-us = <0x258>;
++				min-residency-us = <0x4b0>;
++				phandle = <0x02>;
++			};
++
++			mcdi-cpu {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x10001>;
++				entry-latency-us = <0x258>;
++				exit-latency-us = <0x258>;
++				min-residency-us = <0x4b0>;
++				phandle = <0x03>;
++			};
++
++			mcdi-cluster {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x1010001>;
++				entry-latency-us = <0x258>;
++				exit-latency-us = <0x258>;
++				min-residency-us = <0x4b0>;
++				phandle = <0x04>;
++			};
++
++			sodi {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x1010002>;
++				entry-latency-us = <0x320>;
++				exit-latency-us = <0x3e8>;
++				min-residency-us = <0x7d0>;
++				phandle = <0x05>;
++			};
++
++			sodi3 {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x1010003>;
++				entry-latency-us = <0x320>;
++				exit-latency-us = <0x3e8>;
++				min-residency-us = <0x7d0>;
++				phandle = <0x06>;
++			};
++
++			dpidle {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x1010004>;
++				entry-latency-us = <0x320>;
++				exit-latency-us = <0x3e8>;
++				min-residency-us = <0x7d0>;
++				phandle = <0x07>;
++			};
++
++			suspend {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x1010005>;
++				entry-latency-us = <0x320>;
++				exit-latency-us = <0x3e8>;
++				min-residency-us = <0x7d0>;
++				phandle = <0x08>;
++			};
++		};
++	};
++
++	psci {
++		compatible = "arm,psci-1.0";
++		method = "smc";
++	};
++
++	pmu {
++		compatible = "arm,armv8-pmuv3";
++		interrupt-parent = <0x11>;
++		interrupts = <0x01 0x07 0x08>;
++	};
++
++	memory {
++		device_type = "memory";
++		/*
++		 * The window LK hands to Linux: 486 MiB starting at 0x40000000.
++		 * Everything above 0x5e605000 (TEE, modem, SCP/SPM/SSPM, the LK
++		 * framebuffer at 0x77440000, ...) has already been carved out by
++		 * LK and is described in boot/a3.dtb's reserved-memory node, not
++		 * here. See the header comment.
++		 */
++		reg = <0x00 0x40000000 0x00 0x1e605000>;
++	};
++
++	cpu_dbgapb@0d410000 {
++		compatible = "mediatek,hw_dbg";
++		num = <0x08>;
++		reg = <0x00 0xd410000 0x00 0x1000 0x00 0xd510000 0x00 0x1000 0x00 0xd610000 0x00 0x1000 0x00 0xd710000 0x00 0x1000 0x00 0xd810000 0x00 0x1000 0x00 0xd910000 0x00 0x1000 0x00 0xda10000 0x00 0x1000 0x00 0xdb10000 0x00 0x1000>;
++		phandle = <0x50>;
++	};
++
++	atf_logger {
++		compatible = "mediatek,atf_logger";
++		interrupts = <0x00 0xf5 0x01>;
++	};
++
++	amms_control {
++		compatible = "mediatek,amms";
++		interrupts = <0x00 0x132 0x01>;
++	};
++
++	utos {
++		compatible = "microtrust,utos";
++		interrupts = <0x00 0x128 0x01 0x00 0x129 0x01>;
++	};
++
++	utos_tester {
++		compatible = "microtrust,tester-v1";
++	};
++
++	/*
++	 * eMMC (MSDC0), mainline shape.
++	 *
++	 * Two 'reg' ranges, the same way mt8183's mmc0/mmc1 do it:
++	 *   [0] the controller
++	 *   [1] the MSDC top block at 0x11f50000, which holds PAD_DS_TUNE and the
++	 *       DLY1/DLY2/DLY3 delays.
++	 * mtk-sd maps range [1] with devm_platform_ioremap_resource(pdev, 1) when
++	 * the compatibility data sets needs_top_base - true for MT6771 - and the
++	 * HS400 tuning path needs PAD_DS_TUNE from it. Without the second range
++	 * the driver logs "Failed to get DLY1 delay!" and the card is lost
++	 * instead of falling back to HS200.
++	 *
++	 * Range [0] keeps the vendor's 0x10000 instead of mt8183's 0x1000 on
++	 * purpose: the highest register the driver touches is 0x800 (CQHCI) and
++	 * 0xf0 (MSDC_PAD_TUNE0), so the two sizes describe the same registers, and
++	 * keeping the size the booted tree used means the mapping does not change.
++	 */
++	msdc@11230000 {
++		compatible = "mediatek,mt6771-mmc";
++		reg = <0x00 0x11230000 0x00 0x10000>,
++		      <0x00 0x11f50000 0x00 0x1000>;
++		interrupts = <0x00 0x4d 0x08>;
++		bus-width = <0x08>;
++		max-frequency = <0xbebc200>;
++		/*
++		 * Standard MMC timing bindings. mmc_of_parse() turns each one into
++		 * an MMC_CAP* / MMC_CAP2_* bit; with none of them present the core
++		 * clamps the bus to the card's CSD default (26 MHz) and the eMMC
++		 * runs at quarter speed. The vendor board DTS declares all four
++		 * (cust_mt6771_msdc.dtsi) and has no vqmmc-supply, i.e. the card's
++		 * I/O is fixed at 1.8 V and mtk-sd has nothing to switch.
++		 */
++		cap-mmc-highspeed;
++		mmc-ddr-1_8v;
++		mmc-hs200-1_8v;
++		mmc-hs400-1_8v;
++		non-removable;
++		/* vendor-only: LK's "this is the boot device" marker */
++		bootable;
++		status = "okay";
++		/*
++		 * "source" has to name the clock the MSDC50 mux really runs from -
++		 * msdcpll at 400 MHz. mtk-sd derives its divider from clk_get_rate()
++		 * of this clock, so a 26 MHz "source" makes the driver divide for
++		 * 26 MHz while the hardware feeds 400 MHz, which overclocks the card
++		 * and shows up as I/O errors. "hclk" is the bus clock (26 MHz).
++		 */
++		clocks = <&clk_msdcpll>, <&clk26m>;
++		clock-names = "source", "hclk";
++		vmmc-supply = <&regulator_vmmc>;
++		phandle = <0x3c>;
++
++		/*
++		 * vendor-only pin configuration. Mainline has no MT6771 pinctrl
++		 * driver, so nothing binds these nodes; LK has muxed the pads
++		 * before Linux runs, which is why the controller works regardless.
++		 * Kept because they document the drive strengths the vendor uses
++		 * (4 everywhere, the value the HS200 tuning note in
++		 * docs/emmc-timing.md also arrives at).
++		 */
++		msdc0@default {
++			phandle = <0x12>;
++
++			pins_cmd {
++				drive-strength = [04];
++			};
++
++			pins_dat {
++				drive-strength = [04];
++			};
++
++			pins_clk {
++				drive-strength = [04];
++			};
++
++			pins_rst {
++				drive-strength = [04];
++			};
++
++			pins_ds {
++				drive-strength = [04];
++			};
++		};
++
++		/* vendor-only: sampling-edge override, mainline has no user for it */
++		msdc0@register_default {
++			cmd_edge = [00];
++			rdata_edge = [00];
++			wdata_edge = [00];
++			phandle = <0x13>;
++		};
++	};
++
++	/*
++	 * microSD (MSDC1), mainline shape. Same two-range 'reg' as mt8183's
++	 * mmc1 - controller plus the MSDC1 top block at 0x11e10000.
++	 *
++	 * Range [1] is mandatory, not cosmetic: "mediatek,msdc" resolves to the
++	 * MT6771 compatibility data, which sets needs_top_base, and
++	 * msdc_drv_probe() then ioremaps resource 1 unconditionally. Without it
++	 * probe fails and the slot never appears. (The block itself is not an
++	 * eMMC top block - see msdc_has_emmc_top() in mtk-sd.c, patch 0004 - so
++	 * the address has to stay exactly 0x11e10000 for the deny-list to
++	 * recognise it.)
++	 *
++	 * Card detect: the vendor pointed cd-gpios at the MT6771 GPIO controller
++	 * (1000b000.pinctrl), for which mainline has no driver, so
++	 * mmc_gpiod_request_cd() defers forever and the host never registers.
++	 * The SD pads themselves are already muxed by LK (MODE=1, measured on the
++	 * device), so polling card detect is enough: broken-cd tells the MMC core
++	 * to poll instead of waiting for an interrupt that never comes.
++	 */
++	msdc@11240000 {
++		compatible = "mediatek,msdc";
++		reg = <0x00 0x11240000 0x00 0x10000>,
++		      <0x00 0x11e10000 0x00 0x1000>;
++		interrupts = <0x00 0x4e 0x08>;
++		bus-width = <0x04>;
++		max-frequency = <0xbebc200>;
++		/* standard SD bindings: the slot is UHS-capable, keep the modes */
++		cap-sd-highspeed;
++		sd-uhs-sdr12;
++		sd-uhs-sdr25;
++		sd-uhs-sdr50;
++		sd-uhs-sdr104;
++		sd-uhs-ddr50;
++		broken-cd;
++		/*
++		 * "source" is the declarative 200 MHz fixed clock (see clk_msdc30
++		 * above); "hclk" is the 26 MHz bus clock. The real MSDC1 gate lives
++		 * in infracfg_ao and is enabled by whoever ungates the infracfg
++		 * clocks - this "source" only tells mtk-sd which rate to divide.
++		 */
++		clocks = <&clk_msdc30>, <&clk26m>;
++		clock-names = "source", "hclk";
++		status = "okay";
++		/* the rails mainline's mt6358-regulator binds (see the PMIC node) */
++		vmmc-supply = <&mt_pmic_vmch_ldo_reg>;
++		vqmmc-supply = <&mt_pmic_vmc_ldo_reg>;
++		phandle = <0x51>;
++
++		/*
++		 * vendor-only properties, kept as comments because mainline has no
++		 * reader for any of them (checked: mtk-sd and mmc core ask only for
++		 * the standard names above):
++		 *
++		 *   index           = <1>;    LK's slot index
++		 *   clk_src         = <4>;    vendor MSDC30 clock source selector
++		 *   sd-vmch-fastoff;          vendor power-off hack for the VMC rail
++		 *   pinctl          = <&msdc1_pins_default>;
++		 *   pinctl_sdr104   = <&msdc1_pins_sdr104>;
++		 *   pinctl_sdr50    = <&msdc1_pins_sdr50>;
++		 *   pinctl_ddr50    = <&msdc1_pins_ddr50>;
++		 *   register_setting = <&msdc1_register_default>;
++		 *   host_function   = <1>;    vendor "this is the SD host" tag
++		 *   cd_level        = <1>;    vendor card-detect polarity
++		 *   hw_dvfs         = <0>;
++		 *   cd-gpios        = <&pio 3 GPIO_ACTIVE_HIGH>;   (see above)
++		 *
++		 * Their child nodes below are kept for the same reason: they carry
++		 * the drive strengths LK programmed, and they document what a real
++		 * MT6771 pinctrl binding would have to describe once the driver
++		 * exists.
++		 */
++		msdc1@default {
++			phandle = <0x16>;
++
++			pins_cmd {
++				drive-strength = [03];
++			};
++
++			pins_dat {
++				drive-strength = [03];
++			};
++
++			pins_clk {
++				drive-strength = [03];
++			};
++		};
++
++		msdc1@sdr104 {
++			phandle = <0x17>;
++
++			pins_cmd {
++				drive-strength = [03];
++			};
++
++			pins_dat {
++				drive-strength = [03];
++			};
++
++			pins_clk {
++				drive-strength = [04];
++			};
++		};
++
++		msdc1@sdr50 {
++			phandle = <0x18>;
++
++			pins_cmd {
++				drive-strength = [03];
++			};
++
++			pins_dat {
++				drive-strength = [03];
++			};
++
++			pins_clk {
++				drive-strength = [03];
++			};
++		};
++
++		msdc1@ddr50 {
++			phandle = <0x19>;
++
++			pins_cmd {
++				drive-strength = [03];
++			};
++
++			pins_dat {
++				drive-strength = [03];
++			};
++
++			pins_clk {
++				drive-strength = [03];
++			};
++		};
++
++		msdc1@register_default {
++			cmd_edge = [00];
++			rdata_edge = [00];
++			wdata_edge = [00];
++			phandle = <0x1a>;
++		};
++	};
++
++	msdc0_top@11f50000 {
++		compatible = "mediatek,msdc0_top";
++		reg = <0x00 0x11f50000 0x00 0x1000>;
++	};
++
++	msdc1_top@11e10000 {
++		compatible = "mediatek,msdc1_top";
++		reg = <0x00 0x11e10000 0x00 0x1000>;
++	};
++
++	reserved-memory {
++		#address-cells = <0x02>;
++		#size-cells = <0x02>;
++		ranges;
++		phandle = <0x52>;
++
++		zmc-default {
++			compatible = "mediatek,zone_movable_cma";
++			size = <0x00 0xffc00000>;
++			alignment = <0x00 0x10000000>;
++			alloc-ranges = <0x00 0xc0000000 0x01 0x80000000>;
++		};
++
++		reserve-memory-sspm_share {
++			compatible = "mediatek,reserve-memory-sspm_share";
++			no-map;
++			status = "okay";
++			size = <0x00 0x510000>;
++			alignment = <0x00 0x10000>;
++			alloc-ranges = <0x00 0x40000000 0x00 0x60000000>;
++		};
++
++		reserve-memory-scp_share {
++			compatible = "mediatek,reserve-memory-scp_share";
++			no-map;
++			size = <0x00 0x1400000>;
++			alignment = <0x00 0x1000000>;
++			alloc-ranges = <0x00 0x40000000 0x00 0x50000000>;
++		};
++
++		/*
++		 * wlan_drv_gen4m's HIF allocator passes grMem.pucRsvMemBase straight to
++		 * ioremap() as a physical address, so without this node
++		 * gWifiRsvMemPhyBase stays 0 and every TX/RX ring is mapped from
++		 * physical address zero. reserve_memory_wifi_fn() only fills it from
++		 * a node with this exact compatible. Size and alignment follow the
++		 * vendor MT6765 DT the same gen4m driver was written against; the A3
++		 * vendor DT has no such node because its BSP ships gen3.
++		 */
++		wifi-reserve-memory {
++			compatible = "mediatek,wifi-reserve-memory";
++			no-map;
++			size = <0x00 0x300000>;
++			alignment = <0x00 0x1000000>;
++			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
++		};
++
++		consys_mem: consys-reserve-memory {
++			compatible = "mediatek,consys-reserve-memory";
++			no-map;
++			size = <0x00 0x200000>;
++			alignment = <0x00 0x200000>;
++			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
++		};
++
++		/* A3_PSTORE: the vendor leaves a persistent_ram region at
++		 * 0x54410000..0x544EFFFF (896 KB).  Reuse it as the ramoops
++		 * backend so a panic leaves a readable console log; LK forces
++		 * panic=0, so without this a hang leaves no evidence at all.
++		 */
++		ramoops@54410000 {
++			compatible = "ramoops";
++			reg = <0x00 0x54410000 0x00 0xE0000>;
++			record-size = <0x00 0x20000>;
++			console-size = <0x00 0x40000>;
++			pmsg-size = <0x00 0x20000>;
++			ftrace-size = <0x00 0x20000>;
++			ecc-size = <0x00 0x0>;
++		};
++
++		/*
++		 * The 44 MB VPU system image: LK loads it here before Linux
++		 * starts (lk-vendor.dtb carries the same numbers as the
++		 * vpu_core0/1 bin-phy-addr / bin-size properties below). Without
++		 * the reservation the page allocator would hand the RAM out and
++		 * the DSP cores would read whatever the kernel wrote there;
++		 * no-map also keeps it out of the linear map, the vendor driver
++		 * ioremaps it for the firmware header. Same region the base board
++		 * tree gets from kernel/6.18/patches/0003-a3-hwcodec.patch.
++		 */
++		vpu-binary@9d5f0000 {
++			reg = <0x00 0x9d5f0000 0x00 0x2a10000>;
++			no-map;
++		};
++
++		/*
++		 * ARM Trusted Firmware's own window, taken from LK's device tree
++		 * (mblock-4-atf-reserved, 0x54600000 + 0x40000). LK normally hands
++		 * this over as a reserved-memory child through Tools/fdt_merge.js,
++		 * which is why boot/a3.dtb has it and this file has to describe it
++		 * itself: it is the one LK carve-out that falls *inside* the /memory
++		 * window above (0x40000000..0x5e605000). BL31 keeps running after
++		 * Linux starts (PSCI, SMC calls), so letting the page allocator
++		 * hand out its memory is how a working boot turns into a random
++		 * hang. The other carve-outs live above that window and cannot be
++		 * reached by Linux without this node anyway.
++		 */
++		atf-reserved@54600000 {
++			reg = <0x00 0x54600000 0x00 0x40000>;
++			no-map;
++		};
++	};
++
++	interrupt-controller@0c000000 {
++		compatible = "arm,gic-v3";
++		#interrupt-cells = <0x03>;
++		#address-cells = <0x02>;
++		#size-cells = <0x02>;
++		#redistributor-regions = <0x01>;
++		interrupt-parent = <0x11>;
++		interrupt-controller;
++		reg = <0x00 0xc000000 0x00 0x40000 0x00 0xc100000 0x00 0x200000 0x00 0xc530a80 0x00 0x50>;
++		interrupts = <0x01 0x09 0x04>;
++		phandle = <0x11>;
++	};
++
++	intpol-controller@0c530620 {
++		compatible = "mediatek,mt6771-sysirq\0mediatek,mt6577-sysirq";
++		interrupt-controller;
++		#interrupt-cells = <0x03>;
++		interrupt-parent = <0x11>;
++		reg = <0x00 0xc530a80 0x00 0x50>;
++		phandle = <0x01>;
++	};
++
++	mobicore {
++		compatible = "trustonic,mobicore";
++		interrupts = <0x00 0x130 0x01>;
++	};
++
++	chipid@08000000 {
++		compatible = "mediatek,chipid";
++		reg = <0x00 0x8000000 0x00 0x04 0x00 0x8000004 0x00 0x04 0x00 0x8000008 0x00 0x04 0x00 0x800000c 0x00 0x04>;
++	};
++
++	timer {
++		compatible = "arm,armv8-timer";
++		interrupt-parent = <0x11>;
++		interrupts = <0x01 0x0d 0x08 0x01 0x0e 0x08 0x01 0x0b 0x08 0x01 0x0a 0x08>;
++		clock-frequency = <0xc65d40>;
++		phandle = <0x53>;
++	};
++
++	clocks {
++
++		clk_msdcpll: clk_msdcpll {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x17d78400>;
++			clock-output-names = "msdcpll_fixed";
++			phandle = <0x110>;
++		};
++
++		clk_null {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x00>;
++			phandle = <0x54>;
++		};
++
++		clk26m: clk26m {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x18cba80>;
++			phandle = <0x2c>;
++		};
++
++		/*
++		 * Source clock for MSDC1 (microSD), 200 MHz - MSDC30_CLKSRC_200MHZ.
++		 *
++		 * Declarative only: this is not the real gate. The MSDC1 gate lives
++		 * in infracfg_ao@10001000 (CLK_IFR_MSDC1* in the MT6765 clock map,
++		 * which is the provider this board binds), and mtk-sd requests the
++		 * clock as "source" only to derive its divider with clk_get_rate()
++		 * - a fixed, known rate is what it wants. 200 MHz is the rate the
++		 * vendor code selects for the SD slot; claiming 400 MHz here would
++		 * halve the divider and overclock the card, exactly the mistake the
++		 * eMMC "source" clock documented above avoids.
++		 */
++		clk_msdc30: clk_msdc30 {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0xbebc200>;
++			clock-output-names = "msdc30_fixed";
++			phandle = <0x127>;
++		};
++
++		/*
++		 * GPU clock/regulator pair, as in the known-good DTB: panfrost
++		 * takes these when the MFG domains are up.
++		 */
++		clk_mfg_fixed {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x2faf0800>;
++			clock-output-names = "mfg_fixed";
++			phandle = <0x120>;
++		};
++
++		clk32k {
++			compatible = "fixed-clock";
++			#clock-cells = <0x00>;
++			clock-frequency = <0x7d00>;
++			phandle = <0x2b>;
++		};
++	};
++
++	topckgen@10000000 {
++		compatible = "mediatek,mt6765-topckgen\0syscon";
++		reg = <0x00 0x10000000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0x42>;
++	};
++
++	infracfg_ao: infracfg_ao@10001000 {
++		compatible = "mediatek,mt6765-infracfg\0syscon";
++		reg = <0x00 0x10001000 0x00 0x1000>;
++		interrupts = <0x00 0x96 0x01>;
++		#clock-cells = <0x01>;
++		phandle = <0x15>;
++	};
++
++	scpsys@10001000 {
++		compatible = "mediatek,scpsys";
++		reg = <0x00 0x10001000 0x00 0x1000 0x00 0x10006000 0x00 0x1000 0x00 0x1020e000 0x00 0x1000 0x00 0x10000000 0x00 0x1000 0x00 0x1a001000 0x00 0x1000 0x00 0x14019000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0x2e>;
++	};
++
++	pericfg@10003000 {
++		compatible = "mediatek,pericfg";
++		reg = <0x00 0x10003000 0x00 0x1000>;
++	};
++
++	gpio {
++		compatible = "mediatek,gpio_usage_mapping";
++		phandle = <0x55>;
++	};
++
++	gpio@10005000 {
++		compatible = "mediatek,gpio\0syscon";
++		reg = <0x00 0x10005000 0x00 0x1000>;
++		phandle = <0x1e>;
++	};
++
++	iocfg_0@11f20000 {
++		compatible = "mediatek,iocfg_0\0syscon";
++		reg = <0x00 0x11f20000 0x00 0x1000>;
++		phandle = <0x1f>;
++	};
++
++	iocfg_1@11e80000 {
++		compatible = "mediatek,iocfg_1\0syscon";
++		reg = <0x00 0x11e80000 0x00 0x1000>;
++		phandle = <0x20>;
++	};
++
++	iocfg_2@11e70000 {
++		compatible = "mediatek,iocfg_2\0syscon";
++		reg = <0x00 0x11e70000 0x00 0x1000>;
++		phandle = <0x21>;
++	};
++
++	iocfg_3@11e90000 {
++		compatible = "mediatek,iocfg_3\0syscon";
++		reg = <0x00 0x11e90000 0x00 0x1000>;
++		phandle = <0x22>;
++	};
++
++	iocfg_4@11d30000 {
++		compatible = "mediatek,iocfg_4\0syscon";
++		reg = <0x00 0x11d30000 0x00 0x1000>;
++		phandle = <0x23>;
++	};
++
++	iocfg_5@11d20000 {
++		compatible = "mediatek,iocfg_5\0syscon";
++		reg = <0x00 0x11d20000 0x00 0x1000>;
++		phandle = <0x24>;
++	};
++
++	iocfg_6@11c50000 {
++		compatible = "mediatek,iocfg_6\0syscon";
++		reg = <0x00 0x11c50000 0x00 0x1000>;
++		phandle = <0x25>;
++	};
++
++	iocfg_7@11f30000 {
++		compatible = "mediatek,iocfg_7\0syscon";
++		reg = <0x00 0x11f30000 0x00 0x1000>;
++		phandle = <0x26>;
++	};
++
++	1000b000.pinctrl {
++		compatible = "mediatek,mt6771-pinctrl";
++		reg_bases = <0x1e 0x1f 0x20 0x21 0x22 0x23 0x24 0x25 0x26>;
++		reg_base_eint = <0x27>;
++		pins-are-numbered;
++		gpio-controller;
++		gpio-ranges = <0x1b 0x00 0x00 0xbf>;
++		#gpio-cells = <0x02>;
++		interrupt-controller;
++		#interrupt-cells = <0x04>;
++		interrupts = <0x00 0xb1 0x04>;
++		phandle = <0x1b>;
++	};
++
++	i2c_common {
++		compatible = "mediatek,i2c_common";
++		dma_support = [02];
++		idvfs = [01];
++		set_dt_div = [01];
++		check_max_freq = [01];
++		ver = [02];
++		set_ltiming = [01];
++		ext_time_config = [18 01];
++		cnt_constraint = [01];
++		phandle = <0x56>;
++	};
++
++	i2c@11007000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x00>;
++		reg = <0x00 0x11007000 0x00 0x1000 0x00 0x11000080 0x00 0x80>;
++		interrupts = <0x00 0x51 0x08>;
++		clocks = <0x15 0x0b 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		mediatek,skip_scp_sema;
++		phandle = <0x57>;
++	};
++
++	i2c@11011000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x01>;
++		reg = <0x00 0x11011000 0x00 0x1000 0x00 0x11000480 0x00 0x80>;
++		interrupts = <0x00 0x55 0x08>;
++		clocks = <0x15 0x3a 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		mediatek,skip_scp_sema;
++		phandle = <0x58>;
++	};
++
++	i2c@11009000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x02>;
++		reg = <0x00 0x11009000 0x00 0x1000 0x00 0x11000280 0x00 0x80>;
++		interrupts = <0x00 0x53 0x08>;
++		clocks = <0x15 0x0d 0x15 0x2b 0x15 0x4a>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		ch_offset_default = <0x100>;
++		ccu-ch-offset = <0x200>;
++		mediatek,hs_only;
++		phandle = <0x59>;
++	};
++
++	i2c@1100f000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x03>;
++		reg = <0x00 0x1100f000 0x00 0x1000 0x00 0x11000400 0x00 0x80>;
++		interrupts = <0x00 0x54 0x08>;
++		clocks = <0x15 0x0e 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x5a>;
++	};
++
++	i2c@11008000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x04>;
++		reg = <0x00 0x11008000 0x00 0x1000 0x00 0x11000100 0x00 0x80>;
++		interrupts = <0x00 0x52 0x08>;
++		clocks = <0x15 0x0c 0x15 0x2b 0x15 0x48>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		ch_offset_default = <0x100>;
++		ccu-ch-offset = <0x200>;
++		mediatek,hs_only;
++		phandle = <0x5b>;
++	};
++
++	i2c@11017000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x05>;
++		reg = <0x00 0x11017000 0x00 0x1000 0x00 0x11000580 0x00 0x80>;
++		interrupts = <0x00 0x85 0x08>;
++		clocks = <0x15 0x47 0x15 0x2b 0x15 0x46>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x5c>;
++	};
++
++	i2c@11005000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x06>;
++		reg = <0x00 0x11005000 0x00 0x1000 0x00 0x11000600 0x00 0x80>;
++		interrupts = <0x00 0x57 0x08>;
++		clocks = <0x15 0x58 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x5d>;
++	};
++
++	i2c@1101a000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x07>;
++		reg = <0x00 0x1101a000 0x00 0x1000 0x00 0x11000680 0x00 0x80>;
++		interrupts = <0x00 0x58 0x08>;
++		clocks = <0x15 0x63 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x5e>;
++	};
++
++	i2c@1101b000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x08>;
++		reg = <0x00 0x1101b000 0x00 0x1000 0x00 0x11000700 0x00 0x80>;
++		interrupts = <0x00 0x59 0x08>;
++		clocks = <0x15 0x64 0x15 0x2b>;
++		clock-names = "main\0dma";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x5f>;
++	};
++
++	i2c@11014000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x09>;
++		reg = <0x00 0x11014000 0x00 0x1000 0x00 0x11000180 0x00 0x80>;
++		interrupts = <0x00 0x83 0x08>;
++		clocks = <0x15 0x49 0x15 0x2b 0x15 0x48>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x60>;
++	};
++
++	i2c@11015000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x0a>;
++		reg = <0x00 0x11015000 0x00 0x1000 0x00 0x11000300 0x00 0x80>;
++		interrupts = <0x00 0x84 0x08>;
++		clocks = <0x15 0x4b 0x15 0x2b 0x15 0x4a>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x61>;
++	};
++
++	i2c@11016000 {
++		compatible = "mediatek,mt8183-i2c";
++		id = <0x0b>;
++		reg = <0x00 0x11016000 0x00 0x1000 0x00 0x11000500 0x00 0x80>;
++		interrupts = <0x00 0x56 0x08>;
++		clocks = <0x15 0x45 0x15 0x2b 0x15 0x46>;
++		clock-names = "main\0dma\0arb";
++		clock-div = <0x05>;
++		mediatek,hs_only;
++		phandle = <0x62>;
++	};
++
++	sspm@10440000 {
++		compatible = "mediatek,sspm";
++		reg = <0x00 0x10440000 0x00 0x10000 0x00 0x10450000 0x00 0x100 0x00 0x10451000 0x00 0x08 0x00 0x10460000 0x00 0x100 0x00 0x10461000 0x00 0x08 0x00 0x10470000 0x00 0x100 0x00 0x10471000 0x00 0x08 0x00 0x10480000 0x00 0x100 0x00 0x10481000 0x00 0x08 0x00 0x10490000 0x00 0x100 0x00 0x10491000 0x00 0x08>;
++		reg-names = "cfgreg\0mbox0_base\0mbox0_ctrl\0mbox1_base\0mbox1_ctrl\0mbox2_base\0mbox2_ctrl\0mbox3_base\0mbox3_ctrl\0mbox4_base\0mbox4_ctrl";
++		interrupts = <0x00 0xd0 0x04 0x00 0xd3 0x04 0x00 0xd4 0x04 0x00 0xd5 0x04 0x00 0xd6 0x04 0x00 0xd7 0x04>;
++		interrupt-names = "ipc\0mbox0\0mbox1\0mbox2\0mbox3\0mbox4";
++	};
++
++	sleep@10006000 {
++		compatible = "mediatek,sleep";
++		reg = <0x00 0x10006000 0x00 0x1000>;
++		interrupts = <0x00 0xbb 0x08>;
++		wakeup-source = <0x28 0x00 0x04 0x29 0x01 0x20 0x2a 0x03 0x2000000>;
++	};
++
++	watchdog: toprgu@10007000 {
++		/*
++		 * Mainline mtk_wdt.c only matches mediatek,mtXXXX-wdt. MT6771's
++		 * TOPRGU is register-compatible with MT8183 (same 0x10007000 base,
++		 * same SW-reset layout) - this is the premise cosmo-linux618 uses
++		 * for the whole MT6771-on-6.18 port. Without this compatible the
++		 * driver never probes, no reset controller is registered, and the
++		 * CONSYS driver fails at devm_reset_control_get_exclusive("mcu")
++		 * with "CONN MCU reset line missing".
++		 */
++		compatible = "mediatek,mt8183-wdt";
++		reg = <0x00 0x10007000 0x00 0x1000>;
++		interrupts = <0x00 0x8e 0x00>;
++		#reset-cells = <0x01>;
++	};
++
++	apxgpt@10008000 {
++		compatible = "mediatek,apxgpt";
++		reg = <0x00 0x10008000 0x00 0x100>;
++		interrupts = <0x00 0xb0 0x08>;
++		clocks = <0x2b>;
++	};
++
++	rsvd@10009000 {
++		compatible = "mediatek,rsvd";
++		reg = <0x00 0x10009000 0x00 0x1000>;
++	};
++
++	hacc@1000a000 {
++		compatible = "mediatek,hacc";
++		reg = <0x00 0x1000a000 0x00 0x1000>;
++		interrupts = <0x00 0xc3 0x08>;
++	};
++
++	apirq@1000b000 {
++		compatible = "mediatek,apirq";
++		reg = <0x00 0x1000b000 0x00 0x1000>;
++		interrupts = <0x00 0xb1 0x04>;
++		phandle = <0x27>;
++	};
++
++	apmixed@1000c000 {
++		compatible = "mediatek,apmixed\0syscon";
++		reg = <0x00 0x1000c000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0x63>;
++	};
++
++	fhctl@1000ce00 {
++		compatible = "mediatek,fhctl";
++		reg = <0x00 0x1000ce00 0x00 0x1000>;
++	};
++
++	pwrap@1000d000 {
++		compatible = "mediatek,mt6779-pwrap";
++		reg = <0x00 0x1000d000 0x00 0x1000>;
++		reg-names = "pwrap";
++		interrupts = <0x00 0xb9 0x04>;
++		clocks = <0x2c 0x2c>;
++		clock-names = "spi\0wrap";
++		phandle = <0x2d>;
++
++		mt6358_pmic: mt6358-pmic {
++			interrupt-parent = <0x1b>;
++			interrupts = <0xb6 0x04 0xb6 0x00>;
++			status = "okay";
++			/*
++			 * MT6358, not MT6357.
++			 *
++			 * The vendor blob says "mediatek,mt6357", but this node is
++			 * called mt6358-pmic, its children are mt6358_rtc /
++			 * mt6358_misc / mt6358_gauge / mt6358-auxadc, its regulator
++			 * container is mt6358regulator, and the rails it declares
++			 * (buck_vproc11, buck_vproc12, buck_vgpu, buck_vs2,
++			 * buck_vdram1/2, ldo_vbif28) do not exist in MT6357 at all -
++			 * MT6771 is 4x A73 + 4x A53 and needs two VPROC rails, which
++			 * only MT6358/MT6359 provide. The vendor MT6771 kernel source
++			 * agrees (include mediatek/mt6358.dtsi).
++			 *
++			 * With the wrong compatible, mfd/mt6397-core.c builds the
++			 * mt6357 cells, "mt6357-regulator" binds with a different
++			 * chip's register map (LDO_VMCH_CON0 0x1ac4 vs 0x1cd8), every
++			 * write lands on an unrelated register, and the rail never
++			 * changes while regulator_enable() still returns 0 - the
++			 * "enable works, voltage reads 0 mV" signature.
++			 *
++			 * With "mediatek,mt6358" the MFD creates the
++			 * "mediatek,mt6358-regulator" cell, which matches the vendor
++			 * mt6358regulator container and its underscore child names
++			 * (ldo_vmch, ldo_vmc, ldo_vcn18, ...), so no node cloning is
++			 * needed. See docs/pmic-mt6358.md and fixPmicModel() in
++			 * Tools/fdt_merge.js - this is the same fix, applied to the
++			 * source instead of to the merged blob.
++			 */
++			compatible = "mediatek,mt6358";
++			interrupt-controller;
++			#interrupt-cells = <0x02>;
++			mediatek,num-pmic-irqs = <0x91>;
++			mediatek,pmic-irqs = <0x00 0x00 0x01 0x00 0x02 0x00 0x03 0x00 0x04 0x00 0x05 0x00 0x06 0x00 0x07 0x00 0x08 0x00 0x09 0x00 0x10 0x01 0x11 0x01 0x12 0x01 0x13 0x01 0x14 0x01 0x15 0x01 0x16 0x01 0x17 0x01 0x18 0x01 0x19 0x01 0x1a 0x01 0x1b 0x01 0x1c 0x01 0x1d 0x01 0x1e 0x01 0x1f 0x01 0x20 0x01 0x21 0x01 0x22 0x01 0x23 0x01 0x24 0x01 0x25 0x01 0x26 0x01 0x27 0x01 0x28 0x01 0x29 0x01 0x2a 0x01 0x2b 0x01 0x2c 0x01 0x2d 0x01 0x2e 0x01 0x30 0x02 0x31 0x02 0x32 0x02 0x33 0x02 0x34 0x02 0x35 0x02 0x36 0x02 0x37 0x02 0x40 0x03 0x50 0x04 0x51 0x04 0x52 0x04 0x53 0x04 0x54 0x04 0x55 0x04 0x56 0x04 0x57 0x04 0x58 0x04 0x59 0x04 0x5a 0x04 0x5b 0x04 0x5c 0x04 0x60 0x04 0x61 0x04 0x62 0x04 0x63 0x04 0x64 0x04 0x70 0x05 0x71 0x05 0x72 0x05 0x73 0x05 0x74 0x05 0x75 0x05 0x76 0x05 0x77 0x05 0x80 0x06 0x85 0x06 0x86 0x06 0x87 0x06 0x90 0x07>;
++			interrupt-names = "vproc11_oc\0vproc12_oc\0vcore_oc\0vgpu_oc\0vmodem_oc\0vdram1_oc\0vs1_oc\0vs2_oc\0vpa_oc\0vcore_preoc\0vfe28_oc\0vxo22_oc\0vrf18_oc\0vrf12_oc\0vefuse_oc\0vcn33_oc\0vcn28_oc\0vcn18_oc\0vcama1_oc\0vcama2_oc\0vcamd_oc\0vcamio_oc\0vldo28_oc\0va12_oc\0vaux18_oc\0vaud28_oc\0vio28_oc\0vio18_oc\0vsram_proc11_oc\0vsram_proc12_oc\0vsram_others_oc\0vsram_gpu_oc\0vdram2_oc\0vmc_oc\0vmch_oc\0vemc_oc\0vsim1_oc\0vsim2_oc\0vibr_oc\0vusb_oc\0vbif28_oc\0pwrkey\0homekey\0pwrkey_r\0homekey_r\0ni_lbat_int\0chrdet\0chrdet_edge\0vcdt_hv_det\0rtc\0fg_bat0_h\0fg_bat0_l\0fg_cur_h\0fg_cur_l\0fg_zcv\0fg_bat1_h\0fg_bat1_l\0fg_n_charge_l\0fg_iavg_h\0fg_iavg_l\0fg_time_h\0fg_discharge\0fg_charge\0baton_lv\0baton_ht\0baton_bat_in\0baton_bat_out\0bif\0bat_h\0bat_l\0bat2_h\0bat2_l\0bat_temp_h\0bat_temp_l\0auxadc_imp\0nag_c_dltv\0audio\0accdet\0accdet_eint0\0accdet_eint1\0spi_cmd_alert";
++			phandle = <0x64>;
++
++			mt-pmic {
++				compatible = "mediatek,mt-pmic";
++				interrupts = <0x30 0x04 0x32 0x04 0x31 0x04 0x33 0x04 0x70 0x04 0x71 0x04 0x52 0x04 0x53 0x04>;
++				interrupt-names = "pwrkey\0pwrkey_r\0homekey\0homekey_r\0bat_h\0bat_l\0fg_cur_h\0fg_cur_l";
++				phandle = <0x65>;
++			};
++
++			mt635x-auxadc {
++				compatible = "mediatek,mt6358-auxadc";
++				#io-channel-cells = <0x01>;
++				phandle = <0x66>;
++
++				batadc {
++					channel = <0x00>;
++					resistance-ratio = <0x03 0x01>;
++					avg-num = <0x80>;
++				};
++
++				vcdt {
++					channel = <0x02>;
++				};
++
++				bat_temp {
++					channel = <0x03>;
++					resistance-ratio = <0x02 0x01>;
++				};
++
++				chip_temp {
++					channel = <0x05>;
++				};
++
++				vcore_temp {
++					channel = <0x06>;
++				};
++
++				vproc_temp {
++					channel = <0x07>;
++				};
++
++				vgpu_temp {
++					channel = <0x08>;
++				};
++
++				accdet {
++					channel = <0x09>;
++				};
++
++				dcxo_volt {
++					channel = <0x0a>;
++					resistance-ratio = <0x03 0x02>;
++				};
++
++				tsx_temp {
++					channel = <0x0b>;
++					avg-num = <0x80>;
++				};
++
++				hpofs_cal {
++					channel = <0x0c>;
++					avg-num = <0x100>;
++				};
++
++				dcxo_temp {
++					channel = <0x0d>;
++					avg-num = <0x10>;
++				};
++
++				vbif {
++					channel = <0x0e>;
++					resistance-ratio = <0x02 0x01>;
++				};
++			};
++
++			mt6358regulator {
++				compatible = "mediatek,mt6358-regulator";
++				phandle = <0x67>;
++
++				buck_vdram1 {
++					regulator-name = "vdram1";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x1fda4c>;
++					regulator-enable-ramp-delay = <0x00>;
++					phandle = <0x68>;
++				};
++
++				buck_vcore {
++					regulator-name = "vcore";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xc8>;
++					phandle = <0x69>;
++				};
++
++				buck_vpa {
++					regulator-name = "vpa";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x37b1d0>;
++					regulator-enable-ramp-delay = <0xfa>;
++					phandle = <0x6a>;
++				};
++
++				buck_vproc11 {
++					regulator-name = "vproc11";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xc8>;
++					phandle = <0x6b>;
++				};
++
++				buck_vproc12 {
++					regulator-name = "vproc12";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xc8>;
++					phandle = <0x6c>;
++				};
++
++				buck_vgpu {
++					regulator-name = "vgpu";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xc8>;
++					phandle = <0x6d>;
++				};
++
++				buck_vs2 {
++					regulator-name = "vs2";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x1fda4c>;
++					regulator-enable-ramp-delay = <0x00>;
++					phandle = <0x6e>;
++				};
++
++				buck_vmodem {
++					regulator-name = "vmodem";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0x384>;
++					phandle = <0x6f>;
++				};
++
++				buck_vs1 {
++					regulator-name = "vs1";
++					regulator-min-microvolt = <0xf4240>;
++					regulator-max-microvolt = <0x277b6c>;
++					regulator-enable-ramp-delay = <0x00>;
++					phandle = <0x70>;
++				};
++
++				ldo_vdram2 {
++					regulator-name = "vdram2";
++					regulator-min-microvolt = <0x927c0>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0xce4>;
++					phandle = <0x71>;
++				};
++
++				ldo_vsim1 {
++					regulator-name = "vsim1";
++					regulator-min-microvolt = <0x19f0a0>;
++					regulator-max-microvolt = <0x2f4d60>;
++					regulator-enable-ramp-delay = <0x21c>;
++					phandle = <0x72>;
++				};
++
++				ldo_vibr {
++					regulator-name = "vibr";
++					regulator-min-microvolt = <0x124f80>;
++					regulator-max-microvolt = <0x325aa0>;
++					regulator-enable-ramp-delay = <0x3c>;
++					phandle = <0x73>;
++				};
++
++				ldo_vrf12 {
++					compatible = "regulator-fixed";
++					regulator-name = "vrf12";
++					regulator-min-microvolt = <0x124f80>;
++					regulator-max-microvolt = <0x124f80>;
++					regulator-enable-ramp-delay = <0x78>;
++					phandle = <0x74>;
++				};
++
++				ldo_vio18 {
++					compatible = "regulator-fixed";
++					regulator-name = "vio18";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0xa8c>;
++					phandle = <0x75>;
++				};
++
++				ldo_vusb {
++					regulator-name = "vusb";
++					regulator-min-microvolt = <0x2dc6c0>;
++					regulator-max-microvolt = <0x2f4d60>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x76>;
++				};
++
++				ldo_vcamio {
++					compatible = "regulator-fixed";
++					regulator-name = "vcamio";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x77>;
++				};
++
++				ldo_vcamd {
++					regulator-name = "vcamd";
++					regulator-min-microvolt = <0xdbba0>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x78>;
++				};
++
++				vcn18_reg: ldo_vcn18 {
++					compatible = "regulator-fixed";
++					regulator-name = "vcn18";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x79>;
++				};
++
++				ldo_vfe28 {
++					compatible = "regulator-fixed";
++					regulator-name = "vfe28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2ab980>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x7a>;
++				};
++
++				ldo_vsram_proc11 {
++					regulator-name = "vsram_proc11";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xf0>;
++					phandle = <0x7b>;
++				};
++
++				vcn28_reg: ldo_vcn28 {
++					compatible = "regulator-fixed";
++					regulator-name = "vcn28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2ab980>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x7c>;
++				};
++
++				ldo_vsram_others {
++					regulator-name = "vsram_others";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xf0>;
++					phandle = <0x7d>;
++				};
++
++				ldo_vsram_gpu {
++					regulator-name = "vsram_gpu";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xf0>;
++					phandle = <0x7e>;
++				};
++
++				ldo_vxo22 {
++					compatible = "regulator-fixed";
++					regulator-name = "vxo22";
++					regulator-min-microvolt = <0x2191c0>;
++					regulator-max-microvolt = <0x2191c0>;
++					regulator-enable-ramp-delay = <0x78>;
++					phandle = <0x7f>;
++				};
++
++				ldo_vefuse {
++					regulator-name = "vefuse";
++					regulator-min-microvolt = <0x19f0a0>;
++					regulator-max-microvolt = <0x1cfde0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x80>;
++				};
++
++				ldo_vaux18 {
++					compatible = "regulator-fixed";
++					regulator-name = "vaux18";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x81>;
++				};
++
++				mt_pmic_vmch_ldo_reg: ldo_vmch {
++					regulator-name = "vmch";
++					regulator-min-microvolt = <0x2c4020>;
++					regulator-max-microvolt = <0x325aa0>;
++					regulator-enable-ramp-delay = <0x3c>;
++					phandle = <0x1c>;
++				};
++
++				ldo_vbif28 {
++					compatible = "regulator-fixed";
++					regulator-name = "vbif28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2ab980>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x82>;
++				};
++
++				ldo_vsram_proc12 {
++					regulator-name = "vsram_proc12";
++					regulator-min-microvolt = <0x7a120>;
++					regulator-max-microvolt = <0x13bdb6>;
++					regulator-enable-ramp-delay = <0xf0>;
++					phandle = <0x83>;
++				};
++
++				ldo_vcama1 {
++					regulator-name = "vcama1";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x2dc6c0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x84>;
++				};
++
++				ldo_vemc {
++					regulator-name = "vemc";
++					regulator-min-microvolt = <0x2c4020>;
++					regulator-max-microvolt = <0x325aa0>;
++					regulator-enable-ramp-delay = <0x3c>;
++					phandle = <0x14>;
++				};
++
++				ldo_vio28 {
++					compatible = "regulator-fixed";
++					regulator-name = "vio28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2ab980>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x85>;
++				};
++
++				ldo_va12 {
++					compatible = "regulator-fixed";
++					regulator-name = "va12";
++					regulator-min-microvolt = <0x124f80>;
++					regulator-max-microvolt = <0x124f80>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x86>;
++				};
++
++				ldo_vrf18 {
++					compatible = "regulator-fixed";
++					regulator-name = "vrf18";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x1b7740>;
++					regulator-enable-ramp-delay = <0x78>;
++					phandle = <0x87>;
++				};
++
++				ldo_vcn33_bt {
++					regulator-name = "vcn33_bt";
++					regulator-min-microvolt = <0x325aa0>;
++					regulator-max-microvolt = <0x3567e0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x88>;
++				};
++
++				/*
++				 * mt6358-regulator exposes ONE VCN33 rail
++				 * ("ldo_vcn33") covering both enable bits, while
++				 * this container has two nodes (bt / wifi). Bind
++				 * the wifi one to that rail: of_regulator.c
++				 * prefers "regulator-compatible" over the node
++				 * name, and "ldo_vcn33" is the of_match string in
++				 * mt6358-regulator.c. Same override that
++				 * Tools/fdt_merge.js applies to the merged blob.
++				 */
++				vcn33_reg: ldo_vcn33_wifi {
++					regulator-compatible = "ldo_vcn33";
++					regulator-name = "vcn33_wifi";
++					regulator-min-microvolt = <0x325aa0>;
++					regulator-max-microvolt = <0x3567e0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x89>;
++				};
++
++				ldo_vcama2 {
++					regulator-name = "vcama2";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x2dc6c0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x8a>;
++				};
++
++				mt_pmic_vmc_ldo_reg: ldo_vmc {
++					regulator-name = "vmc";
++					regulator-min-microvolt = <0x1b7740>;
++					regulator-max-microvolt = <0x325aa0>;
++					regulator-enable-ramp-delay = <0x3c>;
++					phandle = <0x1d>;
++				};
++
++				ldo_vldo28 {
++					regulator-name = "vldo28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2dc6c0>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x8b>;
++				};
++
++				ldo_vaud28 {
++					compatible = "regulator-fixed";
++					regulator-name = "vaud28";
++					regulator-min-microvolt = <0x2ab980>;
++					regulator-max-microvolt = <0x2ab980>;
++					regulator-enable-ramp-delay = <0x10e>;
++					phandle = <0x8c>;
++				};
++
++				ldo_vsim2 {
++					regulator-name = "vsim2";
++					regulator-min-microvolt = <0x19f0a0>;
++					regulator-max-microvolt = <0x2f4d60>;
++					regulator-enable-ramp-delay = <0x21c>;
++					phandle = <0x8d>;
++				};
++
++				ldo_va09 {
++					compatible = "regulator-fixed";
++					regulator-name = "va09";
++					regulator-min-microvolt = <0xdbba0>;
++					regulator-max-microvolt = <0xdbba0>;
++					regulator-enable-ramp-delay = <0x108>;
++					regulator-boot-on;
++					phandle = <0x8e>;
++				};
++			};
++
++			mt6358_rtc {
++				compatible = "mediatek,mt6358-rtc";
++				interrupts = <0x40 0x00>;
++				interrupt-names = "rtc";
++				base = <0x580>;
++				apply-lpsd-solution;
++				phandle = <0x8f>;
++			};
++
++			mt6358_misc {
++				compatible = "mediatek,mt6358-misc";
++				base = <0x580>;
++				apply-lpsd-solution;
++				dcxo-switch;
++				phandle = <0x90>;
++			};
++		/*
++		 * MFD cell for drivers/power/supply/a3_battery.c (the mt6397-core
++		 * patch adds the matching cell). Present in the known-good DTB
++		 * (bb45ac3e) and lost when this file was decompiled.
++		 */
++		a3-battery {
++			compatible = "oppo,a3-battery";
++		};
++
++		};
++	};
++
++	pwraphal@ {
++		compatible = "mediatek,pwraph";
++		mediatek,pwrap-regmap = <0x2d>;
++		phandle = <0x91>;
++	};
++
++	pwrap_mpu@1000d000 {
++		compatible = "mediatek,pwrap_mpu";
++		reg = <0x00 0x1000d000 0x00 0x1000>;
++	};
++
++	pwrap_p2p@1005e000 {
++		compatible = "mediatek,pwrap_p2p";
++		reg = <0x00 0x105cb000 0x00 0x1000>;
++	};
++
++	pwrap_md32@10448000 {
++		compatible = "mediatek,pwrap_md32";
++		reg = <0x00 0x10448000 0x00 0x1000>;
++	};
++
++	sleep_reg_md@1000f000 {
++		compatible = "mediatek,sleep_reg_md";
++		reg = <0x00 0x1000f000 0x00 0x1000>;
++	};
++
++	kp@10010000 {
++		compatible = "mediatek,kp";
++		reg = <0x00 0x10010000 0x00 0x1000>;
++		interrupts = <0x00 0xba 0x02>;
++		phandle = <0x28>;
++	};
++
++	mrdump_ext_rst {
++		compatible = "mediatek, mrdump_ext_rst-eint";
++		force_mode = "EINT";
++		mode = "IRQ";
++		status = "okay";
++		phandle = <0x92>;
++	};
++
++	topmisc@10011000 {
++		compatible = "mediatek,topmisc";
++		reg = <0x00 0x10011000 0x00 0x1000>;
++	};
++
++	dvfsrc_top@10012000 {
++		compatible = "mediatek,dvfsrc_top";
++		reg = <0x00 0x10012000 0x00 0x1000 0x00 0x11bb80 0x00 0x80>;
++	};
++
++	apcldmain_ao@10014000 {
++		compatible = "mediatek,apcldmain_ao";
++		reg = <0x00 0x10014000 0x00 0x1000>;
++	};
++
++	apcldmaout_ao@10014400 {
++		compatible = "mediatek,apcldmaout_ao";
++		reg = <0x00 0x10014400 0x00 0x1000>;
++	};
++
++	apcldmamisc_ao@10014800 {
++		compatible = "mediatek,apcldmamisc_ao";
++		reg = <0x00 0x10014800 0x00 0x1000>;
++	};
++
++	devapc_mpu_ao@10015000 {
++		compatible = "mediatek,devapc_mpu_ao";
++		reg = <0x00 0x10015000 0x00 0x1000>;
++	};
++
++	aes_top0@10016000 {
++		compatible = "mediatek,aes_top0";
++		reg = <0x00 0x10016000 0x00 0x1000>;
++	};
++
++	sys_timer@10017000 {
++		compatible = "mediatek,sys_timer";
++		reg = <0x00 0x10017000 0x00 0x1000>;
++		reg-names = "sys_timer_base";
++		interrupts = <0x00 0xca 0x04>;
++	};
++
++	modem_temp_share@10018000 {
++		compatible = "mediatek,modem_temp_share";
++		reg = <0x00 0x10018000 0x00 0x1000>;
++	};
++
++	mbist_ao@10013000 {
++		compatible = "mediatek,mbist_ao";
++		reg = <0x00 0x10013000 0x00 0x1000>;
++	};
++
++	security_ao@1001a000 {
++		compatible = "mediatek,security_ao";
++		reg = <0x00 0x1001a000 0x00 0x1000>;
++	};
++
++	topckgen_ao@1001b000 {
++		compatible = "mediatek,topckgen_ao";
++		reg = <0x00 0x1001b000 0x00 0x1000>;
++	};
++
++	scp@10500000 {
++		compatible = "mediatek,scp";
++		status = "okay";
++		reg = <0x00 0x10500000 0x00 0x80000 0x00 0x105c0000 0x00 0x3000 0x00 0x105c4000 0x00 0x1000 0x00 0x105d4000 0x00 0x6000>;
++		interrupts = <0x00 0xae 0x04>;
++		phandle = <0x93>;
++	};
++
++	scp_cfgreg@105c0000 {
++		compatible = "mediatek,scp_cfgreg";
++		reg = <0x00 0x105c0000 0x00 0x1000>;
++	};
++
++	scp_mad@105c1000 {
++		compatible = "mediatek,scp_mad";
++		reg = <0x00 0x105c1000 0x00 0x1000>;
++	};
++
++	scp_intc@105c2000 {
++		compatible = "mediatek,scp_intc";
++		reg = <0x00 0x105c2000 0x00 0x1000>;
++	};
++
++	scp_timer@105c3000 {
++		compatible = "mediatek,scp_timer";
++		reg = <0x00 0x105c3000 0x00 0x1000>;
++	};
++
++	scp_clk_ctrl@105c4000 {
++		compatible = "mediatek,scp_clk_ctrl";
++		reg = <0x00 0x105c4000 0x00 0x1000>;
++	};
++
++	scp_i2c0@105c5000 {
++		compatible = "mediatek,scp_i2c0";
++		reg = <0x00 0x105c5000 0x00 0x1000>;
++	};
++
++	scp_i2c1@105c6000 {
++		compatible = "mediatek,scp_i2c1";
++		reg = <0x00 0x105c6000 0x00 0x1000>;
++	};
++
++	scp_i2c2@105c7000 {
++		compatible = "mediatek,scp_i2c2";
++		reg = <0x00 0x105c7000 0x00 0x1000>;
++	};
++
++	scp_gpio@105c8000 {
++		compatible = "mediatek,scp_gpio";
++		reg = <0x00 0x105c8000 0x00 0x1000>;
++	};
++
++	scp_uart@105c9000 {
++		compatible = "mediatek,scp_uart";
++		reg = <0x00 0x105c9000 0x00 0x1000>;
++	};
++
++	scp_cirq_eint@105ca000 {
++		compatible = "mediatek,scp_cirq_eint";
++		reg = <0x00 0x105ca000 0x00 0x1000>;
++	};
++
++	scp_dma@105cd000 {
++		compatible = "mediatek,scp_dma";
++		reg = <0x00 0x105cd000 0x00 0x1000>;
++	};
++
++	scp_uart1@105ce000 {
++		compatible = "mediatek,scp_uart1";
++		reg = <0x00 0x105ce000 0x00 0x1000>;
++	};
++
++	scp_spi0@105cf000 {
++		compatible = "mediatek,scp_spi0";
++		reg = <0x00 0x105cf000 0x00 0x1000>;
++	};
++
++	scp_spi1@105d0000 {
++		compatible = "mediatek,scp_spi1";
++		reg = <0x00 0x105d0000 0x00 0x1000>;
++	};
++
++	scp_spi2@105d1000 {
++		compatible = "mediatek,scp_spi2";
++		reg = <0x00 0x105d1000 0x00 0x1000>;
++	};
++
++	dbgapb@0d000000 {
++		compatible = "mediatek,dbgapb";
++		reg = <0x00 0xd000000 0x00 0x1000>;
++	};
++
++	mcucfg@0c530000 {
++		compatible = "mediatek,mcucfg";
++		reg = <0x00 0xc530000 0x00 0x1000>;
++		interrupts = <0x00 0x00 0x08>;
++	};
++
++	mp0_cpucfg@0c530000 {
++		compatible = "mediatek,mp0_cpucfg";
++		reg = <0x00 0xc530000 0x00 0x1000>;
++	};
++
++	mp1_cpucfg@0c530200 {
++		compatible = "mediatek,mp1_cpucfg";
++		reg = <0x00 0xc530200 0x00 0x1000>;
++	};
++
++	mcu_misccfg@0c530400 {
++		compatible = "mediatek,mcu_misccfg";
++		reg = <0x00 0xc530400 0x00 0x1000>;
++	};
++
++	mcu_misc1cfg@0c530800 {
++		compatible = "mediatek,mcu_misc1cfg";
++		reg = <0x00 0xc530800 0x00 0x1000>;
++	};
++
++	mp2_ca15m_config@0c532000 {
++		compatible = "mediatek,mp2_ca15m_config";
++		reg = <0x00 0xc532000 0x00 0x1000>;
++	};
++
++	mcucfg_mp0_counter@0c530000 {
++		compatible = "mediatek,mcucfg_mp0_counter";
++		reg = <0x00 0xc530000 0x00 0x2000>;
++	};
++
++	mcucfg_mp2_counter@0c532000 {
++		compatible = "mediatek,mcucfg_mp2_counter";
++		reg = <0x00 0xc532000 0x00 0x1000>;
++	};
++
++	infracfg@1020e000 {
++		compatible = "mediatek,infracfg";
++		reg = <0x00 0x1020e000 0x00 0x1000>;
++	};
++
++	sramrom@10214000 {
++		compatible = "mediatek,sramrom";
++		reg = <0x00 0x10214000 0x00 0x1000>;
++	};
++
++	emi@10219000 {
++		compatible = "mediatek,emi";
++		reg = <0x00 0x10219000 0x00 0x1000 0x00 0x10226000 0x00 0x1000 0x00 0x1022d000 0x00 0x1000 0x00 0x10235000 0x00 0x1000>;
++		interrupts = <0x00 0x93 0x08 0x00 0x94 0x04 0x00 0x9b 0x04>;
++	};
++
++	sys_cirq@10204000 {
++		compatible = "mediatek,sys_cirq";
++		reg = <0x00 0x10204000 0x00 0x1000>;
++		mediatek,cirq_num = <0xe7>;
++		mediatek,spi_start_offset = <0x48>;
++		interrupts = <0x00 0x12f 0x08>;
++	};
++
++	m4u@10205000 {
++		cell-index = <0x00>;
++		compatible = "mediatek,m4u";
++		reg = <0x00 0x10205000 0x00 0x1000>;
++		interrupts = <0x00 0xa6 0x08>;
++	};
++
++	devapc@10207000 {
++		compatible = "mediatek,devapc";
++		reg = <0x00 0x10207000 0x00 0x1000 0x00 0x1000e000 0x00 0x1000>;
++		interrupts = <0x00 0x91 0x08>;
++		clocks = <0x15 0x2d>;
++		clock-names = "devapc-infra-clock";
++	};
++
++	bus_dbg@10208000 {
++		compatible = "mediatek,bus_dbg-v2";
++		reg = <0x00 0x10208000 0x00 0x1000>;
++		interrupts = <0x00 0x90 0x08>;
++	};
++
++	ap_ccif0@10209000 {
++		compatible = "mediatek,ap_ccif0";
++		reg = <0x00 0x10209000 0x00 0x1000>;
++		interrupts = <0x00 0x97 0x08>;
++	};
++
++	md_ccif0@1020a000 {
++		compatible = "mediatek,md_ccif0";
++		reg = <0x00 0x1020a000 0x00 0x1000>;
++	};
++
++	ap_ccif1@1020b000 {
++		compatible = "mediatek,ap_ccif1";
++		reg = <0x00 0x1020b000 0x00 0x1000>;
++		interrupts = <0x00 0x99 0x08>;
++	};
++
++	md_ccif1@1020c000 {
++		compatible = "mediatek,md_ccif1";
++		reg = <0x00 0x1020c000 0x00 0x1000>;
++	};
++
++	ap_ccif2@1023c000 {
++		compatible = "mediatek,ap_ccif2";
++		reg = <0x00 0x1023c000 0x00 0x1000>;
++		interrupts = <0x00 0x9c 0x08>;
++	};
++
++	md_ccif2@1023d000 {
++		compatible = "mediatek,md_ccif2";
++		reg = <0x00 0x1023d000 0x00 0x1000>;
++	};
++
++	ap_ccif3@1023e000 {
++		compatible = "mediatek,ap_ccif3";
++		reg = <0x00 0x1023e000 0x00 0x1000>;
++		interrupts = <0x00 0x9d 0x08>;
++	};
++
++	md_ccif3@1023f000 {
++		compatible = "mediatek,md_ccif3";
++		reg = <0x00 0x1023f000 0x00 0x1000>;
++	};
++
++	infra_mbist@1020d000 {
++		compatible = "mediatek,infra_mbist";
++		reg = <0x00 0x1020d000 0x00 0x1000>;
++	};
++
++	hwrng {
++		compatible = "mediatek,mt67xx-rng";
++		phandle = <0x94>;
++	};
++
++	dxcc_sec@10210000 {
++		compatible = "mediatek,dxcc_sec";
++		reg = <0x00 0x10210000 0x00 0x1000>;
++		interrupts = <0x00 0xaa 0x04>;
++	};
++
++	smi_common_ao@10211000 {
++		compatible = "mediatek,smi_common_ao";
++		reg = <0x00 0x10211000 0x00 0x1000>;
++	};
++
++	cq_dma@10212000 {
++		compatible = "mediatek,mt-cqdma-v1";
++		reg = <0x00 0x10212000 0x00 0x80 0x00 0x10212080 0x00 0x80 0x00 0x10212100 0x00 0x80>;
++		interrupts = <0x00 0x73 0x08 0x00 0x74 0x08 0x00 0x75 0x08>;
++		nr_channel = <0x03>;
++		clocks = <0x15 0x4e>;
++		clock-names = "cqdma";
++	};
++
++	wifi@180f0000 {
++		compatible = "mediatek,wifi";
++		reg = <0x00 0x180f0000 0x00 0x1100 0x00 0x10212180 0x00 0x6c 0x00 0x10001000 0x00 0x1000 0x00 0x180e0000 0x00 0x70>;
++		interrupts = <0x00 0x122 0x08 0x00 0x76 0x08>;
++		/*
++		 * HIF DMA clock. The index belongs to the clock provider that
++		 * actually binds here: infracfg_ao@10001000 is declared
++		 * "mediatek,mt6765-infracfg", so clk-mt6765 answers the lookup and
++		 * this gate is CLK_IFR_CQ_DMA = 49 in dt-bindings/clock/
++		 * mt6765-clk.h. 78 - the value below in the vendor blob, and
++		 * CLK_INFRA_CQ_DMA in the mt6779 map - makes the kernel print
++		 * "of_clk_hw_onecell_get: invalid index 78" and the WLAN firmware
++		 * never reaches CONSYS ("Cannot get HIF DMA clock").
++		 */
++		clocks = <&infracfg_ao 49>;
++		clock-names = "wifi-dma";
++		hardware-values = <0x788 0xa5800 0xa5800>;
++		/*
++		 * No mediatek,nvram-file here on purpose. Tools/fdt_merge.js sets
++		 * it for boot/a3.dtb, but nothing in this tree reads it: the
++		 * vendored WLAN driver opens the NVRAM record it is handed by
++		 * a3wcn ("WR-BUF:NVRAM") and otherwise uses /mnt/vendor/nvdata,
++		 * and docs/wifi.md records WIFI_NVRAM/WIFI_CUSTOM as dead
++		 * properties from an older port. Adding it would only suggest a
++		 * wiring that does not exist.
++		 */
++		phandle = <0x95>;
++	};
++
++	mipi_tx0@11e50000 {
++		compatible = "mediatek,mt8183-mipi-tx";
++		reg = <0x00 0x11e50000 0x00 0x1000>;
++	};
++
++	mipi_tx1@10216000 {
++		compatible = "mediatek,mipi_tx1";
++		reg = <0x00 0x10216000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi0a@11c80000 {
++		compatible = "mediatek,mipi_rx_ana_csi0a";
++		reg = <0x00 0x11c80000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi0b@11c81000 {
++		compatible = "mediatek,mipi_rx_ana_csi0b";
++		reg = <0x00 0x11c81000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi1a@11c82000 {
++		compatible = "mediatek,mipi_rx_ana_csi1a";
++		reg = <0x00 0x11c82000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi1b@11c83000 {
++		compatible = "mediatek,mipi_rx_ana_csi1b";
++		reg = <0x00 0x11c83000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi2a@11c84000 {
++		compatible = "mediatek,mipi_rx_ana_csi2a";
++		reg = <0x00 0x11c84000 0x00 0x1000>;
++	};
++
++	mipi_rx_ana_csi2b@11c85000 {
++		compatible = "mediatek,mipi_rx_ana_csi2b";
++		reg = <0x00 0x11c85000 0x00 0x1000>;
++	};
++
++	gcpu_rsa@1021a000 {
++		compatible = "mediatek,gcpu_rsa";
++		reg = <0x00 0x1021a000 0x00 0x1000>;
++	};
++
++	apcldmain@1021b000 {
++		compatible = "mediatek,apcldmain";
++		reg = <0x00 0x1021b000 0x00 0x1000>;
++	};
++
++	apcldmaout@1021b400 {
++		compatible = "mediatek,apcldmaout";
++		reg = <0x00 0x1021b400 0x00 0x1000>;
++	};
++
++	apcldmamisc@1021b800 {
++		compatible = "mediatek,apcldmamisc";
++		reg = <0x00 0x1021b800 0x00 0x1000>;
++		interrupts = <0x00 0xad 0x04>;
++	};
++
++	mdcldmain@1021c000 {
++		compatible = "mediatek,mdcldmain";
++		reg = <0x00 0x1021c000 0x00 0x1000>;
++	};
++
++	mdcldmaout@1021c400 {
++		compatible = "mediatek,mdcldmaout";
++		reg = <0x00 0x1021c400 0x00 0x1000>;
++	};
++
++	mdcldmamisc@1021c800 {
++		compatible = "mediatek,mdcldmamisc";
++		reg = <0x00 0x1021c800 0x00 0x1000>;
++	};
++
++	infra_md@1021d000 {
++		compatible = "mediatek,infra_md";
++		reg = <0x00 0x1021d000 0x00 0x1000>;
++	};
++
++	mdcldma@10014000 {
++		compatible = "mediatek,mdcldma";
++		reg = <0x00 0x10014000 0x00 0x1000 0x00 0x1021b000 0x00 0x1000 0x00 0x10209000 0x00 0x1000 0x00 0x1020a000 0x00 0x1000>;
++		interrupts = <0x00 0xad 0x04 0x00 0x97 0x08 0x00 0x98 0x08 0x00 0x11b 0x02>;
++		mediatek,md_id = <0x00>;
++		mediatek,cldma_capability = <0x06>;
++		clocks = <0x2e 0x01 0x15 0x37 0x15 0x2e 0x15 0x31 0x15 0x26 0x15 0x27 0x15 0x5d 0x15 0x5e>;
++		clock-names = "scp-sys-md1-main\0infra-cldma-bclk\0infra-ccif-ap\0infra-ccif-md\0infra-ccif1-ap\0infra-ccif1-md\0infra-ccif2-ap\0infra-ccif2-md";
++		phandle = <0x2a>;
++	};
++
++	infra_md_cfg@1021d000 {
++		compatible = "mediatek,infra_md_cfg";
++		reg = <0x00 0x1021d000 0x00 0x1000>;
++	};
++
++	bpi_bsi_slv0@1021e000 {
++		compatible = "mediatek,bpi_bsi_slv0";
++		reg = <0x00 0x1021e000 0x00 0x1000>;
++	};
++
++	bpi_bsi_slv1@1021f000 {
++		compatible = "mediatek,bpi_bsi_slv1";
++		reg = <0x00 0x1021f000 0x00 0x1000>;
++	};
++
++	bpi_bsi_slv2@10225000 {
++		compatible = "mediatek,bpi_bsi_slv2";
++		reg = <0x00 0x10225000 0x00 0x1000>;
++	};
++
++	dvfsp@10227000 {
++		compatible = "mediatek,dvfsp";
++		reg = <0x00 0x10227000 0x00 0x1000>;
++		interrupts = <0x00 0xab 0x08>;
++	};
++
++	dvfsp@0011bc00 {
++		compatible = "mediatek,mt6771-dvfsp";
++		reg = <0x00 0x11bc00 0x00 0x1400 0x00 0x11bc00 0x00 0x1400>;
++	};
++
++	mcdi@0011b000 {
++		compatible = "mediatek,mt6771-mcdi";
++		reg = <0x00 0x11b000 0x00 0x800>;
++	};
++
++	dramc@1022a000 {
++		compatible = "mediatek,dramc";
++		reg = <0x00 0x1022a000 0x00 0x2000 0x00 0x10232000 0x00 0x2000 0x00 0x1022c000 0x00 0x1000 0x00 0x10234000 0x00 0x1000 0x00 0x10228000 0x00 0x2000 0x00 0x10230000 0x00 0x2000 0x00 0x1022e000 0x00 0x1000 0x00 0x10236000 0x00 0x1000>;
++	};
++
++	fmem_smi@10238000 {
++		compatible = "mediatek,fmem_smi";
++		reg = <0x00 0x10238000 0x00 0x1000>;
++	};
++
++	gce@10238000 {
++		compatible = "mediatek,gce";
++		reg = <0x00 0x10238000 0x00 0x4000>;
++		interrupts = <0x00 0xa2 0x08 0x00 0xa3 0x08>;
++		disp_mutex_reg = <0x14016000 0x1000>;
++		g3d_config_base = <0x13000000 0x00 0xffff0000>;
++		mmsys_config_base = <0x14000000 0x01 0xffff0000>;
++		disp_dither_base = <0x14010000 0x02 0xffff0000>;
++		mm_na_base = <0x14020000 0x03 0xffff0000>;
++		imgsys_base = <0x15020000 0x04 0xffff0000>;
++		vdec_gcon_base = <0x18800000 0x05 0xffff0000>;
++		venc_gcon_base = <0x18810000 0x06 0xffff0000>;
++		conn_peri_base = <0x18820000 0x07 0xffff0000>;
++		topckgen_base = <0x18830000 0x08 0xffff0000>;
++		kp_base = <0x18840000 0x09 0xffff0000>;
++		scp_sram_base = <0x10000000 0x0a 0xffff0000>;
++		infra_na3_base = <0x10010000 0x0b 0xffff0000>;
++		infra_na4_base = <0x10020000 0x0c 0xffff0000>;
++		scp_base = <0x10030000 0x0d 0xffff0000>;
++		mcucfg_base = <0x10040000 0x0e 0xffff0000>;
++		gcpu_base = <0x10050000 0x0f 0xffff0000>;
++		usb0_base = <0x10200000 0x10 0xffff0000>;
++		usb_sif_base = <0x10280000 0x11 0xffff0000>;
++		audio_base = <0x17000000 0x12 0xffff0000>;
++		vdec_base = <0x17010000 0x13 0xffff0000>;
++		msdc2_base = <0x17020000 0x14 0xffff0000>;
++		vdec1_base = <0x17030000 0x15 0xffff0000>;
++		msdc3_base = <0x18000000 0x16 0xffff0000>;
++		ap_dma_base = <0x18010000 0x17 0xffff0000>;
++		gce_base = <0x18020000 0x18 0xffff0000>;
++		vdec2_base = <0x18040000 0x19 0xffff0000>;
++		vdec3_base = <0x18050000 0x1a 0xffff0000>;
++		camsys_base = <0x18080000 0x1b 0xffff0000>;
++		camsys1_base = <0x180a0000 0x1c 0xffff0000>;
++		camsys2_base = <0x180b0000 0x1d 0xffff0000>;
++		pwm_sw_base = <0x11000000 0x63 0xffff0000>;
++		mipitx0_base = <0x11e50000 0x63 0xffff0000>;
++		disp_rdma0_sof = <0x00>;
++		disp_rdma1_sof = <0x01>;
++		mdp_rdma0_sof = <0x02>;
++		mdp_rsz0_sof = <0x04>;
++		mdp_rsz1_sof = <0x05>;
++		mdp_tdshp_sof = <0x06>;
++		mdp_wrot0_sof = <0x07>;
++		mdp_wdma_sof = <0x08>;
++		disp_ovl0_sof = <0x09>;
++		disp_2l_ovl0_sof = <0x0a>;
++		disp_2l_ovl1_sof = <0x0b>;
++		disp_wdma0_sof = <0x0c>;
++		disp_color0_sof = <0x0d>;
++		disp_ccorr0_sof = <0x0e>;
++		disp_aal0_sof = <0x0f>;
++		disp_gamma0_sof = <0x10>;
++		disp_dither0_sof = <0x11>;
++		disp_pwm0_sof = <0x12>;
++		disp_dsi0_sof = <0x13>;
++		disp_dpi0_sof = <0x14>;
++		disp_rsz0_sof = <0x16>;
++		mdp_aal_sof = <0x17>;
++		mdp_ccorr_sof = <0x18>;
++		disp_dbi0_sof = <0x19>;
++		disp_rdma0_frame_done = <0x1a>;
++		disp_rdma1_frame_done = <0x1b>;
++		mdp_rdma0_frame_done = <0x1c>;
++		mdp_rsz0_frame_done = <0x1e>;
++		mdp_rsz1_frame_done = <0x1f>;
++		mdp_tdshp_frame_done = <0x20>;
++		mdp_wrot0_write_frame_done = <0x21>;
++		mdp_wdma_frame_done = <0x22>;
++		disp_ovl0_frame_done = <0x23>;
++		disp_2l_ovl0_frame_done = <0x24>;
++		disp_2l_ovl1_frame_done = <0x25>;
++		disp_wdma0_frame_done = <0x26>;
++		disp_color0_frame_done = <0x27>;
++		disp_ccorr0_frame_done = <0x28>;
++		disp_aal0_frame_done = <0x29>;
++		disp_gamma0_frame_done = <0x2a>;
++		disp_dither0_frame_done = <0x2b>;
++		disp_dsi0_frame_done = <0x2c>;
++		disp_dpi0_frame_done = <0x2d>;
++		disp_rsz0_frame_done = <0x2f>;
++		mdp_aal_frame_done = <0x30>;
++		mdp_ccorr_frame_done = <0x31>;
++		disp_dbi0_frame_done = <0x32>;
++		stream_done_0 = <0x82>;
++		stream_done_1 = <0x83>;
++		stream_done_2 = <0x84>;
++		stream_done_3 = <0x85>;
++		stream_done_4 = <0x86>;
++		stream_done_5 = <0x87>;
++		stream_done_6 = <0x88>;
++		stream_done_7 = <0x89>;
++		stream_done_8 = <0x8a>;
++		stream_done_9 = <0x8b>;
++		stream_done_10 = <0x8c>;
++		stream_done_11 = <0x8d>;
++		buf_underrun_event_0 = <0x8e>;
++		buf_underrun_event_1 = <0x8f>;
++		dsi0_te_event = <0x90>;
++		dsi0_irq_event = <0x91>;
++		dsi0_done_event = <0x92>;
++		disp_wdma0_rst_done = <0x96>;
++		mdp_wdma_rst_done = <0x97>;
++		mdp_wrot0_rst_done = <0x98>;
++		mdp_rdma0_rst_done = <0x9a>;
++		disp_ovl0_frame_rst_done_pusle = <0x9b>;
++		disp_ovl0_2l_frame_rst_done_pusle = <0x9c>;
++		disp_ovl1_2l_frame_rst_done_pusle = <0x9d>;
++		dip_cq_thread0_frame_done = <0x101>;
++		dip_cq_thread1_frame_done = <0x102>;
++		dip_cq_thread2_frame_done = <0x103>;
++		dip_cq_thread3_frame_done = <0x104>;
++		dip_cq_thread4_frame_done = <0x105>;
++		dip_cq_thread5_frame_done = <0x106>;
++		dip_cq_thread6_frame_done = <0x107>;
++		dip_cq_thread7_frame_done = <0x108>;
++		dip_cq_thread8_frame_done = <0x109>;
++		dip_cq_thread9_frame_done = <0x10a>;
++		dip_cq_thread10_frame_done = <0x10b>;
++		dip_cq_thread11_frame_done = <0x10c>;
++		dip_cq_thread12_frame_done = <0x10d>;
++		dip_cq_thread13_frame_done = <0x10e>;
++		dip_cq_thread14_frame_done = <0x10f>;
++		dip_cq_thread15_frame_done = <0x110>;
++		dip_cq_thread16_frame_done = <0x111>;
++		dip_cq_thread17_frame_done = <0x112>;
++		dip_cq_thread18_frame_done = <0x113>;
++		amd_frame_done = <0x114>;
++		dve_frame_done = <0x115>;
++		wmf_frame_done = <0x116>;
++		rsc_frame_done = <0x117>;
++		mfb_done = <0x118>;
++		wpe_a_frame_done = <0x119>;
++		wpe_b_frame_done = <0x11a>;
++		occ_done = <0x11b>;
++		venc_done = <0x121>;
++		jpgenc_done = <0x122>;
++		jpgdec_done = <0x123>;
++		venc_mb_done = <0x124>;
++		venc_128byte_cnt_done = <0x125>;
++		isp_frame_done_a = <0x141>;
++		isp_frame_done_b = <0x142>;
++		camsv_0_pass1_done = <0x143>;
++		camsv_1_pass1_done = <0x144>;
++		camsv_2_pass1_done = <0x145>;
++		tsf_done = <0x146>;
++		seninf_0_fifo_full = <0x147>;
++		seninf_1_fifo_full = <0x148>;
++		seninf_2_fifo_full = <0x149>;
++		seninf_3_fifo_full = <0x14a>;
++		seninf_4_fifo_full = <0x14b>;
++		seninf_5_fifo_full = <0x14c>;
++		seninf_6_fifo_full = <0x14d>;
++		seninf_7_fifo_full = <0x14e>;
++		ipu_done_0 = <0x161>;
++		ipu_done_1 = <0x162>;
++		ipu_done_2 = <0x163>;
++		ipu_done_3 = <0x164>;
++		ipu_done_1_0 = <0x181>;
++		ipu_done_1_1 = <0x182>;
++		ipu_done_1_2 = <0x183>;
++		ipu_done_1_3 = <0x184>;
++		max_prefetch_cnt = <0x04>;
++		prefetch_size = <0xa0 0x20 0x20 0x20>;
++		sram_size_cpr_64 = <0x88>;
++		mmsys_config = <0x2f>;
++		mm_mutex = <0x30>;
++		mdp_rdma0 = <0x31>;
++		mdp_rdma1 = <0x32>;
++		mdp_rsz0 = <0x33>;
++		mdp_rsz1 = <0x34>;
++		mdp_wrot0 = <0x35>;
++		mdp_wdma0 = <0x36>;
++		mdp_tdshp0 = <0x37>;
++		mdp_aal0 = <0x38>;
++		mdp_ccorr0 = <0x39>;
++		mdp_color0 = <0x3a>;
++		venc = <0x3b>;
++		msdc0 = <0x3c>;
++		audio = <0x3d>;
++		uart = <0x3e>;
++		smi_larb0 = <0x3f>;
++		sram_share_cnt = <0x01>;
++		sram_share_engine = <0x18>;
++		sram_share_event = <0x2c6>;
++		clocks = <0x15 0x09 0x15 0x19>;
++		clock-names = "GCE\0GCE_TIMER";
++		mediatek,mailbox-gce = <0x40>;
++		secure_thread = <0x08 0x0a>;
++		mboxes = <0x40 0x00 0x00 0x04 0x40 0x01 0x00 0x04 0x40 0x02 0x00 0x05 0x40 0x03 0x00 0x04 0x40 0x04 0x00 0x04 0x40 0x05 0x00 0x04 0x40 0x06 0x00 0x03 0x40 0x07 0xffffffff 0x02 0x40 0x08 0x00 0x01 0x40 0x09 0x00 0x01 0x40 0x0a 0x00 0x01 0x40 0x0b 0x00 0x01 0x40 0x0c 0x00 0x01 0x40 0x0d 0x00 0x01 0x40 0x0e 0x00 0x01 0x40 0x0f 0x00 0x01>;
++	};
++
++	gce_mbox@10238000 {
++		compatible = "mediatek,mailbox-gce";
++		reg = <0x00 0x10238000 0x00 0x1000>;
++		interrupts = <0x00 0xa2 0x08 0x00 0xa3 0x08>;
++		#mbox-cells = <0x03>;
++		#gce-event-cells = <0x01>;
++		#gce-subsys-cells = <0x02>;
++		clocks = <0x15 0x09 0x15 0x19>;
++		clock-names = "gce\0gce-timer";
++		phandle = <0x40>;
++	};
++
++	gic@1023a000 {
++		compatible = "mediatek,gic";
++		reg = <0x00 0x1023a000 0x00 0x1000>;
++	};
++
++	ap_dma@11000000 {
++		compatible = "mediatek,ap_dma";
++		reg = <0x00 0x11000000 0x00 0x1000>;
++		interrupts = <0x00 0x5e 0x08>;
++	};
++
++	auxadc@11001000 {
++		compatible = "mediatek,auxadc";
++		reg = <0x00 0x11001000 0x00 0x1000>;
++		interrupts = <0x00 0x4a 0x02>;
++		clocks = <0x15 0x24>;
++		clock-names = "auxadc-main";
++		phandle = <0x96>;
++	};
++
++	dma-controller@11000780 {
++		compatible = "mediatek,mt6577-uart-dma";
++		reg = <0x00 0x11000780 0x00 0x80 0x00 0x11000800 0x00 0x80 0x00 0x11000880 0x00 0x80 0x00 0x11000900 0x00 0x80 0x00 0x11000980 0x00 0x80 0x00 0x11000a00 0x00 0x80>;
++		interrupts = <0x00 0x6c 0x08 0x00 0x6d 0x08 0x00 0x6e 0x08 0x00 0x6f 0x08 0x00 0x70 0x08 0x00 0x71 0x08>;
++		clocks = <0x15 0x2b>;
++		clock-names = "apdma";
++		#dma-cells = <0x01>;
++		dma-bits = <0x22>;
++		phandle = <0x41>;
++	};
++
++	serial@11002000 {
++		compatible = "mediatek,mt6577-uart";
++		reg = <0x00 0x11002000 0x00 0x1000>;
++		interrupts = <0x00 0x5b 0x08>;
++		clocks = <0x2c 0x15 0x15>;
++		clock-names = "baud\0bus";
++		dmas = <0x41 0x00 0x41 0x01>;
++		dma-names = "tx\0rx";
++		phandle = <0x3e>;
++	};
++
++	serial@11003000 {
++		compatible = "mediatek,mt6577-uart";
++		reg = <0x00 0x11003000 0x00 0x1000>;
++		interrupts = <0x00 0x5c 0x08>;
++		clocks = <0x2c 0x15 0x16>;
++		clock-names = "baud\0bus";
++		dmas = <0x41 0x02 0x41 0x03>;
++		dma-names = "tx\0rx";
++		phandle = <0x97>;
++	};
++
++	serial@11004000 {
++		compatible = "mediatek,mt6577-uart";
++		reg = <0x00 0x11004000 0x00 0x1000>;
++		interrupts = <0x00 0x5d 0x08>;
++		clocks = <0x2c 0x15 0x17>;
++		clock-names = "baud\0bus";
++		dmas = <0x41 0x04 0x41 0x05>;
++		dma-names = "tx\0rx";
++		phandle = <0x98>;
++	};
++
++	i2c6@11005000 {
++		compatible = "mediatek,i2c6";
++		reg = <0x00 0x11005000 0x00 0x1000>;
++		interrupts = <0x00 0x57 0x08>;
++	};
++
++	pwm@11006000 {
++		compatible = "mediatek,pwm";
++		reg = <0x00 0x11006000 0x00 0x1000>;
++		interrupts = <0x00 0x4b 0x08>;
++		clocks = <0x15 0x10 0x15 0x11 0x15 0x12 0x15 0x13 0x15 0x0f 0x15 0x14>;
++		clock-names = "PWM1-main\0PWM2-main\0PWM3-main\0PWM4-main\0PWM-HCLK-main\0PWM-main";
++	};
++
++	spi0@1100a000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x1100a000 0x00 0x1000>;
++		interrupts = <0x00 0x78 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x1c>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x99>;
++	};
++
++	spi1@11010000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x11010000 0x00 0x1000>;
++		interrupts = <0x00 0x7c 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x39>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x9a>;
++	};
++
++	spi2@11012000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x11012000 0x00 0x1000>;
++		interrupts = <0x00 0x81 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x3c>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x9b>;
++	};
++
++	spi3@11013000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x11013000 0x00 0x1000>;
++		interrupts = <0x00 0x82 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x3d>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x9c>;
++	};
++
++	spi4@11018000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x11018000 0x00 0x1000>;
++		interrupts = <0x00 0x86 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x4c>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x9d>;
++	};
++
++	spi5@11019000 {
++		compatible = "mediatek,mt6765-spi";
++		mediatek,pad-select = <0x00>;
++		reg = <0x00 0x11019000 0x00 0x1000>;
++		interrupts = <0x00 0x87 0x08>;
++		clocks = <0x42 0x37 0x42 0x07 0x15 0x4d>;
++		clock-names = "parent-clk\0sel-clk\0spi-clk";
++		phandle = <0x9e>;
++	};
++
++	therm_ctrl@1100b000 {
++		compatible = "mediatek,therm_ctrl";
++		reg = <0x00 0x1100b000 0x00 0x1000>;
++		interrupts = <0x00 0x4c 0x08>;
++		clocks = <0x15 0x0a>;
++		clock-names = "therm-main";
++	};
++
++	eem_fsm@1100b000 {
++		compatible = "mediatek,eem_fsm";
++		reg = <0x00 0x1100b000 0x00 0x1000>;
++		interrupts = <0x00 0x7f 0x08>;
++	};
++
++	btif@1100c000 {
++		compatible = "mediatek,btif";
++		reg = <0x00 0x1100c000 0x00 0x1000 0x00 0x11000a80 0x00 0x80 0x00 0x11000b00 0x00 0x80>;
++		interrupts = <0x00 0x72 0x08 0x00 0x8b 0x08 0x00 0x8c 0x08>;
++		clocks = <0x15 0x1b 0x15 0x2b>;
++		clock-names = "btifc\0apdmac";
++	};
++
++
++	/*
++	 * The following nodes are byte-for-byte what the known-good DTB
++	 * (bb45ac3e, the one the 6.12 kernel boots with) carries and this file
++	 * lost when it was decompiled from an older stock DTB. They are the
++	 * bring-up wiring for the panel, the touch panel, the charger, the
++	 * battery cell and the GPU supply.
++	 */
++
++	/* LK's framebuffer; only useful with CONFIG_DRM_SIMPLEDRM. */
++	framebuffer@77440000 {
++		compatible = "simple-framebuffer";
++		reg = <0x00 0x77440000 0x00 0x1000000>;
++		width = <0x438>;
++		height = <0x8e8>;
++		stride = <0x1100>;
++		format = "a8r8g8b8";
++	};
++
++	regulator-mali {
++		compatible = "regulator-fixed";
++		regulator-name = "mali";
++		regulator-min-microvolt = <0xc3500>;
++		regulator-max-microvolt = <0xc3500>;
++		regulator-always-on;
++		phandle = <0x121>;
++	};
++
++	osc26m {
++		compatible = "fixed-clock";
++		#clock-cells = <0x00>;
++		clock-frequency = <0x18cba80>;
++		clock-output-names = "osc26m";
++		phandle = <0x126>;
++	};
++
++	i2c5-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0x00>;
++		clock-frequency = <0x18cba80>;
++		clock-output-names = "a3_i2c5_clk";
++		phandle = <0xd5>;
++	};
++
++	/*
++	 * Charger bus, bit-banged on the i2c5 pins (GPIO48 SCL / GPIO49 SDA,
++	 * both active low in the gpio specifier). BQ24190 at 0x6b - this is the
++	 * part the 6.12 port talked to, not the bq25890h the vendor board file
++	 * mentions for other variants.
++	 */
++	i2c-gpio {
++		compatible = "i2c-gpio";
++		scl-gpios = <0x1b 0x30 0x02>;
++		sda-gpios = <0x1b 0x31 0x02>;
++		i2c-gpio,delay-us = <0x05>;
++		#address-cells = <0x01>;
++		#size-cells = <0x00>;
++		status = "okay";
++
++		charger@6b {
++			compatible = "ti,bq24190";
++			reg = <0x6b>;
++			ti,system-minimum-microvolt = <0x33e140>;
++			omit-battery-class;
++			status = "okay";
++		};
++	};
++
++	/* Touch bus, bit-banged on the i2c0 pins (GPIO82 SDA / GPIO83 SCL). */
++	i2c-touch {
++		compatible = "i2c-gpio";
++		#address-cells = <0x01>;
++		#size-cells = <0x00>;
++		sda-gpios = <0x1b 0x52 0x02>;
++		scl-gpios = <0x1b 0x53 0x02>;
++		i2c-gpio,delay-us = <0x01>;
++		status = "okay";
++
++		touch@62 {
++			compatible = "nova-nt36672";
++			reg = <0x62>;
++		};
++	};
++
++	consys@18070000 {
++		compatible = "mediatek,mt6771-consys";
++		reg = <0x00 0x18070000 0x00 0x1000 0x00 0x10007000 0x00 0x100 0x00 0x10001000 0x00 0x1000 0x00 0x10006000 0x00 0x1000>;
++		interrupts = <0x00 0x121 0x08 0x00 0x123 0x08>;
++		clocks = <0x2e 0x02>;
++		clock-names = "conn";
++		wifi_ant_swap_gpio = <0x1b 0x99 0x00>;
++		/* cosmo MT6771 CONSYS stack: EMI window, MCU reset and supplies */
++		memory-region = <&consys_mem>;
++		resets = <&watchdog 12>;
++		reset-names = "mcu";
++		/*
++		 * vendor-only, but not optional for this board's WLAN driver:
++		 * mtk_wcn_get_regmap() does of_parse_phandle(dev->of_node, "pmic",
++		 * 0) and keeps that regmap. Without the property the driver prints
++		 * "get pmic_node fail" and every PMIC register write is silently
++		 * skipped - including the VCN33 hardware-mode switch (0x418[14])
++		 * that hands the rail to SPM, the difference between the CONN power
++		 * ack asserting and the TOP2/A-die ack never doing so.
++		 * Tools/fdt_merge.js adds the same property to boot/a3.dtb.
++		 */
++		pmic = <&mt6358_pmic>;
++		vcn18-supply = <&vcn18_reg>;
++		vcn28-supply = <&vcn28_reg>;
++		vcn33-supply = <&vcn33_reg>;
++		phandle = <0x29>;
++	};
++
++	irtx@1100d000 {
++		compatible = "mediatek,irtx";
++		reg = <0x00 0x1100d000 0x00 0x1000>;
++	};
++
++	irtx_pwm {
++		compatible = "mediatek,irtx-pwm";
++		pwm_ch = <0x00>;
++		pwm_data_invert = <0x00>;
++		phandle = <0x9f>;
++	};
++
++	disp_pwm0@1100e000 {
++		compatible = "mediatek,disp_pwm0";
++		reg = <0x00 0x1100e000 0x00 0x1000>;
++		interrupts = <0x00 0x80 0x08>;
++	};
++
++	usb3@11200000 {
++		compatible = "mediatek,mtu3";
++		reg = <0x00 0x11201000 0x00 0x2e00 0x00 0x11203e00 0x00 0x100>;
++		reg-names = "mac\0ippc";
++		interrupts = <0x00 0x48 0x08>;
++		interrupt-names = "ssusb_mac";
++		dr_mode = "peripheral";
++		phandle = <0xa0>;
++		vusb33-supply = <0x100>;
++		phys = <0x43 0x03>;
++		phy-names = "port0_phy";
++		mediatek,u3p-dis-msk = <0x01>;
++	};
++
++	usb3_xhci@11200000 {
++		compatible = "mediatek,mt67xx-xhci";
++		reg = <0x00 0x11200000 0x00 0x1000>;
++		reg-names = "mac";
++		interrupts = <0x00 0x49 0x08>;
++		interrupt-names = "xhci";
++		clocks = <0x15 0x3e>;
++		clock-names = "sys_ck";
++		phandle = <0xa1>;
++	};
++
++	usb0phy@11f40000 {
++		compatible = "mediatek,generic-tphy-v2";
++		reg = <0x00 0x11f40000 0x00 0x10000>;
++		#address-cells = <0x01>;
++		#size-cells = <0x01>;
++		ranges = <0x00 0x00 0x11f40000 0x8000>;
++
++		usb-phy@0 {
++			reg = <0x00 0x700>;
++			#phy-cells = <0x01>;
++			phandle = <0x43>;
++		};
++	};
++
++	mediatek_phy_tuning {
++		phandle = <0xa2>;
++	};
++
++	extcon_usb {
++		compatible = "mediatek,extcon-usb";
++		phandle = <0x44>;
++	};
++
++	usb_boost_manager {
++		compatible = "mediatek,usb_boost";
++		boost_period = <0x1e>;
++		phandle = <0xa3>;
++	};
++
++	sia81xx@L {
++		compatible = "si,sia81xx";
++		si,sia81xx_type = "sia8108";
++		si,sia81xx_disable_pin = <0x01>;
++		timer_task_hdl = <0x00>;
++		channel_num = <0x00>;
++		owi_mode = <0x0a>;
++		en_x_filter = <0x01>;
++		en_dynamic_updata_vdd = <0x00>;
++		dynamic_updata_vdd_port = <0x02>;
++		phandle = <0x46>;
++	};
++
++	audio@11220000 {
++		compatible = "mediatek,audio\0syscon";
++		reg = <0x00 0x11220000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		mediatek,btcvsd_snd = <0x45>;
++		si,sia81xx-max-num = <0x01>;
++		si,sia81xx-aux-devs = <0x46>;
++		si,sia81xx-aux-devs-prefix = "SpkrLeft";
++		phandle = <0x3d>;
++	};
++
++	mt_soc_dl1_pcm@11220000 {
++		compatible = "mediatek,mt_soc_pcm_dl1";
++		reg = <0x00 0x11220000 0x00 0x1000>;
++		interrupts = <0x00 0xa1 0x08>;
++		clocks = <0x3d 0x09 0x3d 0x03 0x3d 0x02 0x3d 0x04 0x3d 0x0e 0x3d 0x08 0x3d 0x07 0x3d 0x05 0x3d 0x06 0x3d 0x01 0x2e 0x08 0x15 0x30 0x15 0x38 0x42 0x0c 0x42 0x0d 0x42 0x31 0x42 0x14 0x42 0x49 0x42 0x15 0x42 0x4d 0x42 0x1f 0x42 0x4c 0x42 0x20 0x42 0x50 0x2c>;
++		clock-names = "aud_afe_clk\0aud_dac_clk\0aud_dac_predis_clk\0aud_adc_clk\0aud_adc_adda6_clk\0aud_apll22m_clk\0aud_apll24m_clk\0aud_apll1_tuner_clk\0aud_apll2_tuner_clk\0aud_tml_clk\0scp_sys_audio\0aud_infra_clk\0mtkaif_26m_clk\0top_mux_audio\0top_mux_audio_int\0top_syspll_d2_d4\0top_mux_aud_1\0top_apll1_ck\0top_mux_aud_2\0top_apll2_ck\0top_mux_aud_eng1\0top_apll1_d8\0top_mux_aud_eng2\0top_apll2_d8\0top_clk26m_clk";
++		phandle = <0xa4>;
++	};
++
++	audio_sram@11221000 {
++		compatible = "mediatek,audio_sram";
++		reg = <0x00 0x11221000 0x00 0xc000>;
++	};
++
++	mtk-btcvsd-snd@18000000 {
++		compatible = "mediatek,mtk-btcvsd-snd";
++		reg = <0x00 0x18000000 0x00 0x1000 0x00 0x18080000 0x00 0x10000>;
++		interrupts = <0x00 0x120 0x08>;
++		mediatek,infracfg = <0x15>;
++		mediatek,offset = <0xf00 0x800 0xfd0 0xfd4 0xfd8>;
++		phandle = <0x45>;
++	};
++
++	ufshci@11270000 {
++		compatible = "mediatek,ufshci";
++		reg = <0x00 0x11270000 0x00 0x2300>;
++		interrupts = <0x00 0x50 0x08>;
++		clocks = <0x15 0x4f 0x15 0x3e 0x15 0x40 0x15 0x50>;
++		clock-names = "ufs0-clock\0ufs0-unipro-clk\0ufs0-mp-clk\0ufs0-aes-clk";
++		freq-table-hz = <0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
++		vcc-supply = <0x14>;
++		vcc-fixed-regulator;
++		lanes-per-direction = <0x01>;
++		mediatek,auto-hibern8-timer = <0x0a>;
++		mediatek,spm-level = <0x03>;
++		mediatek,rpm-enable = <0x01>;
++		mediatek,rpm-autosuspend-delay = <0x7d0>;
++		mediatek,rpm-level = <0x03>;
++		mediatek,spm_sw_mode;
++		phandle = <0xa5>;
++	};
++
++	ca9peri@10e00000 {
++		compatible = "mediatek,ca9peri";
++		reg = <0x00 0x10e00000 0x00 0x1000>;
++	};
++
++	l2c@10f00000 {
++		compatible = "mediatek,l2c";
++		reg = <0x00 0x10f00000 0x00 0x1000>;
++	};
++
++	efusec@11f10000 {
++		compatible = "mediatek,efusec";
++		reg = <0x00 0x11f10000 0x00 0x1000>;
++	};
++
++	ufs_mphy@11fa0000 {
++		compatible = "mediatek,ufs_mphy";
++		reg = <0x00 0x11fa0000 0x00 0xc000>;
++	};
++
++	mfgcfg@13000000 {
++		compatible = "mediatek,mfgcfg\0syscon";
++		reg = <0x00 0x13000000 0x00 0x1000 0x00 0x10001000 0x00 0x1000 0x00 0x10006000 0x00 0x1000 0x00 0x1020e000 0x00 0x1000 0x00 0xd000000 0x00 0xf0000>;
++		#clock-cells = <0x01>;
++		phandle = <0x47>;
++	};
++
++	mali@13040000 {
++		compatible = "mediatek,mali\0arm,mali-midgard\0arm,mali-bifrost";
++		reg = <0x00 0x13040000 0x00 0x4000>;
++		interrupts = <0x00 0x116 0x08 0x00 0x117 0x08 0x00 0x118 0x08>;
++		interrupt-names = "GPU\0MMU\0JOB";
++	};
++
++	gpufreq {
++		compatible = "mediatek,mt6771-gpufreq";
++		clocks = <0x42 0x04 0x42 0x61 0x2c 0x47 0x01 0x2e 0x07 0x2e 0x04 0x2e 0x0b 0x2e 0x0a 0x2e 0x0c>;
++		clock-names = "clk_mux\0clk_main_parent\0clk_sub_parent\0subsys_mfg_cg\0mtcmos_mfg_async\0mtcmos_mfg\0mtcmos_mfg_core0\0mtcmos_mfg_core1\0mtcmos_mfg_core2";
++	};
++
++	mali_tb@1307f000 {
++		compatible = "mediatek,mali_tb";
++		reg = <0x00 0x1307f000 0x00 0x1000>;
++	};
++
++	mfg_dfp_60@13020000 {
++		compatible = "mediatek,mfg_dfp_60";
++		reg = <0x00 0x13020000 0x00 0x1000>;
++		interrupts = <0x00 0x11a 0x08>;
++	};
++
++	mfg_tb@13ffef00 {
++		compatible = "mediatek,mfg_tb";
++		reg = <0x00 0x13ffef00 0x00 0x1000>;
++	};
++
++	mmsys_config@14000000 {
++		compatible = "mediatek,mt6765-mmsys\0syscon";
++		reg = <0x00 0x14000000 0x00 0x1000>;
++		interrupts = <0x00 0xef 0x08>;
++		#clock-cells = <0x01>;
++		clocks = <0x2f 0x0b 0x2f 0x25 0x2f 0x0c 0x2f 0x26>;
++		clock-names = "CAM_MDP_TX\0CAM_MDP_RX\0CAM_MDP2_TX\0CAM_MDP2_RX";
++		phandle = <0x2f>;
++	};
++
++	touch {
++		compatible = "mediatek,touch";
++		phandle = <0xa6>;
++	};
++
++	mtksmartpa {
++		compatible = "mediatek,mtksmartpa";
++		phandle = <0xa7>;
++	};
++
++	accdet {
++		compatible = "mediatek,pmic-accdet";
++		phandle = <0xa8>;
++	};
++
++	mt6358_gauge {
++		compatible = "mediatek,mt6358_gauge";
++		gauge_name = "gauge";
++		alias_name = "MT6358";
++	};
++
++	gauge_timer {
++		compatible = "mediatek,gauge_timer_service";
++	};
++
++	mdp_rdma0@14001000 {
++		compatible = "mediatek,mdp_rdma0";
++		reg = <0x00 0x14001000 0x00 0x1000>;
++		interrupts = <0x00 0xda 0x08>;
++		clocks = <0x2f 0x0d>;
++		clock-names = "MDP_RDMA0";
++		phandle = <0x31>;
++	};
++
++	mdp_rdma1@14002000 {
++		compatible = "mediatek,mdp_rdma1";
++		reg = <0x00 0x14002000 0x00 0x1000>;
++		interrupts = <0x00 0xdb 0x08>;
++		phandle = <0x32>;
++	};
++
++	mdp_rsz0@14003000 {
++		compatible = "mediatek,mdp_rsz0";
++		reg = <0x00 0x14003000 0x00 0x1000>;
++		interrupts = <0x00 0xdc 0x08>;
++		clocks = <0x2f 0x0f>;
++		clock-names = "MDP_RSZ0";
++		phandle = <0x33>;
++	};
++
++	mdp_rsz1@14004000 {
++		compatible = "mediatek,mdp_rsz1";
++		reg = <0x00 0x14004000 0x00 0x1000>;
++		interrupts = <0x00 0xdd 0x08>;
++		clocks = <0x2f 0x10>;
++		clock-names = "MDP_RSZ1";
++		phandle = <0x34>;
++	};
++
++	mdp_wrot0@14005000 {
++		compatible = "mediatek,mdp_wrot0";
++		reg = <0x00 0x14005000 0x00 0x1000>;
++		interrupts = <0x00 0xdf 0x08>;
++		clocks = <0x2f 0x12>;
++		clock-names = "MDP_WROT0";
++		phandle = <0x35>;
++	};
++
++	mdp_wdma@14006000 {
++		compatible = "mediatek,mdp_wdma";
++		reg = <0x00 0x14006000 0x00 0x1000>;
++		interrupts = <0x00 0xe0 0x08>;
++		clocks = <0x2f 0x2a>;
++		clock-names = "MDP_WDMA";
++		phandle = <0x36>;
++	};
++
++	mdp_tdshp@14007000 {
++		compatible = "mediatek,mdp_tdshp";
++		reg = <0x00 0x14007000 0x00 0x1000>;
++		interrupts = <0x00 0xde 0x08>;
++		clocks = <0x2f 0x11>;
++		clock-names = "MDP_TDSHP";
++		phandle = <0x37>;
++	};
++
++	mtkfb@0 {
++		compatible = "mediatek,mtkfb";
++		phandle = <0xa9>;
++	};
++
++	dispsys {
++		compatible = "mediatek,dispsys";
++		clocks = <0x2e 0x03 0x2f 0x01 0x2f 0x02 0x2f 0x03 0x2f 0x04 0x2f 0x05 0x2f 0x14 0x2f 0x15 0x2f 0x16 0x2f 0x17 0x2f 0x18 0x2f 0x19 0x2f 0x1a 0x2f 0x1b 0x2f 0x1c 0x2f 0x1d 0x2f 0x1e 0x2f 0x20 0x2f 0x21 0x2f 0x22 0x2f 0x23 0x2f 0x2d 0x2f 0x2e 0x2f 0x27 0x2f 0x29 0x42 0x02 0x42 0x16 0x15 0x36 0x2c 0x42 0x43 0x42 0x44 0x42 0x5c 0x42 0x5d 0x42 0x5f 0x42 0x12 0x42 0x52 0x42 0x53 0x42 0x54 0x42 0x55 0x42 0x51>;
++		clock-names = "MMSYS_MTCMOS\0MMSYS_SMI_COMMON\0MMSYS_SMI_LARB0\0MMSYS_SMI_LARB1\0MMSYS_GALS_COMM0\0MMSYS_GALS_COMM1\0MMSYS_DISP_OVL0\0MMSYS_DISP_OVL0_2L\0MMSYS_DISP_OVL1_2L\0MMSYS_DISP_RDMA0\0MMSYS_DISP_RDMA1\0MMSYS_DISP_WDMA0\0MMSYS_DISP_COLOR0\0MMSYS_DISP_CCORR0\0MMSYS_DISP_AAL0\0MMSYS_DISP_GAMMA0\0MMSYS_DISP_DITHER0\0MMSYS_DSI0_MM_CK\0MMSYS_DSI0_IF_CK\0MMSYS_DPI_MM_CK\0MMSYS_DPI_IF_CK\0MMSYS_DBI_MM_CK\0MMSYS_DBI_IF_CK\0MMSYS_26M\0MMSYS_DISP_RSZ\0TOP_MUX_MM\0TOP_MUX_DISP_PWM\0DISP_PWM\0TOP_26M\0TOP_UNIVPLL_D3_D2\0TOP_UNIVPLL_D3_D4\0TOP_OSC_D2\0TOP_OSC_D4\0TOP_OSC_D16\0MUX_DPI0\0TVDPLL_D2\0TVDPLL_D4\0TVDPLL_D8\0TVDPLL_D16\0DPI_CK";
++	};
++
++	dsi_te {
++		compatible = "mediatek, DSI_TE-eint";
++		interrupt-parent = <0x1b>;
++		interrupts = <0x2c 0x04 0x2c 0x01>;
++		status = "okay";
++		phandle = <0xaa>;
++	};
++
++	mhl@0 {
++		compatible = "mediatek,extd_dev";
++		phandle = <0xab>;
++	};
++
++	disp_ovl0@14008000 {
++		compatible = "mediatek,mt8183-disp-ovl";
++		reg = <0x00 0x14008000 0x00 0x1000>;
++		interrupts = <0x00 0xe1 0x08>;
++	};
++
++	disp_ovl0_2l@14009000 {
++		compatible = "mediatek,mt8183-disp-ovl-2l";
++		reg = <0x00 0x14009000 0x00 0x1000>;
++		interrupts = <0x00 0xe2 0x08>;
++	};
++
++	disp_ovl1_2l@1400a000 {
++		compatible = "mediatek,disp_ovl1_2l";
++		reg = <0x00 0x1400a000 0x00 0x1000>;
++		interrupts = <0x00 0xe3 0x08>;
++	};
++
++	disp_rdma0@1400b000 {
++		compatible = "mediatek,mt8183-disp-rdma";
++		reg = <0x00 0x1400b000 0x00 0x1000>;
++		interrupts = <0x00 0xe4 0x08>;
++	};
++
++	disp_rdma1@1400c000 {
++		compatible = "mediatek,disp_rdma1";
++		reg = <0x00 0x1400c000 0x00 0x1000>;
++		interrupts = <0x00 0xe5 0x08>;
++	};
++
++	disp_wdma0@1400d000 {
++		compatible = "mediatek,disp_wdma0";
++		reg = <0x00 0x1400d000 0x00 0x1000>;
++		interrupts = <0x00 0xe6 0x08>;
++	};
++
++	disp_color0@1400e000 {
++		compatible = "mediatek,mt8173-disp-color";
++		reg = <0x00 0x1400e000 0x00 0x1000>;
++		interrupts = <0x00 0xe7 0x08>;
++		clocks = <0x2f 0x1a>;
++		clock-names = "MDP_COLOR";
++		phandle = <0x3a>;
++	};
++
++	disp_ccorr0@1400f000 {
++		compatible = "mediatek,mt8183-disp-ccorr";
++		reg = <0x00 0x1400f000 0x00 0x1000>;
++		interrupts = <0x00 0xe8 0x08>;
++	};
++
++	disp_aal0@14010000 {
++		compatible = "mediatek,mt8183-disp-aal";
++		reg = <0x00 0x14010000 0x00 0x1000>;
++		interrupts = <0x00 0xe9 0x08>;
++		aal_support = <0x01>;
++		phandle = <0xac>;
++	};
++
++	disp_gamma0@14011000 {
++		compatible = "mediatek,mt8183-disp-gamma";
++		reg = <0x00 0x14011000 0x00 0x1000>;
++		interrupts = <0x00 0xea 0x08>;
++	};
++
++	disp_dither0@14012000 {
++		compatible = "mediatek,mt8183-disp-dither";
++		reg = <0x00 0x14012000 0x00 0x1000>;
++		interrupts = <0x00 0xeb 0x08>;
++	};
++
++	disp_split@14013000 {
++		compatible = "mediatek,disp_split";
++		reg = <0x00 0x14013000 0x00 0x1000>;
++	};
++
++	/*
++	 * Display engines. Their compatibles are mt8183's, so mainline's mt8183
++	 * DSI/DRM bind them, the DRM component match completes against dsi0, and
++	 * - with no KMS client doing a modeset - the panel is switched off
++	 * mid-boot: the "black screen with backlight" symptom. Disabling the DSI
++	 * encoders breaks the component match, the DRM device never registers,
++	 * and simpledrm keeps LK's framebuffer on screen. Same workaround as
++	 * wireDisableDrm() in Tools/fdt_merge.js (its A3_KEEP_DRM=1 switch opts
++	 * back in when a real KMS client is wanted); remove these two status
++	 * properties here when the panel driver can actually be used.
++	 */
++	dsi0@14014000 {
++		compatible = "mediatek,mt8183-dsi";
++		reg = <0x00 0x14014000 0x00 0x1000>;
++		interrupts = <0x00 0xec 0x08>;
++		status = "disabled";
++	};
++
++	dpi0@14015000 {
++		compatible = "mediatek,dpi0";
++		reg = <0x00 0x14015000 0x00 0x1000>;
++		interrupts = <0x00 0xed 0x08>;
++	};
++
++	disp_mutex@14016000 {
++		compatible = "mediatek,mt8183-disp-mutex";
++		reg = <0x00 0x14016000 0x00 0x1000>;
++		interrupts = <0x00 0xd9 0x08>;
++		phandle = <0x30>;
++	};
++
++	smi_larb0@14017000 {
++		compatible = "mediatek,smi_larb0\0mediatek,smi_larb";
++		reg = <0x00 0x14017000 0x00 0x1000>;
++		interrupts = <0x00 0xf0 0x08>;
++		clocks = <0x2e 0x03 0x2f 0x02>;
++		clock-names = "mtcmos-mm\0mm-larb0";
++		mediatek,smi-id = <0x00>;
++		phandle = <0x3f>;
++	};
++
++	smi_common@14019000 {
++		compatible = "mediatek,smi_common";
++		reg = <0x00 0x14019000 0x00 0x1000>;
++		clocks = <0x2e 0x03 0x2f 0x04 0x2f 0x05 0x2f 0x01>;
++		clock-names = "mtcmos-mm\0smi-common-gals-comm0\0smi-common-gals-comm1\0smi-common";
++		mediatek,smi-id = <0x07>;
++		mmsys_config = <0x2f>;
++	};
++
++	mmdvfs_pmqos {
++		compatible = "mediatek,mmdvfs_pmqos";
++		mm_step0 = <0x1c2 0x01 0x00 0x06>;
++		mm_step1 = <0x138 0x01 0x00 0x07>;
++		cam_step0 = <0x222 0x01 0x01 0x03>;
++		cam_step1 = <0x16c 0x01 0x01 0x04>;
++		img_step0 = <0x20d 0x01 0x02 0x05>;
++		img_step1 = <0x16c 0x01 0x02 0x04>;
++		vopp_steps = <0x00 0x01>;
++		disp_freq = "mm_step0\0mm_step1";
++		mdp_freq = "mm_step0\0mm_step1";
++		cam_freq = "cam_step0\0cam_step1";
++		img_freq = "img_step0\0img_step1";
++		vdec_freq = "mm_step0\0mm_step1";
++		venc_freq = "mm_step0\0mm_step1";
++		clocks = <0x42 0x02 0x42 0x03 0x42 0x23 0x42 0x2c 0x42 0x2d 0x42 0x6f 0x42 0x70 0x42 0x40>;
++		clock-names = "mmdvfs_clk_mux_top_mm_sel\0mmdvfs_clk_mux_top_cam_sel\0mmdvfs_clk_mux_top_img_sel\0mmdvfs_clk_syspll_d2_ck\0mmdvfs_clk_syspll_d3_ck\0mmdvfs_clk_mmpll_d6_ck\0mmdvfs_clk_mmpll_d7_ck\0mmdvfs_clk_univpll_d2_d2_ck";
++	};
++
++	disp_rsz@1401a000 {
++		compatible = "mediatek,disp_rsz";
++		reg = <0x00 0x1401a000 0x00 0x1000>;
++		interrupts = <0x00 0xf1 0x08>;
++	};
++
++	mdp_aal@1401b000 {
++		compatible = "mediatek,mdp_aal";
++		reg = <0x00 0x1401b000 0x00 0x1000>;
++		interrupts = <0x00 0xf2 0x08>;
++		clocks = <0x2f 0x2b>;
++		clock-names = "MDP_AAL";
++		phandle = <0x38>;
++	};
++
++	mdp_ccorr@1401c000 {
++		compatible = "mediatek,mdp_ccorr";
++		reg = <0x00 0x1401c000 0x00 0x1000>;
++		interrupts = <0x00 0xf3 0x08>;
++		clocks = <0x2f 0x2c>;
++		clock-names = "MDP_CCORR";
++		phandle = <0x39>;
++	};
++
++	dbi@1401d000 {
++		compatible = "mediatek,dbi";
++		reg = <0x00 0x1401d000 0x00 0x1000>;
++		interrupts = <0x00 0xf4 0x08>;
++	};
++
++	i2c@1401e000 {
++		compatible = "mediatek,mt8183-i2c";
++		reg = <0x00 0x1401e000 0x00 0x1000>;
++	};
++
++	dsi1@1401f000 {
++		compatible = "mediatek,dsi1";
++		reg = <0x00 0x1401f000 0x00 0x1000>;
++		/* see the comment above dsi0@14014000 */
++		status = "disabled";
++	};
++
++	mdp_wrot1@14020000 {
++		compatible = "mediatek,mdp_wrot1";
++		reg = <0x00 0x14020000 0x00 0x1000>;
++	};
++
++	vdec_gcon@16000000 {
++		compatible = "mediatek,vdec_gcon\0syscon";
++		reg = <0x00 0x16000000 0x00 0x1000>;
++		clocks = <0x2e 0x03 0x2e 0x0d 0x2e 0x06 0x48 0x01 0x49 0x02>;
++		clock-names = "MT_SCP_SYS_DIS\0MT_SCP_SYS_VDE\0MT_SCP_SYS_VEN\0MT_CG_VDEC\0MT_CG_VENC";
++		#clock-cells = <0x01>;
++		phandle = <0x48>;
++	};
++
++	smi_larb1@16010000 {
++		compatible = "mediatek,smi_larb1\0mediatek,smi_larb";
++		reg = <0x00 0x16010000 0x00 0x1000>;
++		interrupts = <0x00 0x127 0x08>;
++		clocks = <0x2e 0x0d 0x48 0x02 0x48 0x01>;
++		clock-names = "mtcmos-vde\0vdec-larb1\0vdec-vdec";
++		mediatek,smi-id = <0x01>;
++	};
++
++	vdec@16020000 {
++		compatible = "mediatek,vdec";
++		reg = <0x00 0x16020000 0x00 0x10000>;
++		interrupts = <0x00 0xfa 0x08>;
++	};
++
++	vdtop@16020000 {
++		compatible = "mediatek,vdtop";
++		reg = <0x00 0x16020000 0x00 0x1000>;
++	};
++
++	vld@16021000 {
++		compatible = "mediatek,vld";
++		reg = <0x00 0x16021000 0x00 0x1000>;
++	};
++
++	vld_top@16021800 {
++		compatible = "mediatek,vld_top";
++		reg = <0x00 0x16021800 0x00 0x1000>;
++	};
++
++	mc@16022000 {
++		compatible = "mediatek,mc";
++		reg = <0x00 0x16022000 0x00 0x1000>;
++	};
++
++	avc_vld@16023000 {
++		compatible = "mediatek,avc_vld";
++		reg = <0x00 0x16023000 0x00 0x1000>;
++	};
++
++	avc_mv@16024000 {
++		compatible = "mediatek,avc_mv";
++		reg = <0x00 0x16024000 0x00 0x1000>;
++	};
++
++	vdec_pp@16025000 {
++		compatible = "mediatek,vdec_pp";
++		reg = <0x00 0x16025000 0x00 0x1000>;
++	};
++
++	hevc_vld@16028000 {
++		compatible = "mediatek,hevc_vld";
++		reg = <0x00 0x16028000 0x00 0x1000>;
++	};
++
++	vp8_vld@16026800 {
++		compatible = "mediatek,vp8_vld";
++		reg = <0x00 0x16026800 0x00 0x1000>;
++	};
++
++	vp6@16027000 {
++		compatible = "mediatek,vp6";
++		reg = <0x00 0x16027000 0x00 0x1000>;
++	};
++
++	vld2@16027800 {
++		compatible = "mediatek,vld2";
++		reg = <0x00 0x16027800 0x00 0x1000>;
++	};
++
++	mc_vmmu@16028000 {
++		compatible = "mediatek,mc_vmmu";
++		reg = <0x00 0x16028000 0x00 0x1000>;
++	};
++
++	pp_vmmu@16029000 {
++		compatible = "mediatek,pp_vmmu";
++		reg = <0x00 0x16029000 0x00 0x1000>;
++	};
++
++	venc_gcon@17000000 {
++		compatible = "mediatek,venc_gcon\0syscon";
++		reg = <0x00 0x17000000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0x49>;
++	};
++
++	smi_larb4@17010000 {
++		compatible = "mediatek,smi_larb4\0mediatek,smi_larb";
++		reg = <0x00 0x17010000 0x00 0x1000>;
++		interrupts = <0x00 0xf8 0x08>;
++		clocks = <0x2e 0x06 0x49 0x01 0x49 0x02 0x49 0x03>;
++		clock-names = "mtcmos-ven\0venc-larb4\0venc-venc\0venc-jpgenc";
++		mediatek,smi-id = <0x04>;
++	};
++
++	venc@17020000 {
++		compatible = "mediatek,venc";
++		reg = <0x00 0x17020000 0x00 0x1000>;
++		interrupts = <0x00 0xf7 0x08>;
++		phandle = <0x3b>;
++	};
++
++	venc_jpg@17030000 {
++		compatible = "mediatek,venc_jpg";
++		reg = <0x00 0x17030000 0x00 0x1000>;
++		interrupts = <0x00 0xf9 0x08>;
++		clocks = <0x49 0x03>;
++		clock-names = "MT_CG_VENC_JPGENC";
++	};
++
++	mbist@17040000 {
++		compatible = "mediatek,mbist";
++		reg = <0x00 0x17040000 0x00 0x1000>;
++	};
++
++	mjc_config@12000000 {
++		compatible = "mediatek,mjc_config";
++		reg = <0x00 0x12000000 0x00 0x1000>;
++	};
++
++	mjc_top@12001000 {
++		compatible = "mediatek,mjc_top";
++		reg = <0x00 0x12001000 0x00 0x1000>;
++	};
++
++	imgsys1_dfp@1502e000 {
++		compatible = "mediatek,imgsys1_dfp";
++		reg = <0x00 0x1502e000 0x00 0x1000>;
++	};
++
++	imgsys@15020000 {
++		compatible = "mediatek,imgsys\0syscon";
++		reg = <0x00 0x15020000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		clocks = <0x4a 0x0a 0x4a 0x08>;
++		clock-names = "DIP_CG_IMG_LARB5\0DIP_CG_IMG_DIP";
++		phandle = <0x4a>;
++	};
++
++	imgsyscq@15020000 {
++		compatible = "mediatek,imgsyscq";
++		reg = <0x00 0x15020000 0x00 0x10>;
++	};
++
++	smi_larb2@1502f000 {
++		compatible = "mediatek,smi_larb2\0mediatek,smi_larb";
++		reg = <0x00 0x1502f000 0x00 0x1000>;
++		interrupts = <0x00 0x107 0x08>;
++		clocks = <0x2e 0x05 0x2f 0x0a 0x4a 0x09>;
++		clock-names = "mtcmos-isp\0gals-ipu2mm\0img-larb2";
++		mediatek,smi-id = <0x02>;
++	};
++
++	smi_larb5@15021000 {
++		compatible = "mediatek,smi_larb5\0mediatek,smi_larb";
++		reg = <0x00 0x15021000 0x00 0x1000>;
++		interrupts = <0x00 0x10b 0x08>;
++		clocks = <0x2e 0x05 0x2f 0x08 0x4a 0x0a>;
++		clock-names = "mtcmos-isp\0gals-img2mm\0img-larb5";
++		mediatek,smi-id = <0x05>;
++	};
++
++	dip1@15022000 {
++		compatible = "mediatek,dip1";
++		reg = <0x00 0x15022000 0x00 0x6000>;
++		interrupts = <0x00 0x10c 0x08>;
++	};
++
++	dip2@15023000 {
++		compatible = "mediatek,dip2";
++		reg = <0x00 0x15023000 0x00 0x1000>;
++	};
++
++	dip3@15024000 {
++		compatible = "mediatek,dip3";
++		reg = <0x00 0x15024000 0x00 0x1000>;
++	};
++
++	dip4@15025000 {
++		compatible = "mediatek,dip4";
++		reg = <0x00 0x15025000 0x00 0x1000>;
++	};
++
++	dip5@15026000 {
++		compatible = "mediatek,dip5";
++		reg = <0x00 0x15026000 0x00 0x1000>;
++	};
++
++	dip6@15027000 {
++		compatible = "mediatek,dip6";
++		reg = <0x00 0x15027000 0x00 0x1000>;
++	};
++
++	dpe@15028000 {
++		compatible = "mediatek,dpe";
++		reg = <0x00 0x15028000 0x00 0x1000>;
++		interrupts = <0x00 0x10e 0x08>;
++		clocks = <0x4a 0x06>;
++		clock-names = "DPE_CG_IMG_DPE";
++	};
++
++	dpe_dma@15028000 {
++		compatible = "mediatek,dpe_dma";
++		reg = <0x00 0x15028000 0x00 0x1000>;
++	};
++
++	rsc@15029000 {
++		compatible = "mediatek,rsc";
++		reg = <0x00 0x15029000 0x00 0x1000>;
++		interrupts = <0x00 0x10f 0x08>;
++		clocks = <0x4a 0x05>;
++		clock-names = "RSC_CLK_IMG_RSC";
++	};
++
++	wpe_a@1502a000 {
++		compatible = "mediatek,wpe_a";
++		reg = <0x00 0x1502a000 0x00 0x1000>;
++		interrupts = <0x00 0x111 0x08>;
++		clocks = <0x4a 0x03>;
++		clock-names = "WPE_CLK_IMG_WPE_A";
++	};
++
++	wpe_b@1502d000 {
++		compatible = "mediatek,wpe_b";
++		reg = <0x00 0x1502d000 0x00 0x1000>;
++		interrupts = <0x00 0x112 0x08>;
++		clocks = <0x4a 0x02>;
++		clock-names = "WPE_CLK_IMG_WPE_B";
++	};
++
++	fdvt@1502b000 {
++		compatible = "mediatek,fdvt";
++		reg = <0x00 0x1502b000 0x00 0x1000>;
++		interrupts = <0x00 0x10d 0x08>;
++		clocks = <0x4a 0x07>;
++		clock-names = "FD_CLK_IMG_FDVT";
++	};
++
++	fdvt_dma@1502b000 {
++		compatible = "mediatek,fdvt_dma";
++		reg = <0x00 0x1502b000 0x00 0x1000>;
++	};
++
++	mfb@1502e000 {
++		compatible = "mediatek,mfb";
++		reg = <0x00 0x1502e000 0x00 0x1000>;
++		interrupts = <0x00 0x114 0x08>;
++		clocks = <0x4a 0x04>;
++		clock-names = "MFB_CLK_IMG_MFB";
++	};
++
++	tsf@1a0a1000 {
++		compatible = "mediatek,tsf";
++		reg = <0x00 0x1a0a1000 0x00 0x1000>;
++		interrupts = <0x00 0x109 0x08>;
++		clocks = <0x4b 0x09>;
++		clock-names = "TSF_CAMSYS_TSF_CGPDN";
++	};
++
++	owe@1502c000 {
++		compatible = "mediatek,owe";
++		reg = <0x00 0x1502c000 0x00 0x1000>;
++		interrupts = <0x00 0x115 0x08>;
++		clocks = <0x4a 0x01>;
++		clock-names = "OWE_CLK_IMG_OWE";
++	};
++
++	owe_dma@1502c000 {
++		compatible = "mediatek,owe_dma";
++		reg = <0x00 0x1502c000 0x00 0x1000>;
++	};
++
++	eaf@1502d000 {
++		compatible = "mediatek,eaf";
++		reg = <0x00 0x1502d000 0x00 0x1000>;
++	};
++
++	imgsys1_vad@1502e000 {
++		compatible = "mediatek,imgsys1_vad";
++		reg = <0x00 0x1502e000 0x00 0x1000>;
++	};
++
++	camsys@1a000000 {
++		compatible = "mediatek,camsys\0syscon";
++		reg = <0x00 0x1a000000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		clocks = <0x2e 0x03 0x2e 0x05 0x2e 0x09 0x4b 0x03 0x4b 0x04 0x4b 0x06 0x4b 0x07 0x4b 0x08>;
++		clock-names = "ISP_SCP_SYS_DIS\0ISP_SCP_SYS_ISP\0ISP_SCP_SYS_CAM\0CAMSYS_CAM_CGPDN\0CAMSYS_CAMTG_CGPDN\0CAMSYS_CAMSV0_CGPDN\0CAMSYS_CAMSV1_CGPDN\0CAMSYS_CAMSV2_CGPDN";
++		phandle = <0x4b>;
++	};
++
++	ipu_conn@19000000 {
++		compatible = "mediatek,ipu_conn\0syscon";
++		reg = <0x00 0x19000000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0x4e>;
++	};
++
++	ipu_adl@19010000 {
++		compatible = "mediatek,ipu_adl\0syscon";
++		reg = <0x00 0x19010000 0x00 0x1000>;
++		#clock-cells = <0x01>;
++		phandle = <0xad>;
++	};
++
++	ipu0@19180000 {
++		compatible = "mediatek,ipu0\0syscon";
++		reg = <0x00 0x19180000 0x00 0x1000>;
++		interrupts = <0x00 0x124 0x08>;
++		#clock-cells = <0x01>;
++		phandle = <0x4c>;
++	};
++
++	ipu1@19280000 {
++		compatible = "mediatek,ipu1\0syscon";
++		reg = <0x00 0x19280000 0x00 0x1000>;
++		interrupts = <0x00 0x125 0x08>;
++		#clock-cells = <0x01>;
++		phandle = <0x4d>;
++	};
++
++	vpu_core0@0x19100000 {
++		compatible = "mediatek,vpu_core0";
++		reg = <0x00 0x19100000 0x00 0x94000>;
++		/*
++		 * vendor-only, but required by the vendored VPU 2.0 driver: it
++		 * learns where LK put the firmware image from these two
++		 * properties and has no request_firmware() path at all
++		 * (drivers/misc/mediatek/vpu/2.0/vpu_drv.c in the android10
++		 * tree). Reserve the same range in reserved-memory above.
++		 */
++		bin-phy-addr = <0x9d5f0000>;
++		bin-size = <0x2a10000>;
++		interrupts = <0x00 0x124 0x08>;
++		clocks = <0x42 0x24 0x42 0x25 0x42 0x26 0x42 0x27 0x4c 0x01 0x4c 0x02 0x4c 0x03 0x4d 0x01 0x4d 0x02 0x4d 0x03 0x4e 0x01 0x4e 0x07 0x4e 0x08 0x4e 0x09 0x4e 0x0a 0x4e 0x0b 0x4e 0x0c 0x4e 0x0d 0x4e 0x0e 0x4e 0x0f 0x4e 0x01 0x4e 0x02 0x4e 0x03 0x4e 0x04 0x4e 0x05 0x4e 0x06 0x42 0x6f 0x42 0x70 0x42 0x3d 0x42 0x2d 0x42 0x40 0x42 0x30 0x42 0x43 0x42 0x34 0x2f 0x0a 0x2f 0x07 0x2f 0x05 0x2f 0x04 0x2f 0x01 0x2e 0x03 0x2e 0x0e 0x2e 0x0f 0x2e 0x10 0x2e 0x11 0x2e 0x12>;
++		clock-names = "clk_top_dsp_sel\0clk_top_dsp1_sel\0clk_top_dsp2_sel\0clk_top_ipu_if_sel\0clk_ipu_core0_jtag_cg\0clk_ipu_core0_axi_m_cg\0clk_ipu_core0_ipu_cg\0clk_ipu_core1_jtag_cg\0clk_ipu_core1_axi_m_cg\0clk_ipu_core1_ipu_cg\0clk_ipu_adl_cabgen\0clk_ipu_conn_dap_rx_cg\0clk_ipu_conn_apb2axi_cg\0clk_ipu_conn_apb2ahb_cg\0clk_ipu_conn_ipu_cab1to2\0clk_ipu_conn_ipu1_cab1to2\0clk_ipu_conn_ipu2_cab1to2\0clk_ipu_conn_cab3to3\0clk_ipu_conn_cab2to1\0clk_ipu_conn_cab3to1_slice\0clk_ipu_conn_ipu_cg\0clk_ipu_conn_ahb_cg\0clk_ipu_conn_axi_cg\0clk_ipu_conn_isp_cg\0clk_ipu_conn_cam_adl_cg\0clk_ipu_conn_img_adl_cg\0clk_top_mmpll_d6\0clk_top_mmpll_d7\0clk_top_univpll_d3\0clk_top_syspll_d3\0clk_top_univpll_d2_d2\0clk_top_syspll_d2_d2\0clk_top_univpll_d3_d2\0clk_top_syspll_d3_d2\0clk_mmsys_gals_ipu2mm\0clk_mmsys_gals_ipu12mm\0clk_mmsys_gals_comm1\0clk_mmsys_gals_comm0\0clk_mmsys_smi_common\0mtcmos_dis\0mtcmos_vpu_top\0mtcmos_vpu_core0_dormant\0mtcmos_vpu_core0_shutdown\0mtcmos_vpu_core1_dormant\0mtcmos_vpu_core1_shutdown";
++	};
++
++	vpu_core1@0x19200000 {
++		compatible = "mediatek,vpu_core1";
++		reg = <0x00 0x19200000 0x00 0x94000>;
++		/* see vpu_core0@0x19100000 above */
++		bin-phy-addr = <0x9d5f0000>;
++		bin-size = <0x2a10000>;
++		interrupts = <0x00 0x125 0x08>;
++	};
++
++	smi_larb3@1a002000 {
++		compatible = "mediatek,smi_larb3\0mediatek,smi_larb";
++		reg = <0x00 0x1a002000 0x00 0x1000>;
++		clocks = <0x2e 0x09 0x2f 0x07 0x4b 0x0a>;
++		clock-names = "mtcmos-cam\0gals-ipu12mm\0cam-larb3";
++		mediatek,smi-id = <0x03>;
++	};
++
++	smi_larb6@1a001000 {
++		compatible = "mediatek,smi_larb6\0mediatek,smi_larb";
++		reg = <0x00 0x1a001000 0x00 0x1000>;
++		clocks = <0x2e 0x09 0x2f 0x09 0x4b 0x01>;
++		clock-names = "mtcmos-cam\0gals-cam2mm\0cam-larb6";
++		mediatek,smi-id = <0x06>;
++	};
++
++	cam1@1a003000 {
++		compatible = "mediatek,cam1";
++		reg = <0x00 0x1a003000 0x00 0x1000>;
++		interrupts = <0x00 0xfd 0x08>;
++	};
++
++	cam2@1a004000 {
++		compatible = "mediatek,cam2";
++		reg = <0x00 0x1a004000 0x00 0x2000>;
++		interrupts = <0x00 0xfe 0x08>;
++	};
++
++	cam3@1a006000 {
++		compatible = "mediatek,cam3";
++		reg = <0x00 0x1a006000 0x00 0x2000>;
++		interrupts = <0x00 0xff 0x08>;
++	};
++
++	cam4@1a008000 {
++		compatible = "mediatek,cam4";
++		reg = <0x00 0x1a008000 0x00 0x2000>;
++		interrupts = <0x00 0x100 0x08>;
++	};
++
++	camsv1@1a050000 {
++		compatible = "mediatek,camsv1";
++		reg = <0x00 0x1a050000 0x00 0x1000>;
++		interrupts = <0x00 0x102 0x08>;
++	};
++
++	camsv2@1a051000 {
++		compatible = "mediatek,camsv2";
++		reg = <0x00 0x1a051000 0x00 0x1000>;
++		interrupts = <0x00 0x103 0x08>;
++	};
++
++	camsv3@1a052000 {
++		compatible = "mediatek,camsv3";
++		reg = <0x00 0x1a052000 0x00 0x1000>;
++		interrupts = <0x00 0x104 0x08>;
++	};
++
++	camsv4@1a053000 {
++		compatible = "mediatek,camsv4";
++		reg = <0x00 0x1a053000 0x00 0x1000>;
++		interrupts = <0x00 0x105 0x08>;
++	};
++
++	camsv5@1a054000 {
++		compatible = "mediatek,camsv5";
++		reg = <0x00 0x1a054000 0x00 0x1000>;
++	};
++
++	camsv6@1a055000 {
++		compatible = "mediatek,camsv6";
++		reg = <0x00 0x1a055000 0x00 0x1000>;
++	};
++
++	seninf1@1a040000 {
++		compatible = "mediatek,seninf1";
++		reg = <0x00 0x1a040000 0x00 0x1000>;
++	};
++
++	seninf2@1a041000 {
++		compatible = "mediatek,seninf2";
++		reg = <0x00 0x1a041000 0x00 0x1000>;
++	};
++
++	seninf3@1a042000 {
++		compatible = "mediatek,seninf3";
++		reg = <0x00 0x1a042000 0x00 0x1000>;
++	};
++
++	seninf4@1a043000 {
++		compatible = "mediatek,seninf4";
++		reg = <0x00 0x1a043000 0x00 0x1000>;
++	};
++
++	seninf5@1a044000 {
++		compatible = "mediatek,seninf5";
++		reg = <0x00 0x1a044000 0x00 0x1000>;
++	};
++
++	seninf6@1a045000 {
++		compatible = "mediatek,seninf6";
++		reg = <0x00 0x1a045000 0x00 0x1000>;
++	};
++
++	seninf7@1a046000 {
++		compatible = "mediatek,seninf7";
++		reg = <0x00 0x1a046000 0x00 0x1000>;
++	};
++
++	seninf8@1a047000 {
++		compatible = "mediatek,seninf8";
++		reg = <0x00 0x1a047000 0x00 0x1000>;
++	};
++
++	seninf_top@1a040000 {
++		compatible = "mediatek,seninf_top";
++		reg = <0x00 0x1a040000 0x00 0x1000>;
++		clocks = <0x2e 0x03 0x2e 0x09 0x4b 0x05 0x42 0x1c 0x42 0x05 0x42 0x1e 0x42 0x28 0x42 0x29 0x2c 0x42 0x65 0x42 0x45 0x42 0x64 0x42 0x60 0x42 0x66 0x42 0x67>;
++		clock-names = "SCP_SYS_DIS\0SCP_SYS_CAM\0CAMSYS_SENINF_CGPDN\0TOP_MUX_SENINF\0TOP_MUX_CAMTG\0TOP_MUX_CAMTG2\0TOP_MUX_CAMTG3\0TOP_MUX_CAMTG4\0TOP_CLK26M\0TOP_UNIVP_192M_D8\0TOP_UNIVPLL_D3_D8\0TOP_UNIVP_192M_D4\0TOP_F26M_CK_D2\0TOP_UNIVP_192M_D16\0TOP_UNIVP_192M_D32";
++	};
++
++	kd_camera_hw1@1a040000 {
++		compatible = "mediatek,imgsensor";
++		phandle = <0xae>;
++	};
++
++	flashlight_core {
++		compatible = "mediatek,flashlight_core";
++		phandle = <0xaf>;
++	};
++
++	flashlights_mt6370 {
++		compatible = "mediatek,flashlights_mt6370";
++		decouple = <0x00>;
++		phandle = <0xb0>;
++
++		channel@1 {
++			type = <0x00>;
++			ct = <0x00>;
++			part = <0x00>;
++		};
++
++		channel@2 {
++			type = <0x00>;
++			ct = <0x01>;
++			part = <0x00>;
++		};
++	};
++
++	ccu@1a0a0000 {
++		compatible = "mediatek,ccu";
++		reg = <0x00 0x1a0a1000 0x00 0x1000>;
++		interrupts = <0x00 0x108 0x08>;
++		clocks = <0x4b 0x09 0x2f 0x06 0x2e 0x09>;
++		clock-names = "CCU_CLK_CAM_CCU\0CCU_CLK_MMSYS_CCU\0CAM_PWR";
++	};
++
++	alc@60000000 {
++		compatible = "mediatek,alc";
++		reg = <0x00 0x60000000 0x00 0x1000>;
++	};
++
++	md_config@80000000 {
++		compatible = "mediatek,md_config";
++		reg = <0x00 0x80000000 0x00 0x1000>;
++	};
++
++	md_uart0@80010000 {
++		compatible = "mediatek,md_uart0";
++		reg = <0x00 0x80010000 0x00 0x1000>;
++	};
++
++	md_p_dma@80020000 {
++		compatible = "mediatek,md_p_dma";
++		reg = <0x00 0x80020000 0x00 0x1000>;
++	};
++
++	md_gpt@80030000 {
++		compatible = "mediatek,md_gpt";
++		reg = <0x00 0x80030000 0x00 0x1000>;
++	};
++
++	simif1@80040000 {
++		compatible = "mediatek,simif1";
++		reg = <0x00 0x80040000 0x00 0x1000>;
++	};
++
++	simif2@80050000 {
++		compatible = "mediatek,simif2";
++		reg = <0x00 0x80050000 0x00 0x1000>;
++	};
++
++	md_peri_misc@80060000 {
++		compatible = "mediatek,md_peri_misc";
++		reg = <0x00 0x80060000 0x00 0x1000>;
++	};
++
++	md_cirq@f0070000 {
++		compatible = "mediatek,md_cirq";
++		reg = <0x00 0xf0070000 0x00 0x1000>;
++	};
++
++	md_debug1@80080000 {
++		compatible = "mediatek,md_debug1";
++		reg = <0x00 0x80080000 0x00 0x1000>;
++	};
++
++	md_debug2@80090000 {
++		compatible = "mediatek,md_debug2";
++		reg = <0x00 0x80090000 0x00 0x1000>;
++	};
++
++	md_debug3@800a0000 {
++		compatible = "mediatek,md_debug3";
++		reg = <0x00 0x800a0000 0x00 0x1000>;
++	};
++
++	mdpar_dbgmon@800b0000 {
++		compatible = "mediatek,mdpar_dbgmon";
++		reg = <0x00 0x800b0000 0x00 0x1000>;
++	};
++
++	md_peri_clk_ctl@800c0000 {
++		compatible = "mediatek,md_peri_clk_ctl";
++		reg = <0x00 0x800c0000 0x00 0x1000>;
++	};
++
++	md_topsm@f00d0000 {
++		compatible = "mediatek,md_topsm";
++		reg = <0x00 0xf00d0000 0x00 0x1000>;
++	};
++
++	md_ost@f00e0000 {
++		compatible = "mediatek,md_ost";
++		reg = <0x00 0xf00e0000 0x00 0x1000>;
++	};
++
++	md_rgu@f00f0000 {
++		compatible = "mediatek,md_rgu";
++		reg = <0x00 0xf00f0000 0x00 0x1000>;
++		interrupts = <0x00 0x11b 0x02>;
++	};
++
++	md_i2c@80100000 {
++		compatible = "mediatek,md_i2c";
++		reg = <0x00 0x80100000 0x00 0x1000>;
++	};
++
++	md_eint@80110000 {
++		compatible = "mediatek,md_eint";
++		reg = <0x00 0x80110000 0x00 0x1000>;
++	};
++
++	md_clkctl@80120000 {
++		compatible = "mediatek,md_clkctl";
++		reg = <0x00 0x80120000 0x00 0x1000>;
++	};
++
++	md_global_con_dcm@80130000 {
++		compatible = "mediatek,md_global_con_dcm";
++		reg = <0x00 0x80130000 0x00 0x1000>;
++	};
++
++	md_pll_mixedsys@80140000 {
++		compatible = "mediatek,md_pll_mixedsys";
++		reg = <0x00 0x80140000 0x00 0x1000>;
++	};
++
++	md_clksw@80150000 {
++		compatible = "mediatek,md_clksw";
++		reg = <0x00 0x80150000 0x00 0x1000>;
++	};
++
++	a7_ost@f0160000 {
++		compatible = "mediatek,a7_ost";
++		reg = <0x00 0xf0160000 0x00 0x1000>;
++	};
++
++	md_lite_gpt@80170000 {
++		compatible = "mediatek,md_lite_gpt";
++		reg = <0x00 0x80170000 0x00 0x1000>;
++	};
++
++	mdperi_mbist_config@801a0000 {
++		compatible = "mediatek,mdperi_mbist_config";
++		reg = <0x00 0x801a0000 0x00 0x1000>;
++	};
++
++	md_sdf_top@801b0000 {
++		compatible = "mediatek,md_sdf_top";
++		reg = <0x00 0x801b0000 0x00 0x1000>;
++	};
++
++	psmcu_misc@80200000 {
++		compatible = "mediatek,psmcu_misc";
++		reg = <0x00 0x80200000 0x00 0x1000>;
++	};
++
++	psmcu_busmon@80210000 {
++		compatible = "mediatek,psmcu_busmon";
++		reg = <0x00 0x80210000 0x00 0x1000>;
++	};
++
++	md_pcm@80220000 {
++		compatible = "mediatek,md_pcm";
++		reg = <0x00 0x80220000 0x00 0x1000>;
++	};
++
++	psmcu_mbist_config@80240000 {
++		compatible = "mediatek,psmcu_mbist_config";
++		reg = <0x00 0x80240000 0x00 0x1000>;
++	};
++
++	md_elm@80250000 {
++		compatible = "mediatek,md_elm";
++		reg = <0x00 0x80250000 0x00 0x1000>;
++	};
++
++	md_abm@80260000 {
++		compatible = "mediatek,md_abm";
++		reg = <0x00 0x80260000 0x00 0x1000>;
++	};
++
++	md_soe@80310000 {
++		compatible = "mediatek,md_soe";
++		reg = <0x00 0x80310000 0x00 0x1000>;
++		interrupts = <0x00 0x11e 0x08>;
++	};
++
++	md_infra_busmon@80320000 {
++		compatible = "mediatek,md_infra_busmon";
++		reg = <0x00 0x80320000 0x00 0x1000>;
++	};
++
++	md_uart1@80330000 {
++		compatible = "mediatek,md_uart1";
++		reg = <0x00 0x80330000 0x00 0x1000>;
++	};
++
++	md_uart2@80340000 {
++		compatible = "mediatek,md_uart2";
++		reg = <0x00 0x80340000 0x00 0x1000>;
++	};
++
++	mdinfra_mbist_config@80350000 {
++		compatible = "mediatek,mdinfra_mbist_config";
++		reg = <0x00 0x80350000 0x00 0x1000>;
++	};
++
++	mdsys_mbist_config@80360000 {
++		compatible = "mediatek,mdsys_mbist_config";
++		reg = <0x00 0x80360000 0x00 0x1000>;
++	};
++
++	mdsmicfg@803a0000 {
++		compatible = "mediatek,mdsmicfg";
++		reg = <0x00 0x803a0000 0x00 0x1000>;
++	};
++
++	mdinfra_misc@803b0000 {
++		compatible = "mediatek,mdinfra_misc";
++		reg = <0x00 0x803b0000 0x00 0x1000>;
++	};
++
++	md_bus_recoder@803c0000 {
++		compatible = "mediatek,md_bus_recoder";
++		reg = <0x00 0x803c0000 0x00 0x1000>;
++	};
++
++	md_ppc_top@803d0000 {
++		compatible = "mediatek,md_ppc_top";
++		reg = <0x00 0x803d0000 0x00 0x1000>;
++	};
++
++	a7_wdt@f0400000 {
++		compatible = "mediatek,a7_wdt";
++		reg = <0x00 0xf0400000 0x00 0x1000>;
++	};
++
++	a7_mbist_config@f0410000 {
++		compatible = "mediatek,a7_mbist_config";
++		reg = <0x00 0xf0410000 0x00 0x1000>;
++	};
++
++	a7_cirq@f0420000 {
++		compatible = "mediatek,a7_cirq";
++		reg = <0x00 0xf0420000 0x00 0x1000>;
++	};
++
++	pf_bsi_apb1@80200000 {
++		compatible = "mediatek,pf_bsi_apb1";
++		reg = <0x00 0x80200000 0x00 0x1000>;
++	};
++
++	pf_bsi_apb2@80201000 {
++		compatible = "mediatek,pf_bsi_apb2";
++		reg = <0x00 0x80201000 0x00 0x1000>;
++	};
++
++	rfic1_bsispi@80202000 {
++		compatible = "mediatek,rfic1_bsispi";
++		reg = <0x00 0x80202000 0x00 0x1000>;
++	};
++
++	rfic2_bsispi@80203000 {
++		compatible = "mediatek,rfic2_bsispi";
++		reg = <0x00 0x80203000 0x00 0x1000>;
++	};
++
++	mipi0_bsispi@80205000 {
++		compatible = "mediatek,mipi0_bsispi";
++		reg = <0x00 0x80205000 0x00 0x1000>;
++	};
++
++	mipi1_bsispi@80206000 {
++		compatible = "mediatek,mipi1_bsispi";
++		reg = <0x00 0x80206000 0x00 0x1000>;
++	};
++
++	idc_suart@80207000 {
++		compatible = "mediatek,idc_suart";
++		reg = <0x00 0x80207000 0x00 0x1000>;
++	};
++
++	mdm_psys_misc@8020d000 {
++		compatible = "mediatek,mdm_psys_misc";
++		reg = <0x00 0x8020d000 0x00 0x1000>;
++	};
++
++	mdm_psys_mbistcon@8020e000 {
++		compatible = "mediatek,mdm_psys_mbistcon";
++		reg = <0x00 0x8020e000 0x00 0x1000>;
++	};
++
++	md1_abb_mixedsys@8020c000 {
++		compatible = "mediatek,md1_abb_mixedsys";
++		reg = <0x00 0x8020c000 0x00 0x1000>;
++	};
++
++	md2_abb_mixedsys@8020c000 {
++		compatible = "mediatek,md2_abb_mixedsys";
++		reg = <0x00 0x8020c000 0x00 0x1000>;
++	};
++
++	idma@82000000 {
++		compatible = "mediatek,idma";
++		reg = <0x00 0x82000000 0x00 0x1000>;
++	};
++
++	ahb2dspio@82800000 {
++		compatible = "mediatek,ahb2dspio";
++		reg = <0x00 0x82800000 0x00 0x1000>;
++	};
++
++	md2g_confg@82c00000 {
++		compatible = "mediatek,md2g_confg";
++		reg = <0x00 0x82c00000 0x00 0x1000>;
++	};
++
++	apc@82c30000 {
++		compatible = "mediatek,apc";
++		reg = <0x00 0x82c30000 0x00 0x1000>;
++	};
++
++	csd_acc@82c70000 {
++		compatible = "mediatek,csd_acc";
++		reg = <0x00 0x82c70000 0x00 0x1000>;
++	};
++
++	share_d1@82ca0000 {
++		compatible = "mediatek,share_d1";
++		reg = <0x00 0x82ca0000 0x00 0x1000>;
++	};
++
++	irdma@82cb0000 {
++		compatible = "mediatek,irdma";
++		reg = <0x00 0x82cb0000 0x00 0x1000>;
++	};
++
++	patch@82cc0000 {
++		compatible = "mediatek,patch";
++		reg = <0x00 0x82cc0000 0x00 0x1000>;
++	};
++
++	mdafe@82cd0000 {
++		compatible = "mediatek,mdafe";
++		reg = <0x00 0x82cd0000 0x00 0x1000>;
++	};
++
++	bfe@82ce0000 {
++		compatible = "mediatek,bfe";
++		reg = <0x00 0x82ce0000 0x00 0x1000>;
++	};
++
++	modem_lite_confg@83000000 {
++		compatible = "mediatek,modem_lite_confg";
++		reg = <0x00 0x83000000 0x00 0x1000>;
++	};
++
++	modem_lite_topsm@83010000 {
++		compatible = "mediatek,modem_lite_topsm";
++		reg = <0x00 0x83010000 0x00 0x1000>;
++	};
++
++	tdma@83020000 {
++		compatible = "mediatek,tdma";
++		reg = <0x00 0x83020000 0x00 0x1000>;
++	};
++
++	shreg2@83030000 {
++		compatible = "mediatek,shreg2";
++		reg = <0x00 0x83030000 0x00 0x1000>;
++	};
++
++	divider@83040000 {
++		compatible = "mediatek,divider";
++		reg = <0x00 0x83040000 0x00 0x1000>;
++	};
++
++	fcs@83050000 {
++		compatible = "mediatek,fcs";
++		reg = <0x00 0x83050000 0x00 0x1000>;
++	};
++
++	gcu@83060000 {
++		compatible = "mediatek,gcu";
++		reg = <0x00 0x83060000 0x00 0x1000>;
++	};
++
++	bsi_2g@83070000 {
++		compatible = "mediatek,bsi_2g";
++		reg = <0x00 0x83070000 0x00 0x1000>;
++	};
++
++	bpi_2g@83080000 {
++		compatible = "mediatek,bpi_2g";
++		reg = <0x00 0x83080000 0x00 0x1000>;
++	};
++
++	afc_2g@83090000 {
++		compatible = "mediatek,afc_2g";
++		reg = <0x00 0x83090000 0x00 0x1000>;
++	};
++
++	tdd@84000000 {
++		compatible = "mediatek,tdd";
++		reg = <0x00 0x84000000 0x00 0x1000>;
++	};
++
++	l2ulsbdma@85000000 {
++		compatible = "mediatek,l2ulsbdma";
++		reg = <0x00 0x85000000 0x00 0x1000>;
++	};
++
++	l2ulhbdma@85010000 {
++		compatible = "mediatek,l2ulhbdma";
++		reg = <0x00 0x85010000 0x00 0x1000>;
++	};
++
++	l2dlsbdma@85020000 {
++		compatible = "mediatek,l2dlsbdma";
++		reg = <0x00 0x85020000 0x00 0x1000>;
++	};
++
++	l2dlhbdma@85030000 {
++		compatible = "mediatek,l2dlhbdma";
++		reg = <0x00 0x85030000 0x00 0x1000>;
++	};
++
++	l2mbist@85040000 {
++		compatible = "mediatek,l2mbist";
++		reg = <0x00 0x85040000 0x00 0x1000>;
++	};
++
++	l2pseuphy@85050000 {
++		compatible = "mediatek,l2pseuphy";
++		reg = <0x00 0x85050000 0x00 0x1000>;
++	};
++
++	l2hwlog@85058000 {
++		compatible = "mediatek,l2hwlog";
++		reg = <0x00 0x85058000 0x00 0x1000>;
++	};
++
++	l2soindma@85060000 {
++		compatible = "mediatek,l2soindma";
++		reg = <0x00 0x85060000 0x00 0x1000>;
++	};
++
++	l2sooutdma@85070000 {
++		compatible = "mediatek,l2sooutdma";
++		reg = <0x00 0x85070000 0x00 0x1000>;
++	};
++
++	l2ullmac@85080000 {
++		compatible = "mediatek,l2ullmac";
++		reg = <0x00 0x85080000 0x00 0x1000>;
++	};
++
++	l2dllmac@85090000 {
++		compatible = "mediatek,l2dllmac";
++		reg = <0x00 0x85090000 0x00 0x1000>;
++	};
++
++	l2calmac@85098000 {
++		compatible = "mediatek,l2calmac";
++		reg = <0x00 0x85098000 0x00 0x1000>;
++	};
++
++	l2ulfifomng@850a0000 {
++		compatible = "mediatek,l2ulfifomng";
++		reg = <0x00 0x850a0000 0x00 0x1000>;
++	};
++
++	l2dlfifomng@850a4000 {
++		compatible = "mediatek,l2dlfifomng";
++		reg = <0x00 0x850a4000 0x00 0x1000>;
++	};
++
++	l2sofifomng@850a8000 {
++		compatible = "mediatek,l2sofifomng";
++		reg = <0x00 0x850a8000 0x00 0x1000>;
++	};
++
++	l2sec@850b0000 {
++		compatible = "mediatek,l2sec";
++		reg = <0x00 0x850b0000 0x00 0x1000>;
++	};
++
++	l2ulsecctl@850b4000 {
++		compatible = "mediatek,l2ulsecctl";
++		reg = <0x00 0x850b4000 0x00 0x1000>;
++	};
++
++	l2dlsecctl@850b8000 {
++		compatible = "mediatek,l2dlsecctl";
++		reg = <0x00 0x850b8000 0x00 0x1000>;
++	};
++
++	l2sosecctl@850bc000 {
++		compatible = "mediatek,l2sosecctl";
++		reg = <0x00 0x850bc000 0x00 0x1000>;
++	};
++
++	l2misc@850c0000 {
++		compatible = "mediatek,l2misc";
++		reg = <0x00 0x850c0000 0x00 0x1000>;
++	};
++
++	l2ulbuf@850e0000 {
++		compatible = "mediatek,l2ulbuf";
++		reg = <0x00 0x850e0000 0x00 0x1000>;
++	};
++
++	l2dlbuf@850f0000 {
++		compatible = "mediatek,l2dlbuf";
++		reg = <0x00 0x850f0000 0x00 0x1000>;
++	};
++
++	mdl1ao@f60f0000 {
++		compatible = "mediatek,mdl1ao";
++		reg = <0x00 0xf60f0000 0x00 0x1000>;
++	};
++
++	modem_confg@87000000 {
++		compatible = "mediatek,modem_confg";
++		reg = <0x00 0x87000000 0x00 0x1000>;
++	};
++
++	modem_topsm@87010000 {
++		compatible = "mediatek,modem_topsm";
++		reg = <0x00 0x87010000 0x00 0x1000>;
++	};
++
++	bsi_3g@87070000 {
++		compatible = "mediatek,bsi_3g";
++		reg = <0x00 0x87070000 0x00 0x1000>;
++	};
++
++	bpi_3g@87080000 {
++		compatible = "mediatek,bpi_3g";
++		reg = <0x00 0x87080000 0x00 0x1000>;
++	};
++
++	afc_3g@87090000 {
++		compatible = "mediatek,afc_3g";
++		reg = <0x00 0x87090000 0x00 0x1000>;
++	};
++
++	wcdma_timer@870a0000 {
++		compatible = "mediatek,wcdma_timer";
++		reg = <0x00 0x870a0000 0x00 0x1000>;
++	};
++
++	dpa_bc@870b0000 {
++		compatible = "mediatek,dpa_bc";
++		reg = <0x00 0x870b0000 0x00 0x1000>;
++	};
++
++	pfc_encode@870c0000 {
++		compatible = "mediatek,pfc_encode";
++		reg = <0x00 0x870c0000 0x00 0x1000>;
++	};
++
++	pfc_decode@870d0000 {
++		compatible = "mediatek,pfc_decode";
++		reg = <0x00 0x870d0000 0x00 0x1000>;
++	};
++
++	hspasys_1_confg@87200000 {
++		compatible = "mediatek,hspasys_1_confg";
++		reg = <0x00 0x87200000 0x00 0x1000>;
++	};
++
++	hseq@87210000 {
++		compatible = "mediatek,hseq";
++		reg = <0x00 0x87210000 0x00 0x1000>;
++	};
++
++	hsce@87220000 {
++		compatible = "mediatek,hsce";
++		reg = <0x00 0x87220000 0x00 0x1000>;
++	};
++
++	hspasys_1_mbist@87230000 {
++		compatible = "mediatek,hspasys_1_mbist";
++		reg = <0x00 0x87230000 0x00 0x1000>;
++	};
++
++	hspasys_2_confg@87400000 {
++		compatible = "mediatek,hspasys_2_confg";
++		reg = <0x00 0x87400000 0x00 0x1000>;
++	};
++
++	hseq_dc@87410000 {
++		compatible = "mediatek,hseq_dc";
++		reg = <0x00 0x87410000 0x00 0x1000>;
++	};
++
++	hsce_dc@87420000 {
++		compatible = "mediatek,hsce_dc";
++		reg = <0x00 0x87420000 0x00 0x1000>;
++	};
++
++	rake_dc@87430000 {
++		compatible = "mediatek,rake_dc";
++		reg = <0x00 0x87430000 0x00 0x1000>;
++	};
++
++	hspasys_2_mbist@87440000 {
++		compatible = "mediatek,hspasys_2_mbist";
++		reg = <0x00 0x87440000 0x00 0x1000>;
++	};
++
++	uea_uia_u0@87600000 {
++		compatible = "mediatek,uea_uia_u0";
++		reg = <0x00 0x87600000 0x00 0x1000>;
++	};
++
++	uea_uia_u1@87610000 {
++		compatible = "mediatek,uea_uia_u1";
++		reg = <0x00 0x87610000 0x00 0x1000>;
++	};
++
++	dpa_rlc@87620000 {
++		compatible = "mediatek,dpa_rlc";
++		reg = <0x00 0x87620000 0x00 0x1000>;
++	};
++
++	dpa_mac@87630000 {
++		compatible = "mediatek,dpa_mac";
++		reg = <0x00 0x87630000 0x00 0x1000>;
++	};
++
++	upa@f0920000 {
++		compatible = "mediatek,upa";
++		reg = <0x00 0xf0920000 0x00 0x1000>;
++	};
++
++	h_rxbrp@87650000 {
++		compatible = "mediatek,h_rxbrp";
++		reg = <0x00 0x87650000 0x00 0x1000>;
++	};
++
++	rxbrp@87660000 {
++		compatible = "mediatek,rxbrp";
++		reg = <0x00 0x87660000 0x00 0x1000>;
++	};
++
++	hspasys_3_confg@f0910000 {
++		compatible = "mediatek,hspasys_3_confg";
++		reg = <0x00 0xf0910000 0x00 0x1000>;
++	};
++
++	txbrp@87680000 {
++		compatible = "mediatek,txbrp";
++		reg = <0x00 0x87680000 0x00 0x1000>;
++	};
++
++	txcrp@87690000 {
++		compatible = "mediatek,txcrp";
++		reg = <0x00 0x87690000 0x00 0x1000>;
++	};
++
++	h_txbrp@876a0000 {
++		compatible = "mediatek,h_txbrp";
++		reg = <0x00 0x876a0000 0x00 0x1000>;
++	};
++
++	txupc@876b0000 {
++		compatible = "mediatek,txupc";
++		reg = <0x00 0x876b0000 0x00 0x1000>;
++	};
++
++	bc@876c0000 {
++		compatible = "mediatek,bc";
++		reg = <0x00 0x876c0000 0x00 0x1000>;
++	};
++
++	dbg_tx@876d0000 {
++		compatible = "mediatek,dbg_tx";
++		reg = <0x00 0x876d0000 0x00 0x1000>;
++	};
++
++	hspasys_3_mbist@876e0000 {
++		compatible = "mediatek,hspasys_3_mbist";
++		reg = <0x00 0x876e0000 0x00 0x1000>;
++	};
++
++	rxsrp@87800000 {
++		compatible = "mediatek,rxsrp";
++		reg = <0x00 0x87800000 0x00 0x1000>;
++	};
++
++	indec@87810000 {
++		compatible = "mediatek,indec";
++		reg = <0x00 0x87810000 0x00 0x1000>;
++	};
++
++	rake_0@87820000 {
++		compatible = "mediatek,rake_0";
++		reg = <0x00 0x87820000 0x00 0x1000>;
++	};
++
++	rake_1@87830000 {
++		compatible = "mediatek,rake_1";
++		reg = <0x00 0x87830000 0x00 0x1000>;
++	};
++
++	rake_2@87840000 {
++		compatible = "mediatek,rake_2";
++		reg = <0x00 0x87840000 0x00 0x1000>;
++	};
++
++	searcher@87850000 {
++		compatible = "mediatek,searcher";
++		reg = <0x00 0x87850000 0x00 0x1000>;
++	};
++
++	rxdfe@87860000 {
++		compatible = "mediatek,rxdfe";
++		reg = <0x00 0x87860000 0x00 0x1000>;
++	};
++
++	hspasys_4_confg@87870000 {
++		compatible = "mediatek,hspasys_4_confg";
++		reg = <0x00 0x87870000 0x00 0x1000>;
++	};
++
++	dbg@87880000 {
++		compatible = "mediatek,dbg";
++		reg = <0x00 0x87880000 0x00 0x1000>;
++	};
++
++	dwrap0@87890000 {
++		compatible = "mediatek,dwrap0";
++		reg = <0x00 0x87890000 0x00 0x1000>;
++	};
++
++	log3g@878a0000 {
++		compatible = "mediatek,log3g";
++		reg = <0x00 0x878a0000 0x00 0x1000>;
++	};
++
++	hspasys_4_mbist@878b0000 {
++		compatible = "mediatek,hspasys_4_mbist";
++		reg = <0x00 0x878b0000 0x00 0x1000>;
++	};
++
++	dwrap1@878c0000 {
++		compatible = "mediatek,dwrap1";
++		reg = <0x00 0x878c0000 0x00 0x1000>;
++	};
++
++	c2ksys@38000000 {
++		compatible = "mediatek,c2ksys";
++		reg = <0x00 0x38000000 0x00 0x1000>;
++	};
++
++	mt_soc_deep_buffer_dl_pcm {
++		compatible = "mediatek,mt_soc_pcm_deep_buffer_dl";
++	};
++
++	mt_soc_ul1_pcm {
++		compatible = "mediatek,mt_soc_pcm_capture";
++	};
++
++	mt_soc_voice_md1 {
++		compatible = "mediatek,mt_soc_pcm_voice_md1";
++	};
++
++	mt_soc_hdmi_pcm {
++		compatible = "mediatek,mt_soc_pcm_hdmi";
++	};
++
++	mt_soc_uldlloopback_pcm {
++		compatible = "mediatek,mt_soc_pcm_uldlloopback";
++	};
++
++	mt_soc_i2s0_pcm {
++		compatible = "mediatek,mt_soc_pcm_dl1_i2s0";
++	};
++
++	mt_soc_mrgrx_pcm {
++		compatible = "mediatek,mt_soc_pcm_mrgrx";
++	};
++
++	mt_soc_mrgrx_awb_pcm {
++		compatible = "mediatek,mt_soc_pcm_mrgrx_awb";
++	};
++
++	mt_soc_fm_i2s_pcm {
++		compatible = "mediatek,mt_soc_pcm_fm_i2s";
++	};
++
++	mt_soc_fm_i2s_awb_pcm {
++		compatible = "mediatek,mt_soc_pcm_fm_i2s_awb";
++	};
++
++	mt_soc_i2s0dl1_pcm {
++		compatible = "mediatek,mt_soc_pcm_dl1_i2s0dl1";
++	};
++
++	mt_soc_dl1_awb_pcm {
++		compatible = "mediatek,mt_soc_pcm_dl1_awb";
++	};
++
++	mt_soc_voice_md1_bt {
++		compatible = "mediatek,mt_soc_pcm_voice_md1_bt";
++	};
++
++	mt_soc_voip_bt_out {
++		compatible = "mediatek,mt_soc_pcm_dl1_bt";
++	};
++
++	mt_soc_voip_bt_in {
++		compatible = "mediatek,mt_soc_pcm_bt_dai";
++	};
++
++	mt_soc_tdmrx_pcm {
++		compatible = "mediatek,mt_soc_tdm_capture";
++	};
++
++	mt_soc_fm_mrgtx_pcm {
++		compatible = "mediatek,mt_soc_pcm_fmtx";
++	};
++
++	mt_soc_ul2_pcm {
++		compatible = "mediatek,mt_soc_pcm_capture2";
++	};
++
++	mt_soc_i2s0_awb_pcm {
++		compatible = "mediatek,mt_soc_pcm_i2s0_awb";
++	};
++
++	mt_soc_voice_md2 {
++		compatible = "mediatek,mt_soc_pcm_voice_md2";
++	};
++
++	mt_soc_pcm_dl1_scp_spk {
++		compatible = "mediatek,mt_soc_pcm_dl1_scp_spk";
++	};
++
++	mt_soc_pcm_voice_scp {
++		compatible = "mediatek,mt_soc_pcm_voice_scp";
++	};
++
++	mt_soc_routing_pcm {
++		compatible = "mediatek,mt_soc_pcm_routing";
++	};
++
++	mt_soc_voice_md2_bt {
++		compatible = "mediatek,mt_soc_pcm_voice_md2_bt";
++	};
++
++	mt_soc_hp_impedance_pcm {
++		compatible = "mediatek,mt_soc_pcm_hp_impedance";
++	};
++
++	mt_soc_codec_name {
++		compatible = "mediatek,mt_soc_codec_63xx";
++		use_hp_depop_flow = <0x00>;
++		use_ul_260k = <0x00>;
++		pcbinfo = <0x1b 0xaf 0x00 0x1b 0x6f 0x00>;
++	};
++
++	mt_soc_dummy_pcm {
++		compatible = "mediatek,mt_soc_pcm_dummy";
++	};
++
++	mt_soc_codec_dummy_name {
++		compatible = "mediatek,mt_soc_codec_dummy";
++	};
++
++	mt_soc_routing_dai_name {
++		compatible = "mediatek,mt_soc_dai_routing";
++	};
++
++	mt_soc_dai_name {
++		compatible = "mediatek,mt_soc_dai_stub";
++	};
++
++	mt_soc_dl2_pcm {
++		compatible = "mediatek,mt_soc_pcm_dl2";
++	};
++
++	mt_soc_anc_pcm {
++		compatible = "mediatek,mt_soc_pcm_anc";
++	};
++
++	mt_soc_pcm_voice_ultra {
++		compatible = "mediatek,mt_soc_pcm_voice_ultra";
++	};
++
++	mt_soc_pcm_voice_usb {
++		compatible = "mediatek,mt_soc_pcm_voice_usb";
++	};
++
++	mt_soc_pcm_voice_usb_echoref {
++		compatible = "mediatek,mt_soc_pcm_voice_usb_echoref";
++	};
++
++	odm {
++		compatible = "simple-bus";
++		phandle = <0xb1>;
++	};
++
++	memory-ssmr-features {
++		compatible = "mediatek,memory-ssmr-features";
++		svp-size = <0x00 0x10000000>;
++		iris-recognition-size = <0x00 0x10000000>;
++		2d_fr-size = <0x00 0x8000000>;
++		tui-size = <0x00 0x4000000>;
++		wfd-size = <0x00 0x4000000>;
++		prot-sharedmem-size = <0x00 0x8000000>;
++		ta-elf-size = <0x00 0x1000000>;
++		ta-stack-heap-size = <0x00 0x6000000>;
++		sdsp-tee-sharedmem-size = <0x00 0x1000000>;
++		sdsp-firmware-size = <0x00 0x1000000>;
++		phandle = <0xb2>;
++	};
++
++	radio_md_cfg {
++		compatible = "mediatek,radio_md_cfg";
++		phandle = <0xb3>;
++	};
++
++	dynamic_options {
++		compatible = "mediatek,dynamic_options";
++		phandle = <0xb4>;
++	};
++
++	mt_charger {
++		compatible = "mediatek,mt-charger";
++		phandle = <0xb5>;
++	};
++
++	lk_charger {
++		compatible = "mediatek,lk_charger";
++		enable_anime;
++		enable_pe_plus;
++		enable_pd20_reset;
++		power_path_support;
++		max_charger_voltage = <0x632ea0>;
++		fast_charge_voltage = <0x2dc6c0>;
++		usb_charger_current = <0x7a120>;
++		ac_charger_current = <0x1f47d0>;
++		ac_charger_input_current = <0x30d400>;
++		non_std_ac_charger_current = <0x7a120>;
++		charging_host_charger_current = <0x16e360>;
++		ta_ac_charger_current = <0x2dc6c0>;
++		pd_charger_current = <0x7a120>;
++		temp_t4_threshold = <0x32>;
++		temp_t3_threshold = <0x2d>;
++		temp_t1_threshold = <0x00>;
++		phandle = <0xb6>;
++	};
++
++	charger {
++		compatible = "mediatek,charger";
++		algorithm_name = "SwitchCharging";
++		enable_pe_plus;
++		enable_pe_2;
++		enable_pe_3;
++		enable_pe_4;
++		enable_type_c;
++		power_path_support;
++		enable_dynamic_mivr;
++		disable_pd_dual;
++		battery_cv = <0x426030>;
++		max_charger_voltage = <0x632ea0>;
++		min_charger_voltage = <0x4630c0>;
++		min_charger_voltage_1 = <0x432380>;
++		min_charger_voltage_2 = <0x401640>;
++		max_dmivr_charger_current = <0x155cc0>;
++		usb_charger_current_suspend = <0x00>;
++		usb_charger_current_unconfigured = <0x11170>;
++		usb_charger_current_configured = <0x7a120>;
++		usb_charger_current = <0x7a120>;
++		ac_charger_current = <0x1f47d0>;
++		ac_charger_input_current = <0x30d400>;
++		non_std_ac_charger_current = <0x7a120>;
++		charging_host_charger_current = <0x16e360>;
++		apple_1_0a_charger_current = <0x9eb10>;
++		apple_2_1a_charger_current = "\0\f5";
++		ta_ac_charger_current = <0x2dc6c0>;
++		jeita_temp_above_t4_cv = <0x40b280>;
++		jeita_temp_t3_to_t4_cv = <0x40b280>;
++		jeita_temp_t2_to_t3_cv = <0x423920>;
++		jeita_temp_t1_to_t2_cv = <0x40b280>;
++		jeita_temp_t0_to_t1_cv = <0x3da540>;
++		jeita_temp_below_t0_cv = <0x3da540>;
++		temp_t4_thres = <0x32>;
++		temp_t4_thres_minus_x_degree = <0x2f>;
++		temp_t3_thres = <0x2d>;
++		temp_t3_thres_minus_x_degree = <0x27>;
++		temp_t2_thres = <0x0a>;
++		temp_t2_thres_plus_x_degree = <0x10>;
++		temp_t1_thres = <0x00>;
++		temp_t1_thres_plus_x_degree = <0x06>;
++		temp_t0_thres = <0x00>;
++		temp_t0_thres_plus_x_degree = <0x00>;
++		temp_neg_10_thres = <0x00>;
++		enable_min_charge_temp;
++		min_charge_temp = <0x00>;
++		min_charge_temp_plus_x_degree = <0x06>;
++		max_charge_temp = <0x32>;
++		max_charge_temp_minus_x_degree = <0x2f>;
++		ta_12v_support;
++		ta_9v_support;
++		pe_ichg_level_threshold = <0xf4240>;
++		ta_ac_12v_input_current = <0x30d400>;
++		ta_ac_9v_input_current = <0x30d400>;
++		ta_ac_7v_input_current = <0x30d400>;
++		pe20_ichg_level_threshold = <0xf4240>;
++		ta_start_battery_soc = <0x00>;
++		ta_stop_battery_soc = <0x55>;
++		high_temp_to_leave_pe40 = <0x2e>;
++		high_temp_to_enter_pe40 = <0x27>;
++		low_temp_to_leave_pe40 = <0x0a>;
++		low_temp_to_enter_pe40 = <0x10>;
++		pe40_single_charger_input_current = <0x2dc6c0>;
++		pe40_single_charger_current = <0x2dc6c0>;
++		pe40_dual_charger_input_current = <0x2dc6c0>;
++		pe40_dual_charger_chg1_current = <0x1e8480>;
++		pe40_dual_charger_chg2_current = <0x1e8480>;
++		pe40_stop_battery_soc = <0x50>;
++		pe40_r_cable_1a_lower = <0x1f4>;
++		pe40_r_cable_2a_lower = <0x15f>;
++		pe40_r_cable_3a_lower = <0xf0>;
++		chg1_ta_ac_charger_current = <0x16e360>;
++		chg2_ta_ac_charger_current = <0x16e360>;
++		slave_mivr_diff = <0x186a0>;
++		dual_polling_ieoc = <0x6ddd0>;
++		cable_imp_threshold = <0x2bb>;
++		vbat_cable_imp_threshold = <0x3b8260>;
++		bif_threshold1 = <0x40d990>;
++		bif_threshold2 = <0x419ce0>;
++		bif_cv_under_threshold2 = <0x43e6d0>;
++		pd_vbus_low_bound = <0x4c4b40>;
++		pd_vbus_upper_bound = <0x4c4b40>;
++		pd_ichg_level_threshold = <0xf4240>;
++		pd_stop_battery_soc = <0x50>;
++		ibus_err = <0x0e>;
++		vsys_watt = <0x4c4b40>;
++		phandle = <0xb7>;
++	};
++
++	pd_adapter {
++		compatible = "mediatek,pd_adapter";
++		adapter_name = "pd_adapter";
++		phandle = <0xb8>;
++	};
++
++	rt9465_slave_chr {
++		compatible = "richtek,rt9465";
++		phandle = <0xb9>;
++	};
++
++	rt-pd-manager {
++		compatible = "mediatek,rt-pd-manager";
++	};
++
++	mt6370_pmu_eint {
++		phandle = <0xba>;
++	};
++
++	goodix_optical_fp {
++		compatible = "goodix,goodix_fp";
++		status = "okay";
++		phandle = <0xbb>;
++	};
++
++	goodix_fp {
++		compatible = "goodix,goodix_fp";
++		status = "okay";
++		phandle = <0xbc>;
++	};
++
++	fpc_interrupt {
++		status = "ok";
++		compatible = "fpc,fpc_irq";
++		phandle = <0xbd>;
++	};
++
++	oppo_fp_common {
++		compatible = "oppo,fp_common";
++		phandle = <0xbe>;
++	};
++
++	oppo_secure_common {
++		compatible = "oppo,secure_common";
++		phandle = <0xbf>;
++	};
++
++	mt6370_pd_eint {
++		phandle = <0xc0>;
++	};
++
++	scp_dvfs {
++		compatible = "mediatek,scp_dvfs";
++		clocks = <0x42 0x0f 0x2c 0x42 0x42 0x42 0x2e 0x42 0x30 0x42 0x40 0x42 0x2d 0x42 0x3d>;
++		clock-names = "clk_mux\0clk_pll_0\0clk_pll_1\0clk_pll_2\0clk_pll_3\0clk_pll_4\0clk_pll_5\0clk_pll_6";
++	};
++
++	swtp {
++		phandle = <0xc1>;
++	};
++
++	rt5081_pmu_eint {
++		phandle = <0xc2>;
++	};
++
++	rt5081_pd_eint {
++		phandle = <0xc3>;
++	};
++
++	pmic_clock_buffer_ctrl {
++		compatible = "mediatek,pmic_clock_buffer";
++		mediatek,clkbuf-quantity = <0x07>;
++		mediatek,clkbuf-config = <0x02 0x01 0x01 0x02 0x00 0x00 0x01>;
++		mediatek,clkbuf-driving-current = <0x01 0x01 0x01 0x01 0x01 0x01 0x01>;
++		phandle = <0xc4>;
++	};
++
++	msdc1_ins {
++		phandle = <0xc5>;
++	};
++
++	gyro {
++		phandle = <0xc6>;
++	};
++
++	mse {
++		phandle = <0xc7>;
++	};
++
++	als {
++		phandle = <0xc8>;
++	};
++
++	motor_pl {
++		phandle = <0xc9>;
++	};
++
++	motor_drv {
++		compatible = "motor_drv-8834";
++		phandle = <0xca>;
++	};
++
++	otg_iddig {
++		compatible = "mediatek,usb_iddig_bi_eint";
++		phandle = <0xcb>;
++	};
++
++	nfc {
++		compatible = "mediatek,nfc-gpio-v2";
++		gpio-rst = <0x13>;
++		gpio-rst-std = <0x1b 0x13 0x00>;
++		gpio-irq = <0x14>;
++		gpio-irq-std = <0x1b 0x14 0x00>;
++		phandle = <0xcc>;
++	};
++
++	irq_nfc {
++		compatible = "mediatek,irq_nfc-eint";
++		phandle = <0xcd>;
++	};
++
++	smart_pa {
++		phandle = <0xce>;
++	};
++
++	md1_sim1_hot_plug_eint {
++		phandle = <0xcf>;
++	};
++
++	md1_sim2_hot_plug_eint {
++		phandle = <0xd0>;
++	};
++
++	usb_c_pinctrl {
++		phandle = <0xd1>;
++	};
++
++	ssusb_ip_sleep {
++		compatible = "mediatek,usb_ipsleep";
++		interrupt-parent = <0x1b>;
++		interrupts = <0xb3 0x08 0xbb 0x00>;
++		status = "okay";
++		phandle = <0xd2>;
++	};
++
++	mt6370_pmu_dts {
++		interrupt-controller;
++		#interrupt-cells = <0x01>;
++		phandle = <0xd3>;
++
++		core {
++			compatible = "mediatek,mt6370_pmu_core";
++			interrupt-names = "otp\0vdda_ovp\0vdda_uv";
++			i2cstmr_rst_tmr = <0x00>;
++			mrstb_en;
++			mrstb_tmr = <0x03>;
++			int_wdt = <0x00>;
++			int_deg = <0x00>;
++		};
++
++		charger {
++			compatible = "mediatek,mt6370_pmu_charger";
++			interrupt-names = "chg_mivr\0chg_aiclmeasi\0attachi\0ovpctrl_uvp_d_evt\0chg_wdtmri\0chg_vbusov\0chg_tmri\0chg_treg\0dcdti\0bst_olpi";
++			charger_name = "primary_chg";
++			load_switch_name = "primary_load_switch";
++			ichg = <0x1e8480>;
++			aicr = <0x7a120>;
++			mivr = <0x432380>;
++			cv = <0x426030>;
++			ieoc = <0x249f0>;
++			safety_timer = <0x0c>;
++			dc_wdt = "\0=\t";
++			ircmp_resistor = <0x61a8>;
++			ircmp_vclamp = <0x7d00>;
++			enable_te;
++			enable_wdt;
++			lbp_hys_sel = <0x01>;
++			lbp_dt = <0x01>;
++			disable_vlgc;
++			fast_unknown_ta_dect;
++			post_aicl;
++		};
++
++		mt6370_pmu_fled1 {
++			compatible = "mediatek,mt6370_pmu_fled1";
++			interrupt-names = "fled_lvf\0fled2_short\0fled1_short";
++			fled_enable = <0x01>;
++			torch_cur = <0x493e0>;
++			strobe_cur = <0x124f80>;
++			strobe_timeout = <0x960>;
++		};
++
++		mt6370_pmu_fled2 {
++			compatible = "mediatek,mt6370_pmu_fled2";
++			fled_enable = <0x01>;
++			torch_cur = <0x30d40>;
++			strobe_cur = <0xf4240>;
++			strobe_timeout = <0x4b0>;
++		};
++
++		ldo {
++			compatible = "mediatek,mt6370_pmu_ldo";
++			interrupt-names = "ldo_oc";
++			ldo_oms = <0x01>;
++			ldo_vrc_lt = <0x01>;
++
++			mt6370_ldo {
++				regulator-name = "avdd";
++				regulator-min-microvolt = <0x186a00>;
++				regulator-max-microvolt = "\0=\t";
++			};
++		};
++
++		rgbled {
++			compatible = "mediatek,mt6370_pmu_rgbled";
++			interrupt-names = "isink4_short\0isink3_short\0isink2_short\0isink1_short\0isink4_open\0isink3_open\0isink2_open\0isink1_open";
++			mt,led_name = "mt6370_pmu_led1\0mt6370_pmu_led2\0mt6370_pmu_led3\0mt6370_pmu_led4";
++			mt,led_default_trigger = "cc_mode\0cc_mode\0cc_mode\0none";
++		};
++
++		bled {
++			compatible = "mediatek,mt6370_pmu_bled";
++			interrupt-names = "bled_ocp";
++			mt,bled_name = "mt6370_pmu_bled";
++			mt,chan_en = <0x0f>;
++			mt,map_linear;
++			mt,bl_ovp_level = <0x03>;
++			mt,bl_ocp_level = <0x02>;
++			mt,use_pwm;
++			mt,pwm_fsample = <0x02>;
++			mt,pwm_deglitch = <0x01>;
++			mt,pwm_hys_en = <0x01>;
++			mt,pwm_hys = <0x00>;
++			mt,pwm_avg_cycle = <0x00>;
++			mt,bled_ramptime = <0x03>;
++			mt,bled_flash_ramp = <0x01>;
++			mt,max_bled_brightness = <0x200>;
++			mt,bled_curr_scale = <0x00>;
++			mt,pwm_lpf_coef = <0x00>;
++		};
++
++		dsv {
++			compatible = "mediatek,mt6370_pmu_dsv";
++			interrupt-names = "dsv_vneg_ocp\0dsv_vpos_ocp\0dsv_bst_ocp\0dsv_vneg_scp\0dsv_vpos_scp";
++			db_ext_en = <0x00>;
++			db_periodic_fix = <0x00>;
++			db_single_pin = <0x00>;
++			db_freq_pm = <0x00>;
++			db_periodic_mode = <0x00>;
++			db_startup = <0x00>;
++			db_vneg_20ms = <0x01>;
++			db_vneg_disc = <0x00>;
++			db_vpos_20ms = <0x01>;
++			db_vpos_disc = <0x01>;
++			db_delay = <0x03>;
++			db_vbst = <0x1644>;
++			db_vpos_slew = <0x01>;
++			db_vneg_slew = <0x01>;
++
++			mt6370_dsvp {
++				regulator-name = "dsv_pos";
++				regulator-min-microvolt = "\0=\t";
++				regulator-max-microvolt = <0x5b8d80>;
++			};
++
++			mt6370_dsvn {
++				regulator-name = "dsv_neg";
++				regulator-min-microvolt = "\0=\t";
++				regulator-max-microvolt = <0x5b8d80>;
++			};
++		};
++	};
++
++	type_c_port0 {
++		tcpc-dual,supported_modes = <0x00>;
++		mt-tcpc,name = "type_c_port0";
++		mt-tcpc,role_def = <0x04>;
++		mt-tcpc,rp_level = <0x00>;
++		mt-tcpc,vconn_supply = <0x01>;
++		mt-tcpc,notifier_supply_num = <0x03>;
++		phandle = <0xd4>;
++
++		pd-data {
++			pd,vid = <0x29cf>;
++			pd,pid = <0x5081>;
++			pd,source-cap-ext = <0x171129cf 0x00 0x102 0x00 0x00 0x2000000>;
++			pd,mfrs = "RichtekTCPC";
++			pd,charging_policy = <0x21>;
++			pd,source-pdo-size = <0x01>;
++			pd,source-pdo-data = <0x19032>;
++			pd,sink-pdo-size = <0x02>;
++			pd,sink-pdo-data = <0x190c8 0x1912c>;
++			pd,id-vdo-size = <0x03>;
++			pd,id-vdo-data = <0xd10029cf 0x00 0x10000>;
++			bat,nr = <0x01>;
++			pd,country_nr = <0x00>;
++
++			bat-info0 {
++				bat,vid = <0x29cf>;
++				bat,pid = <0x1711>;
++				bat,mfrs = "bat1";
++				bat,design_cap = <0xbb8>;
++			};
++		};
++
++		dpm_caps {
++			local_dr_power;
++			local_dr_data;
++			local_usb_comm;
++			local_no_suspend;
++			local_vconn_supply;
++			attemp_enter_dp_mode;
++			attemp_discover_cable;
++			attemp_discover_id;
++			pr_check = <0x00>;
++			pr_check_gp_source;
++			dr_check = <0x00>;
++		};
++	};
++
++
++	regulator-vusb33 {
++		compatible = "regulator-fixed";
++		regulator-name = "vusb33";
++		regulator-min-microvolt = <0x325aa0>;
++		regulator-max-microvolt = <0x325aa0>;
++		regulator-always-on;
++		phandle = <0x100>;
++	};
++
++	regulator-va09 {
++		compatible = "regulator-fixed";
++		regulator-name = "va09";
++		regulator-min-microvolt = <0xd6930>;
++		regulator-max-microvolt = <0xd6930>;
++		regulator-always-on;
++		phandle = <0x101>;
++	};
++
++	/*
++	 * eMMC VMMC (3.3 V, always on). The vendor drives this rail from LK and
++	 * never models it; mainline's MMC core needs a supply for the controller
++	 * to advertise voltages at all - without it ocr_avail stays 0 and every
++	 * card attach fails with "no support for card's volts". regulator-fixed
++	 * is the right binding here because nothing in Linux should ever gate it.
++	 */
++	regulator_vmmc: regulator-vmmc {
++		compatible = "regulator-fixed";
++		regulator-name = "vmmc";
++		regulator-min-microvolt = <0x325aa0>;
++		regulator-max-microvolt = <0x325aa0>;
++		regulator-always-on;
++		phandle = <0x102>;
++	};
++};
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -9,3 +9,4 @@
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3-mainline.dtb
+ DTC_FLAGS_mt6771-oppo-a3-mainline := -@
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3-padt00.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
