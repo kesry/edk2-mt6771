@@ -184,6 +184,183 @@ rfs_systemd_enable() {
     rfs_umount_pseudo "$root"
 }
 
+# --- systemd disablement ---------------------------------------------------
+# The inverse of rfs_systemd_enable, needed because NetworkManager takes over
+# the interfaces these images used to hand to dhcpcd and wpa_supplicant. Both
+# packages stay installed - NetworkManager uses wpasupplicant as its backend -
+# but their units must not start on boot.
+#
+# "The maintainer script did not start it" is not the same as "it is disabled":
+# dpkg enables units through deb-systemd-helper, which policy-rc.d does not
+# block (policy-rc.d only stops the *start*). So the enablement has to be undone
+# explicitly.
+#
+#   rfs_systemd_disable <root> <unit>...
+rfs_systemd_disable() {
+    root=$1
+    shift
+    rfs_mount_pseudo "$root"
+    for u in "$@"; do
+        # Callers pass "dhcpcd", not "dhcpcd.service", and so the symlinks this
+        # sweeps for are named <unit>.service: match both spellings or the sweep
+        # silently matches nothing and the verification below lies.
+        case "$u" in
+            *.service) unit=$u; stem=${u%.service} ;;
+            *)         unit=$u.service; stem=$u ;;
+        esac
+
+        # Ask the image's own systemctl first (exact version match with the unit
+        # files), the host's second.
+        if [ -x "$root/usr/bin/systemctl" ] || [ -x "$root/bin/systemctl" ]; then
+            rfs_chroot "$root" /bin/systemctl disable "$stem" >/dev/null 2>&1 || true
+        fi
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --root="$root" disable "$stem" >/dev/null 2>&1 || true
+        fi
+
+        # Then verify instead of trusting the exit status: a systemctl in a
+        # chroot with no bus reports success in some versions and does nothing.
+        # Enablement is nothing but a symlink under
+        # /etc/systemd/system/<target>.wants, so it can be removed directly.
+        for d in "$root"/etc/systemd/system/*.wants "$root"/etc/systemd/system/*.requires; do
+            [ -d "$d" ] || continue
+            for l in "$d"/*; do
+                [ -L "$l" ] || continue
+                case "${l##*/}" in
+                    "$stem"|"$unit") rm -f "$l" ;;
+                esac
+            done
+        done
+
+        left=0
+        for d in "$root"/etc/systemd/system/*.wants "$root"/etc/systemd/system/*.requires; do
+            [ -d "$d" ] || continue
+            if [ -L "$d/$unit" ] || [ -L "$d/$stem" ]; then left=$((left + 1)); fi
+        done
+        if [ "$left" = "0" ]; then
+            rfs_log "disabled $unit"
+        else
+            rfs_warn "could not disable $unit: $left enable symlink(s) still present"
+        fi
+    done
+    rfs_umount_pseudo "$root"
+}
+
+# --- NetworkManager --------------------------------------------------------
+# Both distribution images ship NetworkManager so that joining a network is
+# `nmcli device wifi connect` instead of hand-editing wpa_supplicant.conf and
+# restarting two services. The packages differ per distribution; the policy and
+# the a3-wifi ordering must not, so they live here.
+#
+#   rfs_nm_config <root> <systemd|openrc>
+rfs_nm_config() {
+    root=$1
+    init=$2
+
+    # --- policy ------------------------------------------------------------
+    mkdir -p "$root/etc/NetworkManager/conf.d"
+    cat > "$root/etc/NetworkManager/conf.d/90-a3.conf" <<'NMCONF'
+# A3 (MT6771 + MT6631 / CONSYS) NetworkManager policy.
+# Written by Tools/rootfs-lib.sh:rfs_nm_config - edits are lost on rebuild.
+
+[main]
+# keyfile only. Neither image installs ifupdown, so the ifupdown plugin would
+# have nothing to read while still being able to claim interfaces from a second
+# source of truth (/etc/network/interfaces). Alpine's own package default is
+# the same list minus ifupdown.
+plugins=keyfile
+# resolv.conf: neither image has resolvconf or systemd-resolved. Left on "auto",
+# rc-manager would fall through to the symlink strategy and replace
+# /etc/resolv.conf with a link into /run, which dangles after a reboot.
+dns=default
+rc-manager=file
+
+[device]
+# NetworkManager's default; stated so it is clear the interfaces below are the
+# only exceptions.
+managed=true
+# MT6631 vendor driver (wlan_drv_gen3, not upstream mac80211): the firmware owns
+# the MAC table and there is no reason to expect it accepts the probe-request
+# source MAC being randomised per scan. With this left on, a scan that the driver
+# rejects comes back empty - `nmcli device wifi list` shows nothing while wlan0
+# is perfectly up, which is the least diagnosable failure mode here. Disabling it
+# costs nothing when the driver would have coped.
+wifi.scan-rand-mac-address=no
+# The vendor stack is a full-mac driver on top of wpa_supplicant; iwd (the other
+# backend NetworkManager knows) has no nl80211 support here.
+wifi.backend=wpa_supplicant
+# usb0/usb1 is the RNDIS gadget netdev, and it is owned by
+# Tools/a3-usb-gadget.sh, not by NetworkManager: that script gives the link the
+# fixed address 02:00:a3:00:00:02 and puts 10.42.1.2/24 on it itself. If NM took
+# it, its auto-created "Wired connection 1" would run DHCP on it and flush that
+# address, which is the link the device is usually reached over. The MAC is
+# matched as well as the name because the netdev is not always called usb0 (the
+# gadget script finds it by MAC for the same reason).
+# Semicolons separate the match specs, see NetworkManager.conf(5).
+unmanaged-devices=interface-name:usb0;interface-name:usb1;interface-name:usb2;interface-name:usb3;mac:02:00:a3:00:00:02;interface-name:veth*;interface-name:docker*;interface-name:virbr*;interface-name:br-*;interface-name:tun*;interface-name:tap*
+NMCONF
+
+    # --- ordering: NetworkManager must not start before a3-wifi -------------
+    # wlan0 does not exist until a3wcn has powered CONSYS on and wlan_drv_gen3
+    # has registered the netdev (docs/wifi.md section 6). NetworkManager would
+    # still notice the interface when it appears - the kernel emits a udev add
+    # event for it - but its first activation attempt then races the power-on.
+    # The services are ordered instead, which costs nothing when the WiFi comes
+    # up quickly.
+    case "$init" in
+    systemd)
+        mkdir -p "$root/etc/systemd/system/NetworkManager.service.d"
+        cat > "$root/etc/systemd/system/NetworkManager.service.d/10-a3-wifi.conf" <<'NMDROPIN'
+# Start after the WiFi power-on: wlan0 is registered by a3-wifi, not by the
+# kernel at boot (docs/wifi.md section 6). Wants= rather than Requires=: a
+# failed power-on (missing NVRAM, no firmware) must still leave usb0 and a
+# functional NetworkManager, not a box with no network at all.
+[Unit]
+Wants=a3-wifi.service
+After=a3-wifi.service
+NMDROPIN
+        rfs_log "NetworkManager: After/Wants a3-wifi.service (systemd drop-in)"
+        ;;
+    openrc)
+        # Editing /etc/init.d/networkmanager would be overwritten by the next
+        # `apk upgrade`. openrc-run(8) documents the supported alternative: the
+        # /etc/conf.d/${RC_SVCNAME} file may add dependency edges with an rc_
+        # prefix, so rc_after/rc_want work exactly like an `after`/`want` line
+        # in depend(). rc_after is ordering only - a failed a3-wifi does not
+        # stop NetworkManager, it only delays it by however long the power-on
+        # attempt takes.
+        mkdir -p "$root/etc/conf.d"
+        cat > "$root/etc/conf.d/networkmanager" <<'NMCONFD'
+# Keep this file in step with Tools/rootfs-lib.sh:rfs_nm_config.
+# The packaged /etc/init.d/networkmanager only has depend() { need dbus;
+# provide net; } and knows nothing about the vendor WiFi stack, so the ordering
+# against a3-wifi is added here (openrc-run(8): configuration files under
+# /etc/conf.d may add dependency edges through rc_-prefixed variables).
+rc_after="a3-wifi"
+rc_want="a3-wifi"
+NMCONFD
+        rfs_log "NetworkManager: after/want a3-wifi (OpenRC /etc/conf.d)"
+        ;;
+    *)
+        rfs_die "rfs_nm_config: unknown init system '$init'"
+        ;;
+    esac
+}
+
+# Install the user-facing front end. Takes the source path explicitly instead of
+# guessing from $0: this library is sourced by scripts that live next to it, but
+# guessing which script that was is exactly the kind of cleverness that breaks
+# when a caller moves.
+#
+#   rfs_wifi_connect_install <root> <path-to-a3-wifi-connect.sh>
+rfs_wifi_connect_install() {
+    root=$1
+    src=$2
+    [ -f "$src" ] || rfs_die "a3-wifi-connect.sh not found: $src"
+    install -D -m 0755 "$src" "$root/usr/local/sbin/a3-wifi-connect"
+    rfs_log "installed /usr/local/sbin/a3-wifi-connect"
+}
+
 # --- packing ---------------------------------------------------------------
 # Build an ext4 image sized from the actual content, convert to an Android
 # sparse image, and (optionally) keep the raw .img alongside.

@@ -11,8 +11,9 @@
 # Pipeline:
 #   1. fetch alpine-minirootfs-<ver>-aarch64.tar.gz
 #   2. apk add the package set through qemu-user-static
-#   3. configure: fstab, hostname, root login, sshd, chrony, dhcpcd, console,
-#      USB gadget, OpenRC runlevels
+#   3. configure: fstab, hostname, root login, sshd, chrony, NetworkManager
+#      (dhcpcd/wpa_supplicant stay installed but disabled), console, USB gadget,
+#      OpenRC runlevels
 #   4. install the kernel bundle with --init=openrc
 #   5. pack ext4 and convert to a sparse image
 #
@@ -23,7 +24,9 @@
 #   WORK          scratch dir           (default $PWD/work-rootfs-alpine)
 #   OUT           output dir            (default $PWD/out-rootfs)
 #   KERNEL_BUNDLE prebuilt a3-kernel-boot.tar.gz
-#   IMG_MAX_MB    soft cap on image size (default 300)
+#   IMG_MAX_MB    soft cap on image size (default 300; 400 is the size the
+#                 NetworkManager package set justifies - see the package
+#                 comment above and the note on this line)
 #   ROOT_PASSWORD root password         (default a3)
 set -euo pipefail
 
@@ -35,6 +38,13 @@ ALPINE_REL=${ALPINE_REL:-3.20.10}
 WORK=${WORK:-$PWD/work-rootfs-alpine}
 OUT=${OUT:-$PWD/out-rootfs}
 KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
+# Deliberately left at 300: rfs_pack() below treats the cap as soft (it warns and
+# sizes the image to fit anyway), and the CI matrix in .github/workflows/build.yml
+# passes IMG_MAX_MB explicitly, so changing the default here would not change the
+# build. The NetworkManager step adds ~18 MiB of payload, which moves the
+# content*1.2+64 formula from "comfortably under" to "within a few tens of MiB"
+# of 300. 400 is the value that matches this package set; see docs/wifi.md
+# section 11 for the arithmetic.
 IMG_MAX_MB=${IMG_MAX_MB:-300}
 ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 
@@ -48,10 +58,33 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #   - OpenRC init scripts live in separate *-openrc subpackages, and the main
 #     packages do NOT depend on them. Without the four below the image boots
 #     with sshd, chronyd, dhcpcd and wpa_supplicant installed but never started.
+#   - the WiFi front end is three packages, not one:
+#       networkmanager          the daemon (v3.20: community, 1.46.6-r0)
+#       networkmanager-cli      `nmcli` - the daemon package does not ship it
+#       networkmanager-openrc   /etc/init.d/networkmanager; also an install_if
+#                               package, listed so the intent is explicit
+#     and D-Bus is a hard requirement: NetworkManager connects to the system bus
+#     at startup. `dbus` ships the daemon only, so dbus-openrc is required as
+#     well, and dbus has to be in the default runlevel (see step 5).
+#
+# Size, from the v3.20 APKINDEX for aarch64 (main + community) - `apk add
+# --simulate` needs a live mirror and a working qemu, the index answers the same
+# question offline. S = download, I = installed bytes:
+#   networkmanager          S=1221207 I=2904064
+#   networkmanager-common   S= 234871 I=1286144   (pulled in by the above)
+#   libnm                   S= 468153 I=1392640   (pulled in by the above)
+#   networkmanager-cli      S= 287365 I= 983040
+#   networkmanager-openrc   S=   1984 I=  20480
+#   dbus                    S= 124079 I= 790528
+#   dbus-openrc             S=   2260 I=  24576
+# Resolving the full dependency closure of the set below gives 15 new packages,
+# +6.1 MiB download and +18.2 MiB installed (87 -> 102 packages, 55.9 -> 74.1
+# MiB of package payload); the extra visitors are glib, nss, nspr, readline,
+# libmount, libndp and friends. IMG_MAX_MB is discussed at the Env block.
 CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chrony
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
-  dhcpcd"
+  dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-openrc"
 
 EXTRA_PKGS="curl wget doas nano less strace lsof htop"
 
@@ -111,6 +144,12 @@ for p in $EXTRA; do
         || rfs_warn "convenience package '$p' not installed; the image is still usable"
 done
 
+# apk keeps every .apk it fetched in /var/cache/apk, and that directory ships in
+# the image: it is dead weight (12.6 MiB of download for the set above, 6.1 MiB
+# of it NetworkManager) on a device with no mirror to serve it from.
+rm -rf "$ROOT/var/cache/apk"
+mkdir -p "$ROOT/var/cache/apk"
+
 rfs_umount_pseudo "$ROOT"
 
 # ---------------------------------------------------------------------------
@@ -150,11 +189,23 @@ PermitRootLogin yes
 PasswordAuthentication yes
 EOF
 
+# dhcpcd and wpa_supplicant are installed but not enabled (see step 5):
+# NetworkManager owns wlan0 now - it launches wpa_supplicant itself and does the
+# DHCP - so leaving both enabled would put two DHCP clients on one interface.
+# The file stays on disk as the manual fallback.
+#
+# `nohook wpa_supplicant` is gone: it existed to stop dhcpcd from starting the
+# supplicant, which is NetworkManager's job now, and it no longer describes
+# anything true in this image.
 cat > "$ROOT/etc/dhcpcd.conf" <<'EOF'
+# dhcpcd is NOT enabled at boot; NetworkManager manages the interfaces.
+# Manual fallback: fill in your network below (or in wpa_supplicant.conf), then
+#   rc-service wpa_supplicant start && rc-service dhcpcd start
+# The RNDIS gadget interface is not always called usb0 - a3-usb-gadget finds it
+# by MAC (02:00:a3:00:00:02) for that reason.
 interface usb0
 static ip_address=10.42.1.2/24
 nogateway
-nohook wpa_supplicant
 EOF
 
 rfs_console_openrc "$ROOT"
@@ -162,11 +213,27 @@ rfs_console_openrc "$ROOT"
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_openrc "$ROOT"
 
+# NetworkManager policy (keyfile only, no scan MAC randomisation, usb0 left to
+# the gadget) plus the ordering against a3-wifi: both live in rootfs-lib.sh so
+# the Alpine and Debian images cannot drift apart on them.
+rfs_nm_config "$ROOT" openrc
+rfs_wifi_connect_install "$ROOT" "$SELF_ROOT/Tools/a3-wifi-connect.sh"
+
 # WiFi credentials are per-user, so ship a template instead of a config.
+# NetworkManager keeps its own profiles under /etc/NetworkManager/system-connections
+# and never reads this file, which is what keeps the manual path usable.
 mkdir -p "$ROOT/etc/wpa_supplicant"
 cat > "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" <<'EOF'
-# A3 WiFi configuration. Fill in the network block, then:
-#   rc-service wpa_supplicant restart && rc-service dhcpcd restart
+# A3 WiFi configuration - the MANUAL fallback, not what boots the network.
+#
+# The normal way is NetworkManager:
+#   a3-wifi-connect                       # list networks
+#   a3-wifi-connect "<SSID>" "<password>"  # join, prints the address
+#
+# This file is only read by a wpa_supplicant you start by hand, and only after
+# NetworkManager has let go of wlan0:
+#   rc-service networkmanager stop
+#   rc-service wpa_supplicant start && rc-service dhcpcd start
 ctrl_interface=/run/wpa_supplicant
 update_config=1
 country=CN
@@ -197,11 +264,30 @@ rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" openrc
 # ---------------------------------------------------------------------------
 # Written directly rather than by running rc-update under qemu: the runlevel
 # directory is the whole of rc-update's state, and this keeps the step readable.
+#
+# dhcpcd and wpa_supplicant are deliberately NOT in this list any more.
+# NetworkManager replaces both: it launches wpa_supplicant as its backend (the
+# package is still installed for that) and runs DHCP itself. Leaving them
+# enabled means two processes writing the same interface at boot.
+#
+# dbus comes before networkmanager in the list only for readability - the order
+# of the loop does not matter, because the packaged init script already carries
+# `depend() { need dbus; ... }` and that edge is what actually orders them.
+# Enabling dbus is still required: `need` starts a dependency, but the runlevel
+# entry is what makes the system bus part of the default runlevel.
 rfs_log "enabling services in the default runlevel"
-for svc in sshd chronyd dhcpcd wpa_supplicant a3-usb-gadget a3-wifi; do
+for svc in sshd chronyd dbus networkmanager a3-usb-gadget a3-wifi; do
     [ -e "$ROOT/etc/init.d/$svc" ] || { rfs_warn "no init script for $svc; skipped"; continue; }
     mkdir -p "$ROOT/etc/runlevels/default"
     ln -sf "/etc/init.d/$svc" "$ROOT/etc/runlevels/default/$svc"
+done
+
+# Defence in depth: none of the *-openrc packages carry a post-install hook that
+# would enable themselves (checked against the v3.20 packages), but an image
+# built by an older tree, or by a hand-installed package, must not keep the old
+# pair around to fight NetworkManager.
+for svc in dhcpcd wpa_supplicant; do
+    rm -f "$ROOT/etc/runlevels/default/$svc"
 done
 
 # ---------------------------------------------------------------------------
