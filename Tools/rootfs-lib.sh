@@ -134,12 +134,19 @@ rfs_console_openrc() {
     # spelling of "--autologin root".
     ib="$root/etc/inittab"
     [ -f "$ib" ] || : > "$ib"
-    grep -q '^tty1::'   "$ib" 2>/dev/null || \
-        printf 'tty1::respawn:/sbin/getty -L -n -l /bin/sh tty1 115200 vt100\n' >> "$ib"
-    grep -q '^ttyGS0::' "$ib" 2>/dev/null || \
-        printf 'ttyGS0::respawn:/sbin/getty -L -n -l /bin/sh ttyGS0 115200 vt100\n' >> "$ib"
-    grep -q '^ttyS0::'  "$ib" 2>/dev/null || \
-        printf 'ttyS0::respawn:/sbin/getty -L -n -l /bin/sh ttyS0 921600 vt100\n' >> "$ib"
+    # Replace, do not skip: Alpine's stock inittab already has
+    #   tty1::respawn:/sbin/getty 38400 tty1
+    # so a "grep -q '^tty1::' ||" guard would never fire and the console would keep
+    # asking for a password. Drop every existing line for that console first, then
+    # add ours - idempotent either way.
+    _a3_tty() {
+        _t=$1; _b=$2
+        sed -i "/^${_t}::/d" "$ib" 2>/dev/null || true
+        printf '%s::respawn:/sbin/getty -L -n -l /bin/sh %s %s vt100\n' "$_t" "$_t" "$_b" >> "$ib"
+    }
+    _a3_tty tty1   115200
+    _a3_tty ttyGS0 115200
+    _a3_tty ttyS0  921600
     rfs_log "console: openrc getty autologin on tty1, ttyGS0 and ttyS0 (921600)"
 }
 
