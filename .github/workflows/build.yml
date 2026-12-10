@@ -899,8 +899,10 @@ jobs:
       # both. fnOS produces only a .simg (its builder drops the raw image once
       # the conversion succeeds), so its .img step matches nothing and is
       # skipped rather than failing.
+      # Upload unconditionally: on a cache hit the image is restored rather than
+      # rebuilt, and gating the upload on "not cached" meant those runs produced
+      # no artifact at all - the rootfs silently vanished from Artifacts.
       - name: Upload .simg (${{ matrix.flavor }})
-        if: steps.rcache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.image }}-simg-${{ github.run_number }}
@@ -908,7 +910,6 @@ jobs:
           if-no-files-found: error
 
       - name: Upload .img (${{ matrix.flavor }})
-        if: steps.rcache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.image }}-img-${{ github.run_number }}
