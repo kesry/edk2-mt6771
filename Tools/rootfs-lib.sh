@@ -122,18 +122,25 @@ EOF
 
 rfs_console_openrc() {
     root=$1
-    # Alpine ships a plain inittab; append the two getty lines if absent.
+    # Alpine ships a plain inittab. All three consoles get an autologin shell:
+    #   tty1    the framebuffer console (needs a physically attached keyboard)
+    #   ttyGS0  the USB ACM gadget serial port
+    #   ttyS0   the hardware UART at 921600, which GRUB already passes as
+    #           console=ttyS0,921600n8 - without a getty here the kernel log
+    #           comes out but there is no shell to type into
+    # This is a headless bring-up board; a password on the serial port helps
+    # nobody when the whole point of the cable is to get a shell on a machine
+    # that has no other console. 'getty -n -l /bin/sh' is the busybox/agetty
+    # spelling of "--autologin root".
     ib="$root/etc/inittab"
     [ -f "$ib" ] || : > "$ib"
-    # tty1 is the framebuffer console: autologin there is safe, it needs a
-    # physically attached keyboard. ttyGS0 is the USB serial port and is
-    # deliberately NOT autologin - the cable can be plugged into any host, and
-    # the fnOS and Debian images prompt for a password there too.
-    grep -q '^tty1::' "$ib" 2>/dev/null || \
+    grep -q '^tty1::'   "$ib" 2>/dev/null || \
         printf 'tty1::respawn:/sbin/getty -L -n -l /bin/sh tty1 115200 vt100\n' >> "$ib"
     grep -q '^ttyGS0::' "$ib" 2>/dev/null || \
-        printf 'ttyGS0::respawn:/sbin/getty -L ttyGS0 115200 vt100\n' >> "$ib"
-    rfs_log "console: openrc getty on tty1 (autologin) and ttyGS0 (password)"
+        printf 'ttyGS0::respawn:/sbin/getty -L -n -l /bin/sh ttyGS0 115200 vt100\n' >> "$ib"
+    grep -q '^ttyS0::'  "$ib" 2>/dev/null || \
+        printf 'ttyS0::respawn:/sbin/getty -L -n -l /bin/sh ttyS0 921600 vt100\n' >> "$ib"
+    rfs_log "console: openrc getty autologin on tty1, ttyGS0 and ttyS0 (921600)"
 }
 
 # --- systemd enablement ----------------------------------------------------

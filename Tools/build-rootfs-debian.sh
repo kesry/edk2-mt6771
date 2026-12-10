@@ -207,6 +207,42 @@ rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" systemd
 rfs_systemd_enable "$ROOT" ssh chrony dhcpcd wpa_supplicant getty@tty1
 
 # ---------------------------------------------------------------------------
+# 4c. passwordless root on every console
+#
+# The board is headless: the two ways in are the USB ACM gadget (ttyGS0) and the
+# hardware UART at 921600 (ttyS0, which GRUB already puts on the kernel command
+# line). Neither had a getty before - the UART produced kernel logs and then
+# nothing to type into - and tty1 only prompted. fnOS already autologins on
+# ttyGS0; do the same here so all three images behave alike.
+#
+# A password on a serial port buys little on a device whose whole purpose is to
+# give you a shell over that cable, and it does not protect the network side,
+# which is where sshd's own authentication applies.
+# ---------------------------------------------------------------------------
+_tty_autologin() {
+    _tty=$1
+    _baud=$2
+    _d="$ROOT/etc/systemd/system/serial-getty@${_tty}.service.d"
+    mkdir -p "$_d"
+    cat > "$_d/zz-autologin.conf" <<AUTOLOGIN
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud ${_baud} %I \$TERM
+AUTOLOGIN
+}
+_tty_autologin ttyGS0 115200,57600,38400,9600
+_tty_autologin ttyS0  921600,115200,57600,38400,9600
+
+mkdir -p "$ROOT/etc/systemd/system/getty@tty1.service.d"
+cat > "$ROOT/etc/systemd/system/getty@tty1.service.d/zz-autologin.conf" <<AUTOLOGIN
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear %I \$TERM
+AUTOLOGIN
+
+rfs_systemd_enable "$ROOT" serial-getty@ttyGS0 serial-getty@ttyS0
+
+# ---------------------------------------------------------------------------
 # 5. pack
 # ---------------------------------------------------------------------------
 rfs_verify "$ROOT"
