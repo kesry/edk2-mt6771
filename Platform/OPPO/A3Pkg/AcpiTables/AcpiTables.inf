@@ -1,0 +1,61 @@
+## @file
+#  ACPI tables for the OPPO A3 (PADT00, MediaTek MT6771).
+#
+#  This module is USER_DEFINED and produces no code: each source is either a
+#  ".aslc" (a C data structure compiled by the "Acpi-Table-Code-File" rule into
+#  <name>.acpi) or a ".asl" (real AML compiled by iasl through the
+#  "Acpi-Source-Language-File" rule into <name>.aml).  The FDF rule
+#  [Rule.Common.USER_DEFINED.ACPITABLE] (Silicon/MediaTek/MediaTekPkg/
+#  MediaTekCommonFdf.inc:143-147) then packs *all* of those outputs into a
+#  single FREEFORM FFS file, one RAW section per table:
+#
+#    AcpiTables.ffs
+#      +- RAW (Dbg2.acpi)   "DBG2"
+#      +- RAW (Dsdt.aml)    "DSDT"
+#      +- RAW (Facp.acpi)   "FACP"
+#      +- RAW (Gtdt.acpi)   "GTDT"
+#      +- RAW (Madt.acpi)   "APIC"
+#      +- RAW (Pptt.acpi)   "PPTT"
+#      +- RAW (Spcr.acpi)   "SPCR"
+#    (sorted alphabetically by file name - Section.GetFileList() sorts them)
+#
+#  AcpiPlatformDxe (already in the FV) reads that file, walks the RAW sections
+#  and calls AcpiTableProtocol->InstallAcpiTable() on each one; AcpiTableDxe
+#  then publishes the RSDP/XSDT and patches the FADT's DSDT/X_DSDT fields.
+#
+#  FILE_GUID is the well-known ACPI table storage GUID
+#  7E374E25-8E01-4FEE-87F2-390C23C606CD, which is also the default value of
+#  PcdAcpiTableStorageFile (MdeModulePkg.dec:1172).  Keeping them identical
+#  means the FFS file and the PCD cannot drift apart.  a3.dsc re-states the PCD
+#  inside its A3_ENABLE_ACPI guard so that the switch is visible in one place.
+#
+#  NOTHING HERE IS BUILT UNLESS A3_ENABLE_ACPI=TRUE:
+#    - a3.dsc / a3-acm.dsc only list this INF inside "!if $(A3_ENABLE_ACPI) == TRUE"
+#    - a3.fdf / a3-acm.fdf only add the FFS file inside the same guard
+#    - PcdAcpiTableStorageFile is only defined inside the same guard
+#  With the switch off, the firmware volume is byte-for-byte what it was before
+#  this directory existed.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = AcpiTables
+  FILE_GUID                      = 7E374E25-8E01-4FEE-87F2-390C23C606CD
+  MODULE_TYPE                    = USER_DEFINED
+  VERSION_STRING                 = 1.0
+
+[Sources]
+  # Binary tables: plain C structures, compiled to <name>.acpi
+  Dbg2.aslc
+  Facp.aslc
+  Gtdt.aslc
+  Madt.aslc
+  Pptt.aslc
+  Spcr.aslc
+  # Real AML: compiled by iasl to Dsdt.aml
+  Dsdt.asl
+
+[Packages]
+  MdePkg/MdePkg.dec

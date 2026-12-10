@@ -1,0 +1,136 @@
+/** @file
+  Processor Properties Topology Table (PPTT) for the OPPO A3 (PADT00, MT6771).
+
+  PROVENANCE (all inside this repository):
+
+  - Topology: one physical package -> two clusters -> four cores each.
+      DTS mt6771-oppo-a3.dts:66-144
+        cpu@000..003  reg = 0x000..0x003  compatible = "arm,cortex-a53"  (cluster 0, LITTLE)
+        cpu@100..103  reg = 0x100..0x103  compatible = "arm,cortex-a73"  (cluster 1, big)
+      DTS mt6771-oppo-a3.dts:146-185  cpu-map { cluster0 { core0..core3 }; cluster1 { core0..core3 }; }
+      Cross-check: Silicon/MediaTek/MT8183Pkg/MT8183.dsc:38-39
+        PcdCoreCount = 8, PcdClusterCount = 2.
+    The DT `reg` of a cpu node is the MPIDR, so the ACPI processor UID used for
+    each core node below is the same 0..7 numbering as MADT's AcpiProcessorUid
+    (mt6771-oppo-a3.dts:66/76/86/96/106/116/126/136 -> uid 0..7).
+
+  - Structure layout: MdePkg/Include/IndustryStandard/Acpi62.h,
+    EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR and
+    EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER.
+
+  What Linux requires (checked against the kernel in this tree):
+  - drivers/acpi/pptt.c:264-299 acpi_find_processor_node(): a CPU node must
+    satisfy  length == sizeof(processor node) + 4 * NumberOfPrivateResources
+    and must be a leaf.  All nodes here have NumberOfPrivateResources = 0 and
+    Length = sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR) = 20 bytes, and the
+    core nodes are leaves (no node points at them).
+  - drivers/acpi/pptt.c:216-245 acpi_pptt_leaf_node(): with table revision 1 it
+    decides "leaf" by walking the table looking for children, which is why the
+    revision is left at 1 and the ACPI 6.3 "leaf node" flag is not used.
+  - drivers/acpi/pptt.c:24-37 fetch_pptt_subtable(): a parent offset of 0 is
+    "there is no subtable there", i.e. the package node is the root.  That is
+    what the package node's Parent = 0 means below.
+  - The core nodes set AcpiProcessorIdValid (bit 1 of the flags) because
+    topology_get_acpi_cpu_tag() (drivers/acpi/pptt.c:514-540) returns the
+    AcpiProcessorId for a node that has it set, and the MADT UID otherwise.
+  - No cache structures: NumberOfPrivateResources = 0 everywhere, so
+    cache_setup_acpi() finds nothing and /sys/devices/system/cpu/cpuN/cache
+    stays empty in the ACPI path.  That is a deliberate Phase 1 simplification.
+    TODO(PHASE 2): add L1I/L1D/L2 cache nodes once the sizes and associativity
+    have been measured on this board (Cortex-A53 and Cortex-A73 differ, and
+    docs/uefi-acpi.md forbids copying SoC values from templates).
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+
+#define A3_CPU_COUNT        8
+#define A3_CLUSTER_COUNT    2
+#define A3_CORES_PER_CLUSTER (A3_CPU_COUNT / A3_CLUSTER_COUNT)
+
+//
+// One processor hierarchy node.
+//   PhysicalPackage      : set on the package node only.
+//   AcpiProcessorIdValid : set on the core nodes only (see header).
+//   Parent               : offset of the parent node from the start of the
+//                          table, 0 for the root.
+//   NumberOfPrivateResources : 0 - no cache structures follow the node.
+//
+#define A3_PPTT_NODE_INIT(PhysicalPackage, IdValid, ParentOffset, AcpiProcessorId) { \
+    EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,                       /* UINT8  Type */        \
+    sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR),         /* UINT8  Length */      \
+    {                                                       /* UINT8  Reserved[2] */ \
+      EFI_ACPI_RESERVED_BYTE,                                                        \
+      EFI_ACPI_RESERVED_BYTE                                                         \
+    },                                                                               \
+    { PhysicalPackage, IdValid, 0 },                        /* UINT32 Flags (bitfield) */ \
+    ParentOffset,                                           /* UINT32 Parent */      \
+    AcpiProcessorId,                                        /* UINT32 AcpiProcessorId */ \
+    0                                                       /* UINT32 NumberOfPrivateResources */ \
+  }
+
+#pragma pack (1)
+typedef struct {
+  EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER  Header;
+  EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR                    Package;
+  EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR                    Cluster[A3_CLUSTER_COUNT];
+  EFI_ACPI_6_2_PPTT_STRUCTURE_PROCESSOR                    Core[A3_CPU_COUNT];
+} A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE;
+#pragma pack ()
+
+STATIC A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE Pptt = {
+  {
+    A3_ACPI_HEADER (
+      EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_STRUCTURE_SIGNATURE,  // "PPTT"
+      A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE,
+      EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_REVISION              // 0x01
+      )
+  },
+  //
+  // Physical package (the SoC).  Parent = 0: root of the tree.
+  //
+  A3_PPTT_NODE_INIT (1, 0, 0, 0),
+  {
+    //
+    // Cluster 0 (4 x Cortex-A53, MPIDR 0x000..0x003) and
+    // cluster 1 (4 x Cortex-A73, MPIDR 0x100..0x103).
+    // Containers: no ACPI processor ID of their own, parent = the package.
+    //
+    A3_PPTT_NODE_INIT (0, 0,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Package), 0),
+    A3_PPTT_NODE_INIT (0, 0,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Package), 0)
+  },
+  {
+    //
+    // Core 0..3: children of cluster 0.  UID = MADT AcpiProcessorUid.
+    //
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[0]), 0),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[0]), 1),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[0]), 2),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[0]), 3),
+    //
+    // Core 4..7: children of cluster 1.
+    //
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[1]), 4),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[1]), 5),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[1]), 6),
+    A3_PPTT_NODE_INIT (0, 1,
+      OFFSET_OF (A3_ACPI_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Cluster[1]), 7)
+  }
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable.
+//
+VOID* CONST ReferenceAcpiTable = &Pptt;

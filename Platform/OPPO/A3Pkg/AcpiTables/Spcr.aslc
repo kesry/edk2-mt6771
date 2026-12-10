@@ -1,0 +1,157 @@
+/** @file
+  Serial Port Console Redirection Table (SPCR) for the OPPO A3 (PADT00, MT6771).
+
+  This is the highest-value table in the whole package: today the firmware
+  produces no serial output at all (docs/boot-flow.md: "this machine has no
+  serial port during EDK2"), so earlycon via SPCR is the first way to see what
+  the kernel does before the real console driver binds.
+
+  PROVENANCE (all inside this repository):
+
+  - UART0 base address 0x11002000, 4 KiB window:
+      DTS mt6771-oppo-a3.dts:2171-2173
+        serial@11002000 { compatible = "mediatek,mt6577-uart";
+                          reg = <0x00 0x11002000 0x00 0x1000>; ... }
+      Same address in work/linux-6.18.58/arch/arm64/boot/dts/mediatek/mt6771.dtsi:140-144
+      and in the EDK2-side UART library
+      (Silicon/MediaTek/MediaTekPkg/Library/UartSerialPortLib/UartSerialPortLib.c,
+      which is hard-coded to 0x11002000 - that is the port this firmware
+      already writes to).
+
+  - GSIV 123 = GIC SPI 91 + 32:
+      DTS mt6771-oppo-a3.dts:2174  interrupts = <0x00 0x5b 0x08>;
+      (0x5b = 91, type 8 = IRQ_TYPE_LEVEL_HIGH -> level, active high)
+      Cross-check: mt6771.dtsi:141 "interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>".
+
+  - Baud rate 921600, 8N1, no flow control:
+      Tools/mkesp.sh:103,107,112,150,186  console=ttyS0,921600n8
+      DTS mt6771-oppo-a3.dts:57            bootargs ... console=ttyS0,921600n1
+      (the "n8" form is the GRUB one and is authoritative for the kernel
+       command line; the LK one says n1, which is the same thing in 8250
+       terms: no parity, 1 stop bit)
+    The baud clock is the 26 MHz crystal:
+      DTS mt6771-oppo-a3.dts:2175-2176  clocks = <0x2c 0x15 0x15>; clock-names = "baud\0bus";
+      DTS mt6771-oppo-a3.dts:596-600    clk26m { clock-frequency = <0x18cba80>; }  (26 000 000)
+
+  - Encoding: the legacy 3-bit "Baud Rate" field cannot express 921600, so this
+    table is written with the ACPI 6.5 layout, which appends
+    UART Clock Frequency / Precise Baud Rate / namespace string after the PCI
+    fields, and Revision = 4.  Linux only looks at those fields when
+    header.revision >= 4 (drivers/acpi/spcr.c:152-183:
+    "SPCR 1.09 defines Precise Baud Rate Filed ... If this field is zero or not
+    present, Configured Baud Rate is used").  The legacy BaudRate byte is left
+    0 = "preconfigured by the firmware or bootloader", which is also true here
+    (LK sets 921600 and UEFI never touches the divisor).
+    The layout was checked field by field against
+    work/linux-6.18.58/include/acpi/actbl3.h:102-128 (struct acpi_table_spcr).
+
+  - Interface type 0x12 = "16550-compatible with parameters defined in Generic
+    Address Structure" (MdePkg/Include/IndustryStandard/SerialPortConsoleRedirectionTable.h,
+    EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_INTERFACE_TYPE_16550_WITH_GAS).
+    MTK's UART is an 8250 work-alike (drivers/tty/serial/8250/8250_mtk.c), not a
+    PL011, and it is memory mapped, so 0x12 is the closest standard value.
+    Linux maps 0x12 to the "uart" earlycon/console driver
+    (drivers/acpi/spcr.c:137-143).
+    TODO(待实测): docs/uefi-acpi.md §12 item 3 - whether the MTK register set
+    really behaves like a 16550 for earlycon has not been measured on hardware.
+    If earlycon produces garbage, the first knob to try is PreciseBaudrate = 0
+    and BaudRate = 0 (do not reprogram the divisor at all).
+
+  - Access size: byte access (GAS RegisterBitWidth = 8, AccessSize = BYTE).
+    8250 register accesses are byte wide; Linux picks "mmio" vs "mmio32" from
+    this field (drivers/acpi/spcr.c:105-127), and mmio32 would break the UART.
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+#include <IndustryStandard/SerialPortConsoleRedirectionTable.h>
+
+#define A3_SPCR_UART_BASE          0x11002000
+#define A3_SPCR_UART_GSIV          123        // SPI 91 + 32
+#define A3_SPCR_UART_CLOCK_HZ      26000000   // clk26m, the "baud" clock
+#define A3_SPCR_PRECISE_BAUD       921600
+#define A3_SPCR_REVISION           4          // ACPI 6.5 layout: precise baud rate present
+
+#pragma pack (1)
+//
+// ACPI 6.5 SPCR layout.  MdePkg's
+// EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE stops after PciSegment
+// (its last field is a reserved UINT32), so the extended tail is spelled out
+// here; the first 60 bytes are byte-identical to that struct.
+//
+typedef struct {
+  EFI_ACPI_DESCRIPTION_HEADER               Header;                  // 36 bytes
+  UINT8                                     InterfaceType;           // 0x00
+  UINT8                                     Reserved1[3];
+  EFI_ACPI_6_2_GENERIC_ADDRESS_STRUCTURE    BaseAddress;             // 12 bytes
+  UINT8                                     InterruptType;
+  UINT8                                     Irq;                     // 0: GIC, use GlobalSystemInterrupt
+  UINT32                                    GlobalSystemInterrupt;
+  UINT8                                     BaudRate;                // legacy 3-bit encoded value
+  UINT8                                     Parity;
+  UINT8                                     StopBits;
+  UINT8                                     FlowControl;
+  UINT8                                     TerminalType;
+  UINT8                                     Reserved2;
+  UINT16                                    PciDeviceId;
+  UINT16                                    PciVendorId;
+  UINT8                                     PciBusNumber;
+  UINT8                                     PciDeviceNumber;
+  UINT8                                     PciFunctionNumber;
+  UINT32                                    PciFlags;
+  UINT8                                     PciSegment;
+  UINT32                                    UartClockFrequency;      // ACPI 6.5
+  UINT32                                    PreciseBaudrate;         // ACPI 6.5
+  UINT16                                    NameSpaceStringLength;   // 0: not provided
+  UINT16                                    NameSpaceStringOffset;   // 0
+} A3_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE;
+#pragma pack ()
+
+STATIC A3_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE Spcr = {
+  A3_ACPI_HEADER (
+    EFI_ACPI_6_2_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_SIGNATURE,   // "SPCR"
+    A3_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE,
+    A3_SPCR_REVISION
+    ),
+  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_INTERFACE_TYPE_16550_WITH_GAS,
+  {                                           // UINT8 Reserved1[3]
+    EFI_ACPI_RESERVED_BYTE,
+    EFI_ACPI_RESERVED_BYTE,
+    EFI_ACPI_RESERVED_BYTE
+  },
+  {                                           // EFI_ACPI_6_2_GENERIC_ADDRESS_STRUCTURE BaseAddress
+    EFI_ACPI_6_2_SYSTEM_MEMORY,               //   UINT8  AddressSpaceId (memory mapped)
+    8,                                        //   UINT8  RegisterBitWidth (byte wide)
+    0,                                        //   UINT8  RegisterBitOffset
+    EFI_ACPI_6_2_BYTE,                        //   UINT8  AccessSize
+    A3_SPCR_UART_BASE                         //   UINT64 Address
+  },
+  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_INTERRUPT_TYPE_GIC,  // UINT8 InterruptType
+  0,                                          // UINT8  Irq (unused for GIC)
+  A3_SPCR_UART_GSIV,                          // UINT32 GlobalSystemInterrupt
+  0,                                          // UINT8  BaudRate (0 = preconfigured, see header)
+  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_PARITY_NO_PARITY,     // UINT8 Parity
+  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_STOP_BITS_1,          // UINT8 StopBits
+  0,                                          // UINT8  FlowControl (none: 8N1, no RTS/CTS)
+  EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_TERMINAL_TYPE_ANSI,   // UINT8 TerminalType
+  EFI_ACPI_RESERVED_BYTE,                     // UINT8  Reserved2
+  0xFFFF,                                     // UINT16 PciDeviceId (not a PCI device)
+  0xFFFF,                                     // UINT16 PciVendorId
+  0x00,                                       // UINT8  PciBusNumber
+  0x00,                                       // UINT8  PciDeviceNumber
+  0x00,                                       // UINT8  PciFunctionNumber
+  0x00000000,                                 // UINT32 PciFlags
+  0x00,                                       // UINT8  PciSegment
+  A3_SPCR_UART_CLOCK_HZ,                      // UINT32 UartClockFrequency
+  A3_SPCR_PRECISE_BAUD,                       // UINT32 PreciseBaudrate
+  0,                                          // UINT16 NameSpaceStringLength
+  0                                           // UINT16 NameSpaceStringOffset
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable.
+//
+VOID* CONST ReferenceAcpiTable = &Spcr;

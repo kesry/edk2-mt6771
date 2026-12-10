@@ -1,0 +1,156 @@
+/** @file
+  Fixed ACPI Description Table (FADT / "FACP") for the OPPO A3 (PADT00, MT6771).
+
+  PROVENANCE (what this table is built from, all inside this repository):
+
+  - ACPI 6.2 FADT layout: MdePkg/Include/IndustryStandard/Acpi62.h,
+    "Fixed ACPI Description Table definition" (the field order below follows
+    that struct exactly; each line repeats the struct's type).
+  - HW-reduced + PSCI requirements checked by Linux on arm64:
+    work/linux-6.18.58/arch/arm64/kernel/acpi.c, acpi_fadt_sanity_check()
+    (requires revision >= 5.1 and HW_REDUCED_ACPI set) and
+    acpi_fadt_sanity_check()'s PSCI check on ArmBootArch.
+  - PSCI conduit: DTS mt6771-oppo-a3.dts:255-258
+      psci { compatible = "arm,psci-1.0"; method = "smc"; };
+    -> PSCI_COMPLIANT = 1, PSCI_USE_HVC = 0 (SMC, not HVC).
+  - DSDT pointer: NOT filled here.  AcpiTableDxe patches Dsdt/XDsdt with the
+    real installed address of the DSDT, in either install order
+    (MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableProtocol.c, the
+    "Comment block "the caller installs the tables in "DSDT, FADT" order""
+    block).  Writing an address here would be overwritten anyway.
+  - No FACS: hardware-reduced platforms do not need one, and this package
+    installs none, so FirmwareCtrl/XFirmwareCtrl stay 0 (AcpiTableDxe would
+    fill them in if a FACS were ever installed).
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+
+STATIC EFI_ACPI_6_2_FIXED_ACPI_DESCRIPTION_TABLE Facp = {
+  A3_ACPI_HEADER (
+    EFI_ACPI_6_2_FIXED_ACPI_DESCRIPTION_TABLE_SIGNATURE,   // "FACP"
+    EFI_ACPI_6_2_FIXED_ACPI_DESCRIPTION_TABLE,
+    EFI_ACPI_6_2_FIXED_ACPI_DESCRIPTION_TABLE_REVISION     // 0x06 -> ACPI 6.2
+    ),
+  0,                                                        // UINT32 FirmwareCtrl (no FACS)
+  0,                                                        // UINT32 Dsdt (AcpiTableDxe fills it)
+  EFI_ACPI_RESERVED_BYTE,                                   // UINT8  Reserved0
+  //
+  // Preferred PM profile: this is a phone, not a server.  Linux does not read
+  // it; Windows uses it to pick a power policy.  (EFI_ACPI_6_2_PM_PROFILE_MOBILE
+  // = 2, Acpi62.h "Fixed ACPI Description Table Preferred Power Management
+  // Profile".)
+  //
+  EFI_ACPI_6_2_PM_PROFILE_MOBILE,                           // UINT8  PreferredPmProfile
+  0,                                                        // UINT16 SciInt
+  0,                                                        // UINT32 SmiCmd
+  0,                                                        // UINT8  AcpiEnable
+  0,                                                        // UINT8  AcpiDisable
+  0,                                                        // UINT8  S4BiosReq
+  0,                                                        // UINT8  PstateCnt
+  //
+  // Hardware-reduced ACPI: every legacy PM register block must be 0
+  // (arm-acpi.rst: "Any fields that are not to be used for hardware reduced
+  // mode must be set to zero").  Linux enforces HW_REDUCED_ACPI in
+  // arch/arm64/kernel/acpi.c, acpi_fadt_sanity_check().
+  //
+  0,                                                        // UINT32 Pm1aEvtBlk
+  0,                                                        // UINT32 Pm1bEvtBlk
+  0,                                                        // UINT32 Pm1aCntBlk
+  0,                                                        // UINT32 Pm1bCntBlk
+  0,                                                        // UINT32 Pm2CntBlk
+  0,                                                        // UINT32 PmTmrBlk
+  0,                                                        // UINT32 Gpe0Blk
+  0,                                                        // UINT32 Gpe1Blk
+  0,                                                        // UINT8  Pm1EvtLen
+  0,                                                        // UINT8  Pm1CntLen
+  0,                                                        // UINT8  Pm2CntLen
+  0,                                                        // UINT8  PmTmrLen
+  0,                                                        // UINT8  Gpe0BlkLen
+  0,                                                        // UINT8  Gpe1BlkLen
+  0,                                                        // UINT8  Gpe1Base
+  0,                                                        // UINT8  CstCnt
+  0,                                                        // UINT16 PLvl2Lat
+  0,                                                        // UINT16 PLvl3Lat
+  0,                                                        // UINT16 FlushSize
+  0,                                                        // UINT16 FlushStride
+  0,                                                        // UINT8  DutyOffset
+  0,                                                        // UINT8  DutyWidth
+  0,                                                        // UINT8  DayAlrm
+  0,                                                        // UINT8  MonAlrm
+  0,                                                        // UINT8  Century
+  0,                                                        // UINT16 IaPcBootArch (no 8042/legacy devices)
+  0,                                                        // UINT8  Reserved1
+  //
+  // Flags: HW_REDUCED_ACPI only.
+  // EFI_ACPI_6_2_LOW_POWER_S0_IDLE_CAPABLE is deliberately NOT set: this
+  // firmware implements no suspend path at all yet, and that bit is a claim
+  // about S0ix support (Linux prints "Low-power S0 idle used by default for
+  // system suspend" when it is set).  Set it only once suspend actually works.
+  //
+  EFI_ACPI_6_2_HW_REDUCED_ACPI,                             // UINT32 Flags
+  //
+  // Reset register: none.  Reset on this platform goes through PSCI
+  // SYSTEM_RESET (ArmPkg's ResetSystemLib / the PSCI call), not through a
+  // FADT-described register, so a NULL GAS is the correct description.
+  //
+  {                                                         // GAS    ResetReg
+    EFI_ACPI_6_2_SYSTEM_MEMORY,                             //   UINT8  AddressSpaceId
+    0,                                                      //   UINT8  RegisterBitWidth
+    0,                                                      //   UINT8  RegisterBitOffset
+    EFI_ACPI_6_2_UNDEFINED,                                 //   UINT8  AccessSize
+    0                                                       //   UINT64 Address
+  },
+  0,                                                        // UINT8  ResetValue
+  //
+  // ArmBootArch: PSCI compliant, SMC conduit.
+  //   EFI_ACPI_6_2_ARM_PSCI_COMPLIANT = BIT0
+  //   EFI_ACPI_6_2_ARM_PSCI_USE_HVC   = BIT1 (clear: DTS says method="smc")
+  // Linux reads this in arch/arm64/kernel/acpi.c (acpi_fadt_sanity_check) and
+  // refuses to continue with a non-PSCI FADT.
+  //
+  EFI_ACPI_6_2_ARM_PSCI_COMPLIANT,                          // UINT16 ArmBootArch
+  EFI_ACPI_6_2_FIXED_ACPI_DESCRIPTION_TABLE_MINOR_REVISION, // UINT8  MinorVersion
+  0,                                                        // UINT64 XFirmwareCtrl (no FACS)
+  0,                                                        // UINT64 XDsdt (AcpiTableDxe fills it)
+  {                                                         // GAS    XPm1aEvtBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XPm1bEvtBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XPm1aCntBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XPm1bCntBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XPm2CntBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XPmTmrBlk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XGpe0Blk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    XGpe1Blk
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    SleepControlReg
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  {                                                         // GAS    SleepStatusReg
+    EFI_ACPI_6_2_SYSTEM_MEMORY, 0, 0, EFI_ACPI_6_2_UNDEFINED, 0
+  },
+  0                                                         // UINT64 HypervisorVendorIdentity
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable (the build links these blobs with
+// --entry ReferenceAcpiTable -u ReferenceAcpiTable).
+//
+VOID* CONST ReferenceAcpiTable = &Facp;

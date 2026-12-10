@@ -1,0 +1,95 @@
+/** @file
+  Generic Timer Description Table (GTDT) for the OPPO A3 (PADT00, MT6771).
+
+  PROVENANCE (all inside this repository):
+
+  - The four timer interrupts and their trigger type:
+      DTS mt6771-oppo-a3.dts:571-576
+        timer {
+          compatible = "arm,armv8-timer";
+          interrupts = <0x01 0x0d 0x08   // PPI 13, IRQ_TYPE_LEVEL_HIGH
+                        0x01 0x0e 0x08   // PPI 14, IRQ_TYPE_LEVEL_HIGH
+                        0x01 0x0b 0x08   // PPI 11, IRQ_TYPE_LEVEL_HIGH
+                        0x01 0x0a 0x08>; // PPI 10, IRQ_TYPE_LEVEL_HIGH
+          clock-frequency = <0xc65d40>;  // 13 000 000 Hz
+        };
+      Cross-check, same four numbers as EDK2 PCDs:
+      Silicon/MediaTek/MT8183Pkg/MT8183.dsc:27-31
+        PcdArmArchTimerFreqInHz    = 13000000
+        PcdArmArchTimerSecIntrNum  = 29   (PPI 13 + 16)
+        PcdArmArchTimerIntrNum     = 30   (PPI 14 + 16)
+        PcdArmArchTimerVirtIntrNum = 27   (PPI 11 + 16)
+        PcdArmArchTimerHypIntrNum  = 26   (PPI 10 + 16)
+
+  - Flags = 0 for all four timers, i.e. level triggered (bit 0 = 0) and active
+    high (bit 1 = 0).  That is what IRQ_TYPE_LEVEL_HIGH in the DT means, and
+    Linux decodes it in drivers/acpi/arm64/gtdt.c:74-83 map_gt_gsi()
+    (bit 0 -> ACPI_EDGE/LEVEL_SENSITIVE, bit 1 -> ACPI_ACTIVE_LOW/HIGH).
+
+  - No platform timers: PlatformTimerCount = 0, PlatformTimerOffset = 0.
+    MT6771 has no memory-mapped timer frames (no GT block, no SBSA watchdog
+    described by GTDT); acpi_gtdt_init() (drivers/acpi/arm64/gtdt.c:160-200)
+    returns early for a zero count and the arch timer still works.
+    TODO(PHASE 3): the SBSA watchdog / WDAT work (docs/uefi-acpi.md 2.12) is a
+    separate table (WDAT), not a GTDT platform timer.
+
+  - CntControlBasePhysicalAddress / CntReadBasePhysicalAddress = 0: both the
+    counter and the timer are system-register only (CNTFRQ_EL0 / CNTVCT_EL0 /
+    CNTPCT_EL0).  The DT /timer node has no `reg` property at all
+    (mt6771-oppo-a3.dts:571-576), which is the same statement.
+    NOTE: Linux does not take CNTFRQ from this table - it reads CNTFRQ_EL0
+    (drivers/clocksource/arm_arch_timer.c:1218 arch_timer_get_cntfrq()), so
+    whoever leaves the firmware running must have programmed CNTFRQ
+    correctly (LK does; EDK2's ArmGenericTimerCounterLib does not touch it).
+
+  - Layout: MdePkg/Include/IndustryStandard/Acpi62.h,
+    EFI_ACPI_6_2_GENERIC_TIMER_DESCRIPTION_TABLE.
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+
+//
+// GSIV = 16 + PPI for every entry below (see A3AcpiTables.h).
+//
+#define A3_GTDT_SECURE_EL1_GSIV   29   // PPI 13
+#define A3_GTDT_NONSECURE_EL1_GSIV 30  // PPI 14
+#define A3_GTDT_VIRTUAL_GSIV      27   // PPI 11
+#define A3_GTDT_NONSECURE_EL2_GSIV 26  // PPI 10
+
+//
+// Level triggered (bit 0 = 0), active high (bit 1 = 0), not always-on
+// (bit 2 = 0: the CNT*_EL0 registers are not lost in idle on this SoC, but the
+// kernel only uses that bit for its own idle-state bookkeeping, and claiming
+// "always on" without measuring it would be a guess).
+//
+#define A3_GTDT_TIMER_FLAGS       0
+
+STATIC EFI_ACPI_6_2_GENERIC_TIMER_DESCRIPTION_TABLE Gtdt = {
+  A3_ACPI_HEADER (
+    EFI_ACPI_6_2_GENERIC_TIMER_DESCRIPTION_TABLE_SIGNATURE,   // "GTDT"
+    EFI_ACPI_6_2_GENERIC_TIMER_DESCRIPTION_TABLE,
+    EFI_ACPI_6_2_GENERIC_TIMER_DESCRIPTION_TABLE_REVISION     // 0x02
+    ),
+  0,                                    // UINT64 CntControlBasePhysicalAddress
+  0,                                    // UINT32 Reserved
+  A3_GTDT_SECURE_EL1_GSIV,              // UINT32 SecurePL1TimerGSIV
+  A3_GTDT_TIMER_FLAGS,                  // UINT32 SecurePL1TimerFlags
+  A3_GTDT_NONSECURE_EL1_GSIV,           // UINT32 NonSecurePL1TimerGSIV
+  A3_GTDT_TIMER_FLAGS,                  // UINT32 NonSecurePL1TimerFlags
+  A3_GTDT_VIRTUAL_GSIV,                 // UINT32 VirtualTimerGSIV
+  A3_GTDT_TIMER_FLAGS,                  // UINT32 VirtualTimerFlags
+  A3_GTDT_NONSECURE_EL2_GSIV,           // UINT32 NonSecurePL2TimerGSIV
+  A3_GTDT_TIMER_FLAGS,                  // UINT32 NonSecurePL2TimerFlags
+  0,                                    // UINT64 CntReadBasePhysicalAddress
+  0,                                    // UINT32 PlatformTimerCount
+  0                                     // UINT32 PlatformTimerOffset
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable.
+//
+VOID* CONST ReferenceAcpiTable = &Gtdt;
