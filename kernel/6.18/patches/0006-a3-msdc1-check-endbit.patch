@@ -1,0 +1,95 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: clear SDC_ADV_CFG0 INDEX_CHECK/ENDBIT_CHECK on MSDC1 (MT6771 microSD)
+
+The microSD slot (MSDC1 = 11240000.msdc) never enumerated because every command
+that waits for a response failed with host->error = 0x1 (REQ_CMD_EIO). The only
+source of that error is MSDC_INT_RSPCRCERR, i.e. a response CRC error.
+
+The vendor driver (Winkmoon android10, drivers/mmc/host/mediatek/ComboA/sd.c)
+clears the response check bits for MSDC1 during init:
+
+    void msdc_set_check_endbit(struct msdc_host *host, bool enable)
+    {
+        ...
+        if (enable) {
+            MSDC_SET_BIT32(SDC_ADV_CFG0, SDC_ADV_CFG0_INDEX_CHECK);
+            MSDC_SET_BIT32(SDC_ADV_CFG0, SDC_ADV_CFG0_ENDBIT_CHECK);
+        } else {
+            MSDC_CLR_BIT32(SDC_ADV_CFG0, SDC_ADV_CFG0_INDEX_CHECK);
+            MSDC_CLR_BIT32(SDC_ADV_CFG0, SDC_ADV_CFG0_ENDBIT_CHECK);
+        }
+    }
+
+called from msdc_init_hw() as `if (host->id == 1) msdc_set_check_endbit(host, 0);`.
+
+The vendor register header (ComboA/msdc_reg.h) puts the two bits in SDC_ADV_CFG0
+(offset 0x64, the same register mainline already has as SDC_ADV_CFG0):
+
+    #define SDC_ADV_CFG0_ENDBIT_CHECK       (0x1  << 14) /* RW */
+    #define SDC_ADV_CFG0_INDEX_CHECK        (0x1  << 15) /* RW */
+
+Mainline mtk-sd never touches either bit, so both keep their reset value and the
+controller rejects the response instead of accepting it. Confirmed on the device:
+manually clearing 0x11240064 bit15 (INDEX_CHECK) + bit14 (ENDBIT_CHECK) turned
+the RSPCRCERR failure into the unrelated "stuck busy" SDIO probe (fixed separately
+by no-sdio/no-mmc in the device tree), which is exactly the behaviour the vendor
+path produces.
+
+The check bits are cleared only for MSDC1, keyed on the same deny-list 0004 added:
+on MT6771 the microSD controller maps the vendor "msdc1_top" block (0x11e10000)
+as its second register window, so top_base_is_emmc is false for it and true for
+MSDC0 (0x11f50000) and for every other SoC. msdc_is_sd_host() turns that into a
+named predicate instead of inventing a per-controller id field that struct
+msdc_host does not carry.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -208,6 +208,8 @@
+ #define SDC_STS_SWR_COMPL       BIT(31)	/* RW */
+ 
+ /* SDC_ADV_CFG0 mask */
++#define SDC_ADV_CFG0_ENDBIT_CHECK	BIT(14)	/* RW */
++#define SDC_ADV_CFG0_INDEX_CHECK	BIT(15)	/* RW */
+ #define SDC_DAT1_IRQ_TRIGGER	BIT(19)	/* RW */
+ #define SDC_RX_ENHANCE_EN	BIT(20)	/* RW */
+ #define SDC_NEW_TX_EN		BIT(31)	/* RW */
+@@ -1047,6 +1049,19 @@
+ 	return host->top_base && host->top_base_is_emmc;
+ }
+ 
++/*
++ * A3: the microSD controller (MSDC1) is the one MT6771 instance whose second
++ * register window is the vendor's separate "msdc1_top" block rather than the
++ * eMMC top block. top_base_is_emmc (set once in probe) is false exactly for
++ * that window - and true for MSDC0 and for every other SoC - so this identifies
++ * the SD host without inventing a per-controller id field that struct msdc_host
++ * does not carry. The vendor driver keys the same decision on host->id == 1.
++ */
++static inline bool msdc_is_sd_host(struct msdc_host *host)
++{
++	return host->top_base && !host->top_base_is_emmc;
++}
++
+ static void msdc_new_tx_setting(struct msdc_host *host)
+ {
+ 	u32 val;
+@@ -2130,6 +2145,18 @@
+ 	val = readl(host->base + MSDC_INT);
+ 	writel(val, host->base + MSDC_INT);
+ 
++	/*
++	 * A3: MSDC1 (microSD) needs SDC_ADV_CFG0's INDEX_CHECK/ENDBIT_CHECK
++	 * cleared. The vendor driver does this in msdc_init_hw() for host->id == 1
++	 * via msdc_set_check_endbit(host, 0) (ComboA/sd.c). With both checks left
++	 * at their reset value every command that waits for a response fails with
++	 * MSDC_INT_RSPCRCERR (surfaced as REQ_CMD_EIO) and the SD card never
++	 * enumerates. MSDC0 keeps both checks, as the vendor does.
++	 */
++	if (msdc_is_sd_host(host))
++		sdr_clr_bits(host->base + SDC_ADV_CFG0,
++			     SDC_ADV_CFG0_INDEX_CHECK | SDC_ADV_CFG0_ENDBIT_CHECK);
++
+ 	/* Configure card detection */
+ 	if (host->internal_cd) {
+ 		sdr_set_field(host->base + MSDC_PS, MSDC_PS_CDDEBOUNCE,
