@@ -147,6 +147,83 @@ function phandleOf(node) {
   const p = node && node.props.find(([n]) => n === "phandle" || n === "linux,phandle");
   return p ? p[1].readUInt32BE(0) : null;
 }
+
+/* Read a string property, dropping the NUL padding of a flattened DT blob. */
+function strProp(node, name) {
+  const p = node && node.props.find(([n]) => n === name);
+  return p ? p[1].toString("latin1").replace(/\0+$/, "") : null;
+}
+
+function pmicNode(root) {
+  return findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
+}
+
+function pmicIsMt6358(root) {
+  const p = pmicNode(root);
+  return !!p && strProp(p, "compatible") === "mediatek,mt6358";
+}
+
+/*
+ * Bind the PMIC model the hardware actually is: MT6358, not MT6357.
+ *
+ * The vendor firmware blob says
+ *
+ *   /pwrap@1000d000/mt6358-pmic  compatible = "mediatek,mt6357"
+ *
+ * but everything else in that same node is MT6358: the node is called
+ * mt6358-pmic, its children are mt6358_rtc / mt6358_misc / mt6358_gauge /
+ * mt6358-auxadc, the regulator container is mt6358regulator, and the rails it
+ * declares (buck_vproc11, buck_vproc12, buck_vgpu, buck_vs2, buck_vdram1,
+ * buck_vdram2, ldo_vbif28) do not exist in MT6357 at all
+ * (include/linux/regulator/mt6357-regulator.h has one VPROC, no VGPU/VS2).
+ * MT6771 is 4x A73 + 4x A53 (8 cpus in this very DTB) and needs two VPROC
+ * rails, which only MT6358/MT6359 provide; the vendor MT6771 kernel source
+ * agrees - its SoC dtsi includes mediatek/mt6358.dtsi.
+ *
+ * The wrong compatible makes mfd/mt6397-core.c pick mt6357_devs -> the
+ * "mt6357-regulator" cell -> mt6357-regulator.c, whose register map is a
+ * different chip's (LDO_VMCH_CON0 0x1ac4 vs MT6358's 0x1cd8, VMCH_ANA_CON0
+ * 0x1c38 vs 0x1e48). Every write therefore lands on an unrelated register:
+ * regulator_enable() "succeeds" (regmap write returns 0) while the rail never
+ * changes, and regulator_get_voltage_sel_regmap() reads a wrong register, which
+ * is the reported "enable works, voltage is always 0 mV" signature.
+ *
+ * With "mediatek,mt6358" the MFD instead creates "mt6358-regulator" with
+ * of_compatible "mediatek,mt6358-regulator", i.e. the vendor mt6358regulator
+ * container, and mt6358-regulator.c matches its underscore child names. No
+ * node cloning is needed (see wireConsys/wireMsdc1Sd).
+ *
+ * Escape hatch: A3_PMIC_MT6357=1 keeps the old mt6357 binding plus the
+ * mt6357-named clones, so this is revertible at generation time.
+ */
+function fixPmicModel(root) {
+  if (process.env.A3_PMIC_MT6357 === "1")
+    return 'kept "mediatek,mt6357" (A3_PMIC_MT6357=1)';
+  const p = pmicNode(root);
+  if (!p) return "no mt6358-pmic node";
+  const before = strProp(p, "compatible");
+  setProp(p, "compatible", Buffer.from("mediatek,mt6358\0", "latin1"));
+
+  /*
+   * Belt and braces for the switch: with the correct driver the PMIC rails
+   * finally register with real constraints, and regulator_late_cleanup()
+   * (drivers/regulator/core.c:6518) disables any rail that is on, unused and
+   * not regulator-always-on at the end of boot - the failure mode that already
+   * bit this port once ("vcn28: disabling"). The kernel has a switch for it.
+   */
+  let bootargs = "";
+  const chosen = findPath(root, ["chosen"]);
+  const ba = chosen && strProp(chosen, "bootargs");
+  /*
+   * Do NOT set regulator_ignore_unused here: this board boots through GRUB and
+   * the kernel command line comes from the ESP menu entry, not from
+   * chosen.bootargs (/proc/cmdline carries BOOT_IMAGE, root=, console= from
+   * GRUB). The flag lives in the GRUB command line in Tools/mkesp.sh.
+   */
+  if (false) {
+  }
+  return `"${before}" -> "mediatek,mt6358"${bootargs}`;
+}
 function setProp(node, name, buf) {
   node.props = node.props.filter(([n]) => n !== name);
   node.props.push([name, buf]);
@@ -208,18 +285,58 @@ function wireConsys(root) {
   if (!pmic) return "no mt6358-pmic node";
   const lkRegs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
 
-  let regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "regulators"]);
-  if (!regs) {
-    regs = { name: "regulators", props: [], children: [] };
-    pmic.children.push(regs);
-  }
-
   // [consumer property, vendor node name, mainline node name, mt6358 of_match]
   const want = [
     ["vcn18-supply", "ldo_vcn18", "ldo-vcn18", "ldo_vcn18"],
     ["vcn28-supply", "ldo_vcn28", "ldo-vcn28", "ldo_vcn28"],
     ["vcn33-supply", "ldo_vcn33_wifi", "ldo-vcn33-wifi", "ldo_vcn33"],
   ];
+
+  /*
+   * MT6358 model (see fixPmicModel()): nothing has to be cloned or renamed.
+   *
+   * Once the PMIC node says compatible = "mediatek,mt6358" the MFD creates a
+   * "mt6358-regulator" cell whose of_compatible is "mediatek,mt6358-regulator",
+   * so mfd_add_devices() hands the driver the node carrying that compatible -
+   * the vendor "mt6358regulator" container. mt6358-regulator.c sets no
+   * regulators_node at all, so regulator_of_get_init_node() falls back to
+   * of_node_get(dev->of_node) and then compares each *child* name against
+   * desc->of_match (of_regulator.c:502-518), and its of_match strings are the
+   * vendor underscore names: "ldo_vcn18"/"ldo_vcn28"/"ldo_vcn33" etc.
+   * (mt6358-regulator.c:526-558, 645-660).
+   *
+   * So the vendor container and its children are already in the shape the
+   * driver wants - keep them in place (their phandles are referenced from
+   * consys/sd/ufs) and only add the consumer properties. ldo_vcn33_wifi needs a
+   * regulator-compatible override because the driver exposes one VCN33 rail
+   * ("ldo_vcn33") covering both enable bits, and of_regulator.c:503 prefers
+   * that property over the node name.
+   */
+  if (pmicIsMt6358(root)) {
+    const done = [];
+    for (const [prop, lkName, , mtName] of want) {
+      const src = lkRegs && lkRegs.children.find((c) => c.name === lkName);
+      if (!src) continue;
+      if (mtName === "ldo_vcn33")
+        setProp(src, "regulator-compatible", Buffer.from(mtName + "\0", "latin1"));
+      const h = phandleOf(src);
+      if (h === null) continue;
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(h, 0);
+      setProp(consys, prop, b);
+      done.push(prop + "=0x" + h.toString(16));
+    }
+    return "mt6358: " + (done.length ? done.join(" ") : "no vendor regulator nodes") +
+           " (vendor mt6358regulator kept, no clone)";
+  }
+
+  /* mt6357 binding (A3_PMIC_MT6357=1): build the container it wants. */
+  let regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "regulators"]);
+  if (!regs) {
+    regs = { name: "regulators", props: [], children: [] };
+    pmic.children.push(regs);
+  }
+
   const done = [];
   for (const [prop, lkName, mlName, mtName] of want) {
     let node = regs.children.find((c) => c.name === mlName);
@@ -452,11 +569,27 @@ function wireMsdc1Sd(root) {
     }
   }
 
-  // 3) rebind ldo_vmch/ldo_vmc into the mt6357 "regulators" container (hyphens),
-  //    keeping their phandles so the existing vmmc/vqmmc refs keep resolving.
+  // 3) point vmmc/vqmmc at rails the bound regulator driver can actually drive.
+  //
+  //    With the MT6358 model fixed up (fixPmicModel()) there is nothing to do:
+  //    mt6358-regulator.c binds the vendor "mt6358regulator" container and its
+  //    of_match entries are the vendor underscore names "ldo_vmch"/"ldo_vmc"
+  //    (mt6358-regulator.c:548, 558), so the nodes already referenced by
+  //    vmmc-supply/vqmmc-supply (phandles 0x1c/0x1d) resolve as they are.
+  //
+  //    The clone path below only exists for the old, wrong binding (A3_PMIC_MT6357=1),
+  //    where the running driver is mt6357-regulator.c with hyphenated of_match
+  //    strings and regulators_node = "regulators" (mt6357-regulator.c:41-42, 374-376).
   const pmic = findPath(root, ["pwrap@1000d000", "mt6358-pmic"]);
   const lkRegs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "mt6358regulator"]);
-  if (pmic) {
+  if (pmicIsMt6358(root)) {
+    const have = ["ldo_vmch", "ldo_vmc"].filter(
+      (n) => lkRegs && lkRegs.children.some((c) => c.name === n));
+    note.push(have.length === 2
+      ? "vmmc/vqmmc stay on vendor ldo_vmch/ldo_vmc (mt6358, no clone)"
+      : "WARNING: vendor ldo_vmch/ldo_vmc missing");
+    if (have.length !== 2) note.push("vmmc/vqmmc would be dummy regulators");
+  } else if (pmic) {
     let regs = findPath(root, ["pwrap@1000d000", "mt6358-pmic", "regulators"]);
     if (!regs) { regs = { name: "regulators", props: [], children: [] }; pmic.children.push(regs); }
     for (const [lkName, mlName] of [["ldo_vmch", "ldo-vmch"], ["ldo_vmc", "ldo-vmc"]]) {
@@ -892,6 +1025,8 @@ function main() {
   const wifinvram = wireWifiNvram(ours.root);
   const wifidma = wireWifiDmaClock(ours.root);
   const wifihif = wireWifiHif(ours.root);
+  /* must run before the regulator wiring: it picks which driver binds the PMIC */
+  const pmicmodel = fixPmicModel(ours.root);
   const wired = wireConsys(ours.root);
   const mmc = wireMmcTiming(ours.root);
   const mmctop = wireMsdcTopBase(ours.root);
@@ -908,6 +1043,7 @@ function main() {
   console.log(`wifi nvram    : ${wifinvram}`);
   console.log(`wifi dma clk : ${wifidma}`);
   console.log(`wifi hif      : ${wifihif}`);
+  console.log(`pmic model    : ${pmicmodel}`);
   console.log(`consys wiring: ${wired}`);
   console.log(`emmc timing   : ${mmc}`);
   console.log(`emmc top base : ${mmctop}`);
