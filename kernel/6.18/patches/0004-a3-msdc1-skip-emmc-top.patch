@@ -1,0 +1,288 @@
+From: a3 port
+Subject: [PATCH] mmc: mtk-sd: keep the eMMC top-block tuning path off MSDC1 (MT6771 microSD)
+
+microSD does not enumerate on this board, and the reason is the top block:
+
+  0001 gives msdc@11240000 a second reg entry (0x11e10000) because mt6771_compat
+  sets needs_top_base and msdc_drv_probe() ioremaps resource 1 unconditionally -
+  without it probe fails. That leaves host->top_base non-NULL on MSDC1, so
+  msdc_init_hw(), msdc_set_mclk(), msdc_set_cmd_delay(), msdc_set_data_delay(),
+  msdc_execute_tuning() and msdc_save_reg()/msdc_restore_reg() programmed that
+  window with MSDC0 (eMMC) field meanings: EMMC_TOP_CONTROL bit 13
+  (PAD_DAT_RD_RXDLY_SEL) and EMMC_TOP_CMD bit 11 (PAD_CMD_RD_RXDLY_SEL), both
+  confirmed set on the device (devmem 0x11e10000 = 0x0000A000,
+  0x11e10004 = 0x00000800).
+
+  MT6771's msdc1_top is a separate register file (vendor node
+  compatible = "mediatek,msdc1_top"), not an eMMC top block, so those writes moved
+  the point at which MSDC1 samples a response. Every command that waits for one
+  - CMD8/CMD52/CMD55/CMD5/CMD1 - returned REQ_CMD_EIO, whose only source is
+  MSDC_INT_RSPCRCERR, not CMDTMO: the clock, the pad mux, the command itself and
+  the card's answer were all fine, the sampling point was not.
+
+Fix: decide once, in probe, whether the second window is the eMMC top block, and
+gate every eMMC-semantics access on that instead of on top_base alone. The rule is
+a deny-list - MSDC1's known window (0x11e10000) is excluded, everything else keeps
+the stock meaning - so this cannot silently downgrade the eMMC side, and no other
+SoC is affected (top_base_is_emmc is only computed for mt6771_compat; every other
+dev_comp gets true). On MSDC1 the main-block path is taken instead
+(MSDC_PAD_TUNE0 / SDC_ADV_CFG0), which is what the vendor driver does for MSDC1.
+
+The mapping itself stays: probe needs resource 1, and reg[1] is still in the DT.
+
+The same condition also gates msdc_a3_emmc_pads(), which writes the eMMC IOCFG bank
+(0x11f30000) and the MSDC0 pin MODE fields and was being run for MSDC1 on every
+power-up too.
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -486,6 +486,13 @@
+ 	void __iomem *base;		/* host base address */
+ 	void __iomem *top_base;		/* host top register base address */
+ 
++	/*
++	 * A3: true when top_base is MSDC0's eMMC top block. MT6771 also maps a
++	 * top block for MSDC1 (microSD), but it is a different register file with
++	 * an unrelated layout - see msdc_has_emmc_top().
++	 */
++	bool top_base_is_emmc;
++
+ 	struct msdc_dma dma;	/* dma channel */
+ 	u64 dma_mask;
+ 
+@@ -1006,11 +1013,45 @@
+ 				  (val & MSDC_CFG_CKSTB), 1, 20000);
+ }
+ 
++/*
++ * Physical address of MSDC1's top block on MT6771 (vendor: msdc1_top@11e10000).
++ * Tools/fdt_merge.js wires it in as the second 'reg' entry of msdc@11240000,
++ * because mt6771_compat sets needs_top_base for every msdc node.
++ */
++#define A3_MSDC1_TOP_BASE	0x11e10000
++
++/*
++ * A3: MT6771 sets needs_top_base for every msdc node, so MSDC1 (microSD) maps a
++ * second register window too - devm_platform_ioremap_resource(pdev, 1) must succeed
++ * or probe fails, so the window cannot simply be left out of the device tree.
++ *
++ * Only MSDC0's window (0x11f50000) is the eMMC top block that EMMC_TOP_CONTROL,
++ * EMMC_TOP_CMD, EMMC50_PAD_DS_TUNE and LOOP_TEST_CONTROL belong to. MSDC1's window
++ * (0x11e10000) is the vendor's separate "mediatek,msdc1_top" block with an unrelated
++ * layout, so the EMMC field meanings do not hold there. Measured on the device with
++ * the guard missing: PAD_CMD_RD_RXDLY_SEL (bit 11 of 0x11e10004) and
++ * PAD_DAT_RD_RXDLY_SEL (bit 13 of 0x11e10000) were both set, and every command that
++ * waits for a response (CMD8/CMD52/CMD55/CMD5/CMD1) failed with MSDC_INT_RSPCRCERR,
++ * surfaced as REQ_CMD_EIO - the response was being sampled at the wrong point, so the
++ * SD card never enumerated.
++ *
++ * Every top_base access that carries eMMC semantics is therefore gated on this
++ * instead of on top_base alone. On MSDC1 the main-block path is taken instead
++ * (MSDC_PAD_TUNE0 / SDC_ADV_CFG0), which is what the vendor driver does for MSDC1.
++ *
++ * Only MSDC1's known window is excluded, so a device whose top block sits somewhere
++ * else - and every other SoC - keeps exactly the stock behaviour.
++ */
++static inline bool msdc_has_emmc_top(struct msdc_host *host)
++{
++	return host->top_base && host->top_base_is_emmc;
++}
++
+ static void msdc_new_tx_setting(struct msdc_host *host)
+ {
+ 	u32 val;
+ 
+-	if (!host->top_base)
++	if (!msdc_has_emmc_top(host))
+ 		return;
+ 
+ 	val = readl(host->top_base + LOOP_TEST_CONTROL);
+@@ -1157,7 +1198,7 @@
+ 	 */
+ 	if (mmc->actual_clock <= 52000000) {
+ 		writel(host->def_tune_para.iocon, host->base + MSDC_IOCON);
+-		if (host->top_base) {
++		if (msdc_has_emmc_top(host)) {
+ 			writel(host->def_tune_para.emmc_top_control,
+ 			       host->top_base + EMMC_TOP_CONTROL);
+ 			writel(host->def_tune_para.emmc_top_cmd,
+@@ -1170,7 +1211,7 @@
+ 		writel(host->saved_tune_para.iocon, host->base + MSDC_IOCON);
+ 		writel(host->saved_tune_para.pad_cmd_tune,
+ 		       host->base + PAD_CMD_TUNE);
+-		if (host->top_base) {
++		if (msdc_has_emmc_top(host)) {
+ 			writel(host->saved_tune_para.emmc_top_control,
+ 			       host->top_base + EMMC_TOP_CONTROL);
+ 			writel(host->saved_tune_para.emmc_top_cmd,
+@@ -2102,7 +2143,7 @@
+ 		sdr_clr_bits(host->base + MSDC_INTEN, MSDC_INTEN_CDSC);
+ 	}
+ 
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		writel(0, host->top_base + EMMC_TOP_CONTROL);
+ 		writel(0, host->top_base + EMMC_TOP_CMD);
+ 	} else {
+@@ -2189,7 +2230,7 @@
+ 			pb2_val &= ~(MSDC_PB2_RESPSTSENSEL | MSDC_PB2_CRCSTSENSEL);
+ 			pb2_val |= FIELD_PREP(MSDC_PB2_RESPSTSENSEL, 2);
+ 			pb2_val |= FIELD_PREP(MSDC_PB2_CRCSTSENSEL, 2);
+-		} else if (host->top_base) {
++		} else if (msdc_has_emmc_top(host)) {
+ 			sdr_set_bits(host->top_base + EMMC_TOP_CONTROL, SDC_RX_ENH_EN);
+ 		} else {
+ 			sdr_set_bits(host->base + SDC_ADV_CFG0, SDC_RX_ENHANCE_EN);
+@@ -2205,7 +2246,7 @@
+ 	sdr_set_bits(host->base + EMMC50_CFG0, EMMC50_CFG_CFCSTS_SEL);
+ 
+ 	if (host->dev_comp->data_tune) {
+-		if (host->top_base) {
++		if (msdc_has_emmc_top(host)) {
+ 			u32 top_ctl_val = readl(host->top_base + EMMC_TOP_CONTROL);
+ 			u32 top_cmd_val = readl(host->top_base + EMMC_TOP_CMD);
+ 
+@@ -2230,7 +2271,7 @@
+ 		}
+ 	} else {
+ 		/* choose clock tune */
+-		if (host->top_base)
++		if (msdc_has_emmc_top(host))
+ 			sdr_set_bits(host->top_base + EMMC_TOP_CONTROL,
+ 				     PAD_RXDLY_SEL);
+ 		else
+@@ -2256,7 +2297,7 @@
+ 
+ 	host->def_tune_para.iocon = readl(host->base + MSDC_IOCON);
+ 	host->saved_tune_para.iocon = readl(host->base + MSDC_IOCON);
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		host->def_tune_para.emmc_top_control =
+ 			readl(host->top_base + EMMC_TOP_CONTROL);
+ 		host->def_tune_para.emmc_top_cmd =
+@@ -2333,7 +2374,8 @@
+ 	switch (ios->power_mode) {
+ 	case MMC_POWER_UP:
+ 		if (!IS_ERR(mmc->supply.vmmc)) {
+-			if (host->dev_comp == &mt6771_compat)
++			if (host->dev_comp == &mt6771_compat &&
++			    msdc_has_emmc_top(host))
+ 		msdc_a3_emmc_pads();
+ 
+ 	msdc_init_hw(host);
+@@ -2430,7 +2472,7 @@
+ {
+ 	u32 tune_reg = host->dev_comp->pad_tune_reg;
+ 
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		u32 regval = readl(host->top_base + EMMC_TOP_CMD);
+ 
+ 		regval &= ~(PAD_CMD_RXDLY | PAD_CMD_RXDLY2);
+@@ -2460,7 +2502,7 @@
+ {
+ 	u32 tune_reg = host->dev_comp->pad_tune_reg;
+ 
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		u32 regval = readl(host->top_base + EMMC_TOP_CONTROL);
+ 
+ 		regval &= ~(PAD_DAT_RD_RXDLY | PAD_DAT_RD_RXDLY2);
+@@ -2785,7 +2827,7 @@
+ 	host->saved_tune_para.iocon = readl(host->base + MSDC_IOCON);
+ 	host->saved_tune_para.pad_tune = readl(host->base + tune_reg);
+ 	host->saved_tune_para.pad_cmd_tune = readl(host->base + PAD_CMD_TUNE);
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		host->saved_tune_para.emmc_top_control = readl(host->top_base +
+ 				EMMC_TOP_CONTROL);
+ 		host->saved_tune_para.emmc_top_cmd = readl(host->top_base +
+@@ -2853,7 +2895,7 @@
+ 	/* --- autok_path_sel() --- */
+ 	sdr_clr_bits(base + MSDC_IOCON, A3_IOCON_R_D_SMPL_SEL | A3_IOCON_W_D_SMPL_SEL);
+ 
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		sdr_clr_bits(host->top_base + EMMC_TOP_CONTROL,
+ 			     A3_TOP_K_VALUE_SEL | A3_TOP_PAD_RXDLY_SEL);
+ 		sdr_set_bits(host->top_base + EMMC_TOP_CONTROL, A3_TOP_RX_ENHANCE_EN);
+@@ -2915,7 +2957,7 @@
+ 		/* path select + init_hs400 before the delay scan, as the vendor does */
+ 		msdc_a3_hs400_path(host);
+ 		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
+-	} else if (host->top_base) {
++	} else if (msdc_has_emmc_top(host)) {
+ 
+ 	if (host->hs400_ds_dly3)
+ 			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
+@@ -2986,7 +3028,7 @@
+ 	u32 v;
+ 	int n;
+ 
+-	if (!top)
++	if (!msdc_has_emmc_top(host))
+ 		return;
+ 
+ 	v = readl(top + A3_TOP_EMMC50_PAD_CTL0);
+@@ -3092,7 +3134,7 @@
+ {
+ 	u32 v;
+ 
+-	if (!host->top_base)
++	if (!msdc_has_emmc_top(host))
+ 		return;
+ 
+ 	v = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+@@ -3111,7 +3153,7 @@
+ 	int rise_centre, fall_centre, centre, rise_dly, fall_dly;
+ 	u32 v;
+ 
+-	if (!host->top_base)
++	if (!msdc_has_emmc_top(host))
+ 		return 0;
+ 
+ 	if (host->a3_ds_found) {
+@@ -3529,9 +3571,24 @@
+ 	host->dev_comp = of_device_get_match_data(&pdev->dev);
+ 
+ 	if (host->dev_comp->needs_top_base) {
++		struct resource *top_res;
++
+ 		host->top_base = devm_platform_ioremap_resource(pdev, 1);
+ 		if (IS_ERR(host->top_base))
+ 			return PTR_ERR(host->top_base);
++
++		/*
++		 * A3: MSDC1 (microSD) has a top block of its own on MT6771, at a
++		 * different address and with a different register layout than MSDC0's
++		 * eMMC top block - yet mt6771_compat sets needs_top_base for both
++		 * nodes and probe fails when resource 1 is missing. Exclude only the
++		 * window that is known to be MSDC1's, so everything else (and every
++		 * other SoC) keeps the stock meaning of top_base.
++		 */
++		top_res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++		host->top_base_is_emmc =
++			host->dev_comp != &mt6771_compat ||
++			!(top_res && top_res->start == A3_MSDC1_TOP_BASE);
+ 	}
+ 
+ 	ret = mmc_regulator_get_supply(mmc);
+@@ -3811,7 +3868,7 @@
+ 	host->save_para.emmc50_cfg0 = readl(host->base + EMMC50_CFG0);
+ 	host->save_para.emmc50_cfg3 = readl(host->base + EMMC50_CFG3);
+ 	host->save_para.sdc_fifo_cfg = readl(host->base + SDC_FIFO_CFG);
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		host->save_para.emmc_top_control =
+ 			readl(host->top_base + EMMC_TOP_CONTROL);
+ 		host->save_para.emmc_top_cmd =
+@@ -3850,7 +3907,7 @@
+ 	writel(host->save_para.emmc50_cfg0, host->base + EMMC50_CFG0);
+ 	writel(host->save_para.emmc50_cfg3, host->base + EMMC50_CFG3);
+ 	writel(host->save_para.sdc_fifo_cfg, host->base + SDC_FIFO_CFG);
+-	if (host->top_base) {
++	if (msdc_has_emmc_top(host)) {
+ 		writel(host->save_para.emmc_top_control,
+ 		       host->top_base + EMMC_TOP_CONTROL);
+ 		writel(host->save_para.emmc_top_cmd,

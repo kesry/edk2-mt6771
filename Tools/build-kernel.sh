@@ -136,14 +136,25 @@ for p in "$PATCHDIR"/*.patch; do
   fi
 done
 
-# Sentinel check: the eMMC work must be present in the driver after patching.
+# Sentinel check: the driver work must be present after patching. A patch that does
+# not apply is only *skipped* above, so without this one symbol per patch that adds
+# kernel code is required to be in the file - otherwise a hunk that drifted fails
+# the build far away from the cause, or not at all.
+#
+#   msdc_a3_hs400_path  0002, the MT6771 eMMC HS200/HS400 path
+#   msdc_has_emmc_top   0004, the guard that keeps the eMMC top-block tuning
+#                       registers off MSDC1 (microSD); without it every SD command
+#                       that waits for a response fails with RSPCRCERR and the card
+#                       never enumerates
 if [ -f "$SRC/drivers/mmc/host/mtk-sd.c" ]; then
-  if ! grep -q "msdc_a3_hs400_path" "$SRC/drivers/mmc/host/mtk-sd.c"; then
-    echo "ERROR: mtk-sd.c does not contain the A3 HS400 path code after patching" >&2
-    echo "       patches applied: $(ls "$PATCHDIR" | tr "\n" " ")" >&2
-    exit 1
-  fi
-  echo "   verified: eMMC HS400 path present in mtk-sd.c"
+  for sym in msdc_a3_hs400_path msdc_has_emmc_top; do
+    if ! grep -q "$sym" "$SRC/drivers/mmc/host/mtk-sd.c"; then
+      echo "ERROR: mtk-sd.c does not contain $sym after patching" >&2
+      echo "       patches applied: $(ls "$PATCHDIR" | tr "\n" " ")" >&2
+      exit 1
+    fi
+  done
+  echo "   verified: eMMC HS400 path and MSDC1 top-block guard present in mtk-sd.c"
 fi
 
 # ---------------------------------------------------------------------------
