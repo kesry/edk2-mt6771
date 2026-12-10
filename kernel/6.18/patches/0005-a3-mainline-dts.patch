@@ -42,7 +42,7 @@ What the mainline shape changed (all of it documented in the file itself):
 
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dts
-@@ -0,0 +1,5109 @@
+@@ -0,0 +1,5203 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +/*
 + * OPPO A3 (PADT00, MediaTek MT6771 / Helio P60) board device tree,
@@ -739,6 +739,100 @@ What the mainline shape changed (all of it documented in the file itself):
 +			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
 +		};
 +
++		/*
++		 * LK's fixed carve-outs, copied from lk-vendor.dtb (mblock-1..18).
++		 * These belong to firmware that keeps running after Linux starts:
++		 * ATF/BL31, TEE, SCP, SPM, SSPM, the modem's ccci buffers, DRAMC
++		 * rank keeps, the log/pstore/minirdump rings and the VPU image.
++		 * boot/a3.dtb receives them through Tools/fdt_merge.js; this tree
++		 * describes them itself. no-map keeps them out of the linear map so
++		 * the page allocator can never hand them out.
++		 */
++		mblock-5-atf-log-reserved {
++			compatible = "mediatek,atf-log-reserved";
++			reg = <0x00 0xbfe00000 0x00 0x40000>;
++			no-map;
++		};
++
++		mblock-8-ram_console {
++			compatible = "mediatek,ram_console";
++			reg = <0x00 0x54400000 0x00 0x10000>;
++			no-map;
++		};
++
++		mblock-3-log_store {
++			compatible = "mediatek,log_store";
++			reg = <0x00 0x7ffc0000 0x00 0x40000>;
++		};
++
++		mblock-16-ccci {
++			compatible = "mediatek,ccci";
++			reg = <0x00 0x8c000000 0x00 0x10000000>;
++		};
++
++		mblock-14-SCP-reserved {
++			compatible = "mediatek,SCP-reserved";
++			reg = <0x00 0x9cf00000 0x00 0x600000>;
++			no-map;
++		};
++
++		mblock-11-framebuffer {
++			compatible = "mediatek,framebuffer";
++			reg = <0x00 0x77440000 0x00 0x21c0000>;
++			no-map;
++		};
++
++		mblock-17-md_smem_ncache {
++			compatible = "mediatek,md_smem_ncache";
++			reg = <0x00 0x88000000 0x00 0x100000>;
++		};
++
++		mblock-13-SPM-reserved {
++			compatible = "mediatek,SPM-reserved";
++			reg = <0x00 0x76c30000 0x00 0x10000>;
++			no-map;
++		};
++
++		mblock-15-ccci_tag_mem {
++			compatible = "mediatek,ccci_tag_mem";
++			reg = <0x00 0x9d5e0000 0x00 0x10000>;
++		};
++
++		mblock-7-tee-reserved {
++			compatible = "mediatek,tee-reserved";
++			reg = <0x00 0x79600000 0x00 0x6900000>;
++			no-map;
++		};
++
++		mblock-2-dramc-rk1 {
++			compatible = "mediatek,dramc-rk1";
++			reg = <0x01 0x3ffff000 0x00 0x1000>;
++			no-map;
++		};
++
++		mblock-1-dramc-rk0 {
++			compatible = "mediatek,dramc-rk0";
++			reg = <0x00 0xbffff000 0x00 0x1000>;
++			no-map;
++		};
++
++		mblock-10-minirdump {
++			compatible = "mediatek,minirdump";
++			reg = <0x00 0x544f0000 0x00 0x10000>;
++			no-map;
++		};
++
++		mblock-6-SSPM-reserved {
++			compatible = "mediatek,SSPM-reserved";
++			reg = <0x00 0x7ff00000 0x00 0xc0000>;
++			no-map;
++		};
++
++		mblock-18-ccci {
++			compatible = "mediatek,ccci";
++			reg = <0x00 0x86000000 0x00 0x1600000>;
++			no-map;
++		};
 +		/* A3_PSTORE: the vendor leaves a persistent_ram region at
 +		 * 0x54410000..0x544EFFFF (896 KB).  Reuse it as the ramoops
 +		 * backend so a panic leaves a readable console log; LK forces
