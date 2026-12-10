@@ -11,8 +11,8 @@
 #      falling back to debootstrap when there is no docker daemon)
 #   2. install the package set through qemu-user-static - no binfmt_misc
 #      registration needed, which is what makes this work on a stock runner
-#   3. configure: fstab, hostname, root login, sshd, chrony, dhcpcd, console,
-#      USB gadget
+#   3. configure: fstab, hostname, root login, sshd, chrony, NetworkManager
+#      (dhcpcd/wpa_supplicant stay installed but disabled), console, USB gadget
 #   4. install the kernel bundle with --init=systemd
 #   5. pack ext4 and convert to a sparse image
 #
@@ -37,9 +37,28 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 
 # Core packages: without any of these the image does not boot or cannot be
 # reached, so a failure here must fail the build.
+#
+# network-manager is the WiFi front end (`nmcli`): it replaces the "edit
+# wpa_supplicant.conf, restart two services" flow. wpasupplicant and dbus stay
+# in the list because NetworkManager uses both - the supplicant as its backend,
+# D-Bus to talk to itself and to udev.
+#
+# Size, from the trixie arm64 Packages index (Installed-Size, which is KiB):
+#   network-manager 1.52.1-1        8584 KiB
+#   libglib2.0-0t64                 4987 KiB   (new: dhcpcd/wpasupplicant pull
+#   libslang2                       2559 KiB    in neither of these)
+#   libnm0                          1789 KiB
+#   libmm-glib0 1481 + libcurl3t64-gnutls 1022 + libnewt 393 +
+#   libngtcp2 363 + libbluetooth3 336 + libjansson 108 +
+#   libngtcp2-crypto-gnutls 104 + libndp 86 + libteamdctl 85 +
+#   libatomic 81                  ~4100 KiB
+# Resolving the closure of CORE_PKGS + EXTRA_PKGS before and after adding
+# network-manager: 14 new packages, +5.1 MiB download, +21.5 MiB installed
+# (146 -> 160 packages, 180.0 -> 201.5 MiB of payload). Against IMG_MAX_MB=800
+# that is noise; see the packed-size note in step 5 of the Alpine builder.
 CORE_PKGS="systemd systemd-sysv udev kmod e2fsprogs util-linux iproute2 iputils-ping
   openssh-server dbus ca-certificates chrony wpasupplicant iw rfkill usbutils
-  dhcpcd-base"
+  dhcpcd-base network-manager"
 
 # Convenience packages. A mirror hiccup should not lose the whole image.
 EXTRA_PKGS="curl wget sudo nano less strace lsof htop"
@@ -153,15 +172,23 @@ PermitRootLogin yes
 PasswordAuthentication yes
 EOF
 
-# dhcpcd brings up wlan0 once wpa_supplicant associates, and usb0 when the
-# gadget has carrier. Static address for the gadget link matches the fnOS image
-# so the host side keeps the same address across a reflash.
+# dhcpcd and wpa_supplicant are installed but disabled (step 4b): NetworkManager
+# owns wlan0 now - it starts wpa_supplicant itself and runs DHCP - so leaving
+# either enabled means two writers for one interface at boot. The file stays as
+# the manual fallback.
+#
+# `nohook wpa_supplicant` is gone: it existed to stop dhcpcd from starting the
+# supplicant, which is NetworkManager's job now, and no longer describes
+# anything true in this image.
 cat > "$ROOT/etc/dhcpcd.conf" <<'EOF'
-# wlan0 is handled by wpa_supplicant + dhcpcd.
+# dhcpcd is NOT enabled at boot; NetworkManager manages the interfaces.
+# Manual fallback: fill in your network (or wpa_supplicant.conf), then
+#   systemctl start wpa_supplicant && systemctl start dhcpcd
+# The RNDIS gadget interface is not always called usb0 - a3-usb-gadget finds it
+# by MAC (02:00:a3:00:00:02) for that reason.
 interface usb0
 static ip_address=10.42.1.2/24
 nogateway
-nohook wpa_supplicant
 EOF
 
 rfs_console_systemd "$ROOT"
@@ -169,14 +196,30 @@ rfs_console_systemd "$ROOT"
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_systemd "$ROOT"
 
+# NetworkManager policy (keyfile only, no scan MAC randomisation, usb0 left to
+# the gadget) plus the ordering against a3-wifi: both live in rootfs-lib.sh so
+# the Alpine and Debian images cannot drift apart on them.
+rfs_nm_config "$ROOT" systemd
+rfs_wifi_connect_install "$ROOT" "$SELF_ROOT/Tools/a3-wifi-connect.sh"
+
 # WiFi credentials are per-user, so ship a template instead of a config: the
 # image comes up with the radio powered and wlan0 present, and connecting is a
-# matter of filling this in and restarting wpa_supplicant.
+# matter of running a3-wifi-connect. NetworkManager keeps its own profiles under
+# /etc/NetworkManager/system-connections and does not read this file, which is
+# what keeps the manual path usable.
 mkdir -p "$ROOT/etc/wpa_supplicant"
 if [ ! -f "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" ]; then
     cat > "$ROOT/etc/wpa_supplicant/wpa_supplicant.conf" <<'EOF'
-# A3 WiFi configuration. Fill in the network block, then:
-#   systemctl restart wpa_supplicant && systemctl restart dhcpcd
+# A3 WiFi configuration - the MANUAL fallback, not what boots the network.
+#
+# The normal way is NetworkManager:
+#   a3-wifi-connect                       # list networks
+#   a3-wifi-connect "<SSID>" "<password>"  # join, prints the address
+#
+# This file is only read by a wpa_supplicant you start by hand, and only after
+# NetworkManager has let go of wlan0:
+#   systemctl stop NetworkManager
+#   systemctl start wpa_supplicant && systemctl start dhcpcd
 ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev
 update_config=1
 country=CN
@@ -200,11 +243,19 @@ rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" systemd
 # ---------------------------------------------------------------------------
 # 4b. enable the units
 #
-# policy-rc.d above stopped dpkg from enabling anything, so this has to be
-# explicit. a3-wifi and a3-usb-gadget are enabled by the kernel bundle's
+# policy-rc.d above stopped dpkg from *starting* anything, but it does not stop
+# deb-systemd-helper from enabling it, so this has to be explicit in both
+# directions. a3-wifi and a3-usb-gadget are enabled by the kernel bundle's
 # install.sh and by rfs_gadget_systemd, so they are not repeated here.
+#
+# dhcpcd and wpa_supplicant are disabled on purpose: NetworkManager now owns
+# wlan0 (it starts its own wpa_supplicant instance and does DHCP), and two
+# clients configuring one interface at boot is exactly the failure this change
+# is meant to remove. Their packages stay installed - the supplicant binary is
+# NetworkManager's backend, and `systemctl start dhcpcd` is the manual fallback.
 # ---------------------------------------------------------------------------
-rfs_systemd_enable "$ROOT" ssh chrony dhcpcd wpa_supplicant getty@tty1
+rfs_systemd_disable "$ROOT" dhcpcd wpa_supplicant
+rfs_systemd_enable "$ROOT" ssh chrony NetworkManager getty@tty1
 
 # ---------------------------------------------------------------------------
 # 4c. passwordless root on every console

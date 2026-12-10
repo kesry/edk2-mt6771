@@ -616,3 +616,186 @@ ip link show wlan0 | grep ether
   才按项目号换，`19531` 会打开天线交换，别盲换。
 - **每台机器的 `APRDEB_WIFI`**：来自各自 nvdata 的前 1024 字节，镜像安装时不覆盖已有的。
   换机时要重新取，否则会带上别人的 MAC 与功率表。
+
+---
+
+## 11. 用 NetworkManager 连 WiFi（Alpine / Debian 镜像）
+
+这一节只讲**两个发行版镜像**（`Tools/build-rootfs-alpine.sh`、`Tools/build-rootfs-debian.sh`）。
+fnOS 镜像有自己的网络管理，不在范围内——`Tools/build-rootfs-uefi.sh` 和
+`Tools/a3-gadget-ecm.sh` 这次一行都没动。
+
+### 11.1 镜像里装了什么
+
+| 发行版 | 包 | 说明 |
+|---|---|---|
+| Alpine | `networkmanager` | 守护进程（v3.20 在 **community** 仓库） |
+| Alpine | `networkmanager-cli` | **`nmcli` 在这个子包里**，主包不带 |
+| Alpine | `networkmanager-openrc` | `/etc/init.d/networkmanager`；是 `install_if` 包，仍显式列出 |
+| Alpine | `dbus` + `dbus-openrc` | NM 启动就要连系统总线；`dbus` 不含 init 脚本，`dbus` 还要进 default runlevel |
+| Debian | `network-manager` | 附带 `nmcli`、`NetworkManager.service`；`dbus`/`wpasupplicant` 本来就在核心包列表里 |
+
+`dhcpcd` / `wpa_supplicant`（Debian 是 `dhcpcd-base` / `wpasupplicant`）**仍然安装，但不再启用**：
+
+- 包留着，因为 NetworkManager 把 `wpa_supplicant` 当 backend 用（它自己拉起一个实例）；
+- 服务不启用，因为两个 DHCP 客户端抢同一个 `wlan0` 是"时好时坏"类故障的经典来源；
+- `/etc/dhcpcd.conf` 里的 `nohook wpa_supplicant` 已删——那条是"别让 dhcpcd 去拉 supplicant"，
+  现在 supplicant 归 NM 拉，它已经不描述镜像里的事实；
+- `/etc/wpa_supplicant/wpa_supplicant.conf` 模板保留，作为手动后备（NM 不读它，凭据存在
+  `/etc/NetworkManager/system-connections/`）。
+
+### 11.2 `a3-wifi-connect`
+
+装在两个镜像的 `/usr/local/sbin/a3-wifi-connect`（源文件 `Tools/a3-wifi-connect.sh`，纯 `sh`，
+busybox ash 和 dash 都能跑）：
+
+```sh
+a3-wifi-connect                              # 列出 wlan0 能看到的 SSID
+a3-wifi-connect "MyHome" "passphrase"        # 连接，成功后打印 IP/网关/DNS
+a3-wifi-connect "OpenCafe" ""                # 开放网络
+a3-wifi-connect -h                           # 用法
+```
+
+失败时会自动打印一段诊断：`nmcli device status`、可见网络、NetworkManager 最近 20 行日志、
+`a3-wifi` 服务状态、`dmesg` 里的 wlan 行。退出码非 0，可以直接用在脚本里。
+
+它做的事就是下面几条 `nmcli`，不多也不少；把它当"记不住命令时的缩写"即可。
+
+### 11.3 手动 `nmcli`
+
+```sh
+nmcli device status                        # wlan0 是否在列、STATE 是 connected/disconnected
+nmcli device wifi list                     # 扫描结果
+nmcli device wifi connect "MyHome" password "passphrase"
+nmcli -g IP4.ADDRESS device show wlan0     # 拿到的地址
+nmcli connection show                      # 已保存的 profile（重开机会自动重连）
+nmcli connection delete "MyHome"           # 忘掉某个网络
+nmcli device wifi connect "Hidden" password "passphrase" hidden yes   # 隐藏 SSID
+```
+
+非 root 用户：镜像里没有装 polkit，`nmcli` 的非 root 请求会被拒绝。用 `doas`/`sudo`，
+或在 `/etc/NetworkManager/conf.d/` 里加 `[main] auth-polkit=false`（等于"本机任何用户都能改
+网络"，单用户测试机可以接受，别当默认值抄）。
+
+连接信息存在 `/etc/NetworkManager/system-connections/*.nmconnection`（root 600），
+所以 `a3-wifi-connect` 连过一次的网络，以后开机会自己回来。
+
+### 11.4 为什么 NetworkManager 必须排在 `a3-wifi` 之后
+
+`wlan0` 不是内核启动期就有的接口：要先 `a3wcn bringup` 把 CONSYS 上电、打 ROM patch、
+下载 `WIFI_RAM_CODE_6759`，再由 `wlan_drv_gen3` 注册 netdev（本文第 6、7 节）。
+在这之前 NetworkManager 起来只能看到 `usb0`，`nmcli device wifi list` 会因为"没有 wifi 设备"
+直接报错，而不是"等一会儿再来"。
+
+所以两个镜像都显式排了序，代码在 `Tools/rootfs-lib.sh:rfs_nm_config`：
+
+| init | 文件 | 内容 |
+|---|---|---|
+| systemd | `/etc/systemd/system/NetworkManager.service.d/10-a3-wifi.conf` | `Wants=a3-wifi.service` + `After=a3-wifi.service` |
+| OpenRC | `/etc/conf.d/networkmanager` | `rc_after="a3-wifi"` + `rc_want="a3-wifi"` |
+
+两个细节：
+
+- 用 `Wants=` 而不是 `Requires=`：上电失败（NVRAM 缺失、固件没装）时，NetworkManager 仍然要
+  起来把 `usb0` 之外的设备照看好——一个连 shell 都进不去的镜像比"没有 WiFi"糟得多。
+  `After=` 只排顺序，`a3-wifi` 失败不会拦住 NM，只会让它晚一点起来。
+- OpenRC 不去改包里的 `/etc/init.d/networkmanager`（下一次 `apk upgrade` 就会被覆盖）。
+  `openrc-run(8)` 明确写了 `/etc/conf.d/${RC_SVCNAME}` "can also influence the dependencies of
+  the service through variables. Simply prefix the name of the dependency with `rc_`"，
+  `rc_after`/`rc_want` 就是 `depend()` 里 `after`/`want` 的等价物。
+
+顺带一个容易看错的地方：`Tools/wifi-userspace/a3-wifi.service` 的 `[Install]` 是
+`WantedBy=multi-user.target`，而 `Tools/build-kernel.sh` 把它链进 `sysinit.target.wants`。
+因为 service 的默认依赖里有 `After=basic.target`，它实际上还是在 `basic.target` 之后跑，
+真正决定"NM 在 wifi 之后"的是上面那个 drop-in，不是那个软链的位置。
+
+### 11.5 `usb0` 交给 gadget，不交给 NetworkManager
+
+USB gadget 的 RNDIS 网卡（`usb0`，但**名字不固定**，`Tools/a3-usb-gadget.sh:41-49` 是按
+MAC 找的）由 `Tools/a3-usb-gadget.sh` 自己管：它给接口打上 `02:00:a3:00:00:02`
+（`a3-usb-gadget.sh:25`）并执行 `ip addr replace 10.42.1.2/24`
+（`a3-usb-gadget.sh:121`）。这是设备最常用的一条管理通道。
+
+如果 NetworkManager 也去管它，它会给这个网卡自动建一个 "Wired connection"、跑 DHCP、
+把 `10.42.1.2` flush 掉——USB 链路就没了。所以
+`/etc/NetworkManager/conf.d/90-a3.conf` 里：
+
+```
+unmanaged-devices=interface-name:usb0;interface-name:usb1;interface-name:usb2;interface-name:usb3;mac:02:00:a3:00:00:02;interface-name:veth*;interface-name:docker*;interface-name:virbr*;interface-name:br-*;interface-name:tun*;interface-name:tap*
+```
+
+按 MAC 和名字都匹配，是因为接口名可能是 `usb1`；后面的 `veth*`/`docker*` 等是给将来装
+容器/虚拟机留的，现在匹配不到任何东西，留着无害。分隔符是**分号**（`NetworkManager.conf(5)`
+的 Device List Format）。
+
+同一份文件里还有两条针对 MTK 厂商驱动的设置：
+
+- `wifi.scan-rand-mac-address=no`：`wlan_drv_gen3` 的固件 MAC 表不支持扫描时的随机 MAC，
+  开着它扫描会返回空——现象是 `wlan0` 好端端地 up，`nmcli device wifi list` 什么都没有。
+- `wifi.backend=wpa_supplicant`：这是 full-mac 厂商驱动，只有 wpa_supplicant 这条路。
+
+### 11.6 NM 看不到 `wlan0` 的排查顺序
+
+```sh
+# 1. NM 眼里有哪些设备、什么状态
+nmcli device status
+#    期望：wlan0  wifi  disconnected/connected
+#    只有 usb0 -> 跳到 2；wlan0 在但 unmanaged -> 检查 90-a3.conf 是否把 wlan0 也 unmanaged 了
+
+# 2. WiFi 上电那一步跑了吗、成功了吗
+systemctl status a3-wifi --no-pager            # Debian
+rc-service a3-wifi status                      # Alpine
+#    期望 active (exited) / started；failed 就看日志
+
+# 3. 内核有没有把 wlan0 注册出来
+dmesg | grep -i wlan
+#    期望看到 "wlan0 is up"（以及前面的 "FW download end"、"WIFI_RAM_CODE_6759"）
+#    什么都没有 -> 上电链断在第 6 节哪一步，跟 NM 无关
+
+# 4. 驱动/固件是否到位
+lsmod | grep -E 'cfg80211|wlan_drv_gen3'
+ls -l /lib/firmware/WMT_SOC.cfg /dev/wmtdetect /dev/wmtWifi
+
+# 5. NM 自己的日志
+journalctl -u NetworkManager -n 50 --no-pager   # Debian
+```
+
+Alpine 没有 journal：NetworkManager 的日志走 syslog，而镜像里**没有**启用 syslog 服务，
+所以 `/var/log/messages` 可能根本不存在。Alpine 上更可靠的三件套是
+`rc-service networkmanager status`（supervise-daemon 的退出码和状态）、`nmcli device status`、
+`dmesg`。
+
+`a3-wifi` 起来了但扫描为空，优先怀疑 `wifi.scan-rand-mac-address`（见 11.5）和监管域
+（`cfg80211.ieee80211_regdom=CN`，见 9⑧），不是 NM 本身。
+
+### 11.7 体积：NetworkManager 加了 18 MiB（Alpine）
+
+数字来自 v3.20 的 `APKINDEX`（aarch64，main+community；`apk add --simulate` 需要活的镜像源和
+能跑的 qemu，索引能离线回答同一个问题），S = 下载，I = 安装后占用：
+
+| 包 | S | I |
+|---|---|---|
+| `networkmanager` | 1,221,207 | 2,904,064 |
+| `networkmanager-common`（随主包） | 234,871 | 1,286,144 |
+| `libnm`（随主包） | 468,153 | 1,392,640 |
+| `networkmanager-cli` | 287,365 | 983,040 |
+| `networkmanager-openrc` | 1,984 | 20,480 |
+| `dbus` | 124,079 | 790,528 |
+| `dbus-openrc` | 2,260 | 24,576 |
+
+对整份包列表做依赖闭包（前 → 后）：**87 → 102 个包，下载 +6.1 MiB，安装 +18.2 MiB**
+（55.9 → 74.1 MiB 的包占用），多出来的是 glib/nss/nspr/readline/libmount/libndp 这些。
+另外 `rfs_pack` 会把 `content*1.2+64` 作为镜像大小，所以真正涨的还不止 18.2：
+
+| 假设"当前≈230 MB"指的是 | 现在 | 加完之后 | 300 cap 的余量 |
+|---|---|---|---|
+| `.img` 文件大小 | content ≈ 138 MiB → img ≈ 230 MiB | content ≈ 156 MiB → img ≈ **251 MiB** | ~49 MiB |
+| rootfs 内容（`du`） | content 230 MiB → img 已经 ≈ 340 MiB（早就在打 cap warning） | content ≈ 248 MiB → img ≈ **362 MiB** | 不存在 |
+
+**建议把 `.github/workflows/build.yml` 里 Alpine 的 `max_mb: "300"` 提到 `400`**
+（Debian 的 800 不用动：`network-manager` 在 trixie 上是 +14 个包、+5.1 MiB 下载、
++21.5 MiB 安装，对 800 是噪声）。理由：
+cap 是软的（`rfs_pack` 超了只会警告并按实际大小出图），所以调高只影响"多大算异常"的告警，
+不影响产物可用性；而内核 bundle 还在长、`/var/cache/apk` 这次已经顺手清掉了（省 12.6 MiB 下载
+缓存），留 100 MiB 余量比守着 300 然后每次 CI 都刷一条 warning 有用。**本次没有改 workflow**，
+只给建议。
