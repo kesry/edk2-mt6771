@@ -260,6 +260,7 @@ head -3 /usr/bin/mount                        # 应是过滤脚本，不是 ELF
 | VPU / 编解码 | [docs/vpu-port.md](docs/vpu-port.md)、[docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
 | USB（host / role / ACM） | [docs/otg.md](docs/otg.md)、[docs/usb-role.md](docs/usb-role.md)、[docs/usb-acm.md](docs/usb-acm.md) |
 | 实体按键 | [docs/keys.md](docs/keys.md) |
+| ACPI 表：现状盘点与实现清单 | [docs/uefi-acpi.md](docs/uefi-acpi.md) |
 | LK / kaeru | [docs/kaeru.md](docs/kaeru.md) |
 | 凭据与安全 | [docs/security.md](docs/security.md) |
 | CI 历史 | [docs/ci/README.md](docs/ci/README.md) |
