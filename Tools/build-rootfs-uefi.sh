@@ -398,6 +398,19 @@ mkdir -p "$ROOT/etc/systemd/system/getty.target.wants"
 ln -sf /lib/systemd/system/serial-getty@.service \
   "$ROOT/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service" 2>/dev/null || true
 
+# The hardware UART gets the same treatment. GRUB already passes
+# console=ttyS0,921600n8, so kernel messages appear there, but without a getty
+# there was no shell to type into - the port was a one-way log sink.
+DROPIN_S0="$ROOT/etc/systemd/system/serial-getty@ttyS0.service.d"
+mkdir -p "$DROPIN_S0"
+cat > "$DROPIN_S0/zz-autologin.conf" <<'AUTOLOGIN'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud 921600,115200,57600,38400,9600 %I $TERM
+AUTOLOGIN
+ln -sf /lib/systemd/system/serial-getty@.service \
+  "$ROOT/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service" 2>/dev/null || true
+
 # Same for the framebuffer console, so a keyboard on the OTG port is enough.
 DROPIN_TTY1="$ROOT/etc/systemd/system/getty@tty1.service.d"
 mkdir -p "$DROPIN_TTY1"
