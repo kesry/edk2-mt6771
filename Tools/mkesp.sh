@@ -216,14 +216,39 @@ menuentry "C) Boot an ISO stored on an eMMC partition" {
 }
 
 # ---------------------------------------------------------------------------
+# D) Boot a root filesystem that lives on the microSD card.
+#
+# Kernel and device tree are the same ones A uses - both still come from /boot on
+# the eMMC - and only root= points at the card, so nothing has to be duplicated
+# onto the SD card except its root filesystem. rootwait is what makes this work:
+# mtk-sd probes during kernel init and the card shows up as mmcblk1 shortly after,
+# and rootwait holds the mount until it does.
+#
+# /dev/mmcblk1p1 is stable here: the eMMC controller always enumerates first as
+# mmcblk0, the microSD one as mmcblk1. To pin it to the filesystem instead, swap
+# it for root=PARTUUID=<uuid> from 'blkid /dev/mmcblk1p1'.
+#
+# Deliberately no fallback: if the card is missing the boot stops at the
+# 'Waiting for root device' line, and a power cycle brings this menu back.
+# ---------------------------------------------------------------------------
+menuentry "D) Boot a root filesystem on the microSD card (mmcblk1p1)" {
+    insmod part_gpt
+    insmod ext2
+    insmod fat
+    insmod search
+    search --no-floppy --file --set=root /boot/Image
+    devicetree /boot/a3.dtb
+    linux /boot/Image a3_kernel=prod root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused
+}
+# ---------------------------------------------------------------------------
 # D) UEFI Shell. 'exit' returns to the firmware's own menu / boot manager.
 # ---------------------------------------------------------------------------
-menuentry "D) UEFI Shell" {
+menuentry "E) UEFI Shell" {
     exit
 }
 
 # ---------------------------------------------------------------------------
-# E) Reboot, F) Power off.
+# F) Reboot, G) Power off.
 #
 # Both go through the firmware's runtime services: GRUB's 'reboot' calls
 # ResetSystem(EfiResetCold) and 'halt' calls ResetSystem(EfiResetShutdown) on
@@ -232,11 +257,11 @@ menuentry "D) UEFI Shell" {
 # screen goes dark and a long power-button press finishes the job - the entry
 # still does something useful, so it is worth having.
 # ---------------------------------------------------------------------------
-menuentry "E) Reboot" {
+menuentry "F) Reboot" {
     reboot
 }
 
-menuentry "F) Power off" {
+menuentry "G) Power off" {
     halt
 }
 GRUBCFG
