@@ -1,0 +1,196 @@
+/** @file
+  Multiple APIC Description Table (MADT / "APIC") for the OPPO A3 (PADT00, MT6771).
+
+  PROVENANCE (all inside this repository):
+
+  - GIC is a GICv3 without ITS:
+      DTS mt6771-oppo-a3.dts:539-549
+        interrupt-controller@0c000000 {
+          compatible = "arm,gic-v3";
+          #redistributor-regions = <0x01>;
+          reg = <0x00 0xc000000 0x00 0x40000       // GICD: 0x0C000000, 0x40000
+                 0x00 0xc100000 0x00 0x200000      // GICR: 0x0C100000, 0x200000
+                 0x00 0xc530a80 0x00 0x50>;        // MTK sysirq (no ACPI carrier)
+          interrupts = <0x01 0x09 0x04>;           // PPI 9, level -> GSIV 25
+        };
+      Cross-check: Silicon/MediaTek/MT8183Pkg/MT8183.dsc:32-33
+        PcdGicDistributorBase = 0x0c000000, PcdGicRedistributorsBase = 0x0c100000.
+      There is NO ITS node anywhere in the DTS (grep -i its -> no output), so no
+      GIC ITS structure is emitted.  MT6771's GICv3 has no ITS.
+
+  - 8 CPUs, 2 clusters of 4, MPIDR taken straight from the DT `reg` property
+    (on arm64 the DT `reg` of a cpu node IS the MPIDR Aff1:Aff0 value):
+      DTS mt6771-oppo-a3.dts:66-144
+        cpu@000..cpu@003  reg = 0x000..0x003  compatible = "arm,cortex-a53"
+        cpu@100..cpu@103  reg = 0x100..0x103  compatible = "arm,cortex-a73"
+      Cross-check: MT8183.dsc:38-39 PcdCoreCount = 8, PcdClusterCount = 2.
+
+  - Per-CPU PMU interrupt: DTS mt6771-oppo-a3.dts:260-264
+      pmu { interrupts = <0x01 0x07 0x08>; }   // PPI 7, level -> GSIV 23
+  - VGIC maintenance interrupt: the GIC node's own
+      interrupts = <0x01 0x09 0x04>            // PPI 9, level -> GSIV 25
+    (bit 2 of the GICC flags stays 0 = level triggered, matching IRQ_TYPE_LEVEL_HIGH.)
+
+  - ACPI structure layout: MdePkg/Include/IndustryStandard/Acpi62.h,
+    EFI_ACPI_6_2_GIC_STRUCTURE / _GIC_DISTRIBUTOR_STRUCTURE / _GICR_STRUCTURE.
+
+  What Linux does with it (verified against the kernel in this tree):
+  - drivers/irqchip/irq-gic-v3.c:2517-2545 gic_acpi_count_gicr_regions():
+    a GICR structure present -> single_redist = false -> the redistributors come
+    from the GICR entry, and the per-GICC gicr_base_address is ignored.  That is
+    why GICRBaseAddress is 0 below.
+  - drivers/irqchip/irq-gic-v3.c:2666-2700 gic_acpi_init() requires the GICD
+    entry with GicVersion = 3 and at least one redistributor region.
+  - AcpiProcessorUid must equal the UID of the corresponding processor device,
+    because acpi_map_cpuid()/map_gicc_mpidr() (drivers/acpi/processor_core.c:250-320)
+    translate UID -> MPIDR through this table.  UID 0..7 is what Linux numbers
+    the CPUs with when there is no _MAT.
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+
+#define A3_CPU_COUNT              8
+
+#define A3_GICD_BASE              0x0C000000ULL
+#define A3_GICD_SIZE              0x00040000ULL
+#define A3_GICR_BASE              0x0C100000ULL
+#define A3_GICR_SIZE              0x00200000ULL
+
+#define A3_GIC_VERSION            3
+#define A3_GIC_MAINTENANCE_GSIV   25   // PPI  9 + 16
+#define A3_PMU_GSIV               23   // PPI  7 + 16
+
+//
+// GIC CPU Interface structure ("GICC"), GICv3 flavour.
+//
+//   CpuInterfaceNumber : 0..7, one per CPU (QEMU's arm/virt uses the same
+//                        numbering; Linux only uses it to index its own
+//                        per-CPU arrays).
+//   AcpiProcessorUid   : 0..7, must match the ACPI processor UID (see header).
+//   Flags              : ENABLED only.  Bit 1 (PERFORMANCE_INTERRUPT_MODEL)
+//                        stays 0 = PPI model, which is what armv8-pmuv3 is.
+//                        Bit 2 (VGIC_MAINTENANCE_INTERRUPT_MODE_FLAGS) stays 0
+//                        = level triggered, matching IRQ_TYPE_LEVEL_HIGH in
+//                        the DT.
+//   ParkedAddress      : 0, no parking protocol (PSCI is used instead).
+//   PhysicalBaseAddress: 0.  GICv3 has no memory-mapped CPU interface; the
+//                        system register interface is used.
+//   GICV / GICH        : 0, same reason.
+//   GICRBaseAddress    : 0, the redistributors are described by the GICR
+//                        structure below (see gic_acpi_count_gicr_regions()).
+//   MPIDR              : from the DT cpu@N reg property.
+//   EfficiencyClass    : 0 for all.  0 means "highest performance" (ACPI 6.2
+//                        table 5.27).  The only consumer in this kernel is
+//                        drivers/cpufreq/cppc_cpufreq.c:502-535, i.e. CPPC,
+//                        which this platform does not describe (_CPC absent),
+//                        so a uniform 0 is inert.
+//                        TODO(待实测): set 1 for the Cortex-A53 cluster if CPPC
+//                        is ever added, so that capacity-aware scheduling works.
+//
+#define A3_GICC_INIT(CpuInterfaceNumber, AcpiProcessorUid, Mpidr)      \
+  {                                                                    \
+    EFI_ACPI_6_2_GIC,                        /* UINT8  Type */         \
+    sizeof (EFI_ACPI_6_2_GIC_STRUCTURE),     /* UINT8  Length */       \
+    EFI_ACPI_RESERVED_WORD,                  /* UINT16 Reserved */     \
+    CpuInterfaceNumber,                      /* UINT32 CPUInterfaceNumber */ \
+    AcpiProcessorUid,                        /* UINT32 AcpiProcessorUid */   \
+    EFI_ACPI_6_2_GIC_ENABLED,                /* UINT32 Flags */        \
+    0,                                       /* UINT32 ParkingProtocolVersion */ \
+    A3_PMU_GSIV,                             /* UINT32 PerformanceInterruptGsiv */ \
+    0,                                       /* UINT64 ParkedAddress */ \
+    0,                                       /* UINT64 PhysicalBaseAddress */ \
+    0,                                       /* UINT64 GICV */          \
+    0,                                       /* UINT64 GICH */          \
+    A3_GIC_MAINTENANCE_GSIV,                 /* UINT32 VGICMaintenanceInterrupt */ \
+    0,                                       /* UINT64 GICRBaseAddress */ \
+    Mpidr,                                   /* UINT64 MPIDR */        \
+    0,                                       /* UINT8  ProcessorPowerEfficiencyClass */ \
+    {                                        /* UINT8  Reserved2[3] */  \
+      EFI_ACPI_RESERVED_BYTE,                                            \
+      EFI_ACPI_RESERVED_BYTE,                                            \
+      EFI_ACPI_RESERVED_BYTE                                             \
+    }                                                                    \
+  }
+
+#pragma pack (1)
+typedef struct {
+  EFI_ACPI_6_2_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER  Header;
+  EFI_ACPI_6_2_GIC_STRUCTURE                           GicInterfaces[A3_CPU_COUNT];
+  EFI_ACPI_6_2_GIC_DISTRIBUTOR_STRUCTURE               GicDistributor;
+  EFI_ACPI_6_2_GICR_STRUCTURE                          GicRedistributor;
+} A3_ACPI_MULTIPLE_APIC_DESCRIPTION_TABLE;
+#pragma pack ()
+
+STATIC A3_ACPI_MULTIPLE_APIC_DESCRIPTION_TABLE Madt = {
+  {
+    A3_ACPI_HEADER (
+      EFI_ACPI_6_2_MULTIPLE_APIC_DESCRIPTION_TABLE_SIGNATURE,   // "APIC"
+      A3_ACPI_MULTIPLE_APIC_DESCRIPTION_TABLE,
+      EFI_ACPI_6_2_MULTIPLE_APIC_DESCRIPTION_TABLE_REVISION     // 0x04
+      ),
+    0,                                       // UINT32 LocalApicAddress (no x86 APIC)
+    0                                        // UINT32 Flags (no PCAT_COMPAT)
+  },
+  {
+    //
+    // Cluster 0: 4 x Cortex-A53 (LITTLE).  DTS mt6771-oppo-a3.dts:66-104,
+    // reg = 0x0..0x3.  The GICC of the boot CPU must be the first entry
+    // (ACPI 6.2, 5.2.12.14), and LK boots cpu0, so this order is also the
+    // boot order.
+    //
+    A3_GICC_INIT (0, 0, 0x00000000),         // cpu@000
+    A3_GICC_INIT (1, 1, 0x00000001),         // cpu@001
+    A3_GICC_INIT (2, 2, 0x00000002),         // cpu@002
+    A3_GICC_INIT (3, 3, 0x00000003),         // cpu@003
+    //
+    // Cluster 1: 4 x Cortex-A73 (big).  DTS mt6771-oppo-a3.dts:106-144,
+    // reg = 0x100..0x103  (Aff1 = 1).
+    //
+    A3_GICC_INIT (4, 4, 0x00000100),         // cpu@100
+    A3_GICC_INIT (5, 5, 0x00000101),         // cpu@101
+    A3_GICC_INIT (6, 6, 0x00000102),         // cpu@102
+    A3_GICC_INIT (7, 7, 0x00000103)          // cpu@103
+  },
+  {
+    //
+    // GIC Distributor: base 0x0C000000, GICv3.
+    // SystemVectorBase must be 0 for GICv3 (the DT has no interrupt-map offset
+    // either; the MTK sysirq at 0x0C530A80 only rewrites EINT sources, and
+    // Linux's mt6577-sysirq driver is DT-only, so ACPI paths see plain SPIs).
+    //
+    EFI_ACPI_6_2_GICD,                       // UINT8  Type
+    sizeof (EFI_ACPI_6_2_GIC_DISTRIBUTOR_STRUCTURE), // UINT8 Length
+    EFI_ACPI_RESERVED_WORD,                  // UINT16 Reserved1
+    0,                                       // UINT32 GicId
+    A3_GICD_BASE,                            // UINT64 PhysicalBaseAddress
+    0,                                       // UINT32 SystemVectorBase
+    A3_GIC_VERSION,                          // UINT8  GicVersion
+    {                                        // UINT8  Reserved2[3]
+      EFI_ACPI_RESERVED_BYTE,
+      EFI_ACPI_RESERVED_BYTE,
+      EFI_ACPI_RESERVED_BYTE
+    }
+  },
+  {
+    //
+    // GIC Redistributor: one discovery range covering all 8 redistributors,
+    // 0x0C100000 + 0x200000 (256 KiB per CPU: 8 * 0x40000).  This is exactly
+    // the second `reg` range of the DT GIC node
+    // (mt6771-oppo-a3.dts:547) and #redistributor-regions = <1>.
+    //
+    EFI_ACPI_6_2_GICR,                       // UINT8  Type
+    sizeof (EFI_ACPI_6_2_GICR_STRUCTURE),    // UINT8  Length
+    EFI_ACPI_RESERVED_WORD,                  // UINT16 Reserved
+    A3_GICR_BASE,                            // UINT64 DiscoveryRangeBaseAddress
+    (UINT32)A3_GICR_SIZE                     // UINT32 DiscoveryRangeLength
+  }
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable.
+//
+VOID* CONST ReferenceAcpiTable = &Madt;

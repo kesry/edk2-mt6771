@@ -202,6 +202,23 @@ READ_LOCK_STATUS   = TRUE
   INF MdeModulePkg/Universal/Acpi/BootGraphicsResourceTableDxe/BootGraphicsResourceTableDxe.inf
 
   #
+  # ACPI tables: one FREEFORM FFS file, one RAW section per table, consumed by
+  # AcpiPlatformDxe through PcdAcpiTableStorageFile.
+  #
+  # OFF BY DEFAULT.  A3_ENABLE_ACPI is defined in a3.dsc's [Defines] section
+  # (the same mechanism as $(DEVICE_DXE_FV_COMPONENTS), which this file already
+  # uses below).  The outer !ifdef is belt and braces: an undefined macro inside
+  # !if is a hard parse error in the FDF parser, so if the macro ever goes
+  # missing this block is skipped instead of breaking the build - and skipping
+  # is the safe direction, because it leaves the firmware volume untouched.
+  #
+!ifdef $(A3_ENABLE_ACPI)
+!if $(A3_ENABLE_ACPI) == TRUE
+  INF RuleOverride = ACPITABLE A3Pkg/AcpiTables/AcpiTables.inf
+!endif
+!endif
+
+  #
   # FDT support
   #
   INF EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.inf

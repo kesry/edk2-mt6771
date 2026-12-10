@@ -9,6 +9,26 @@
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = A3Pkg/a3.fdf
   DEVICE_DXE_FV_COMPONENTS       = A3Pkg/a3.fdf.inc
+  #
+  # ACPI tables (Platform/OPPO/A3Pkg/AcpiTables).  OFF by default, and "off"
+  # means: the tables are not compiled, no FFS file is added to the firmware
+  # volume, PcdAcpiTableStorageFile is not defined, and AcpiPlatformDxe keeps
+  # aborting on the missing storage file exactly as it does today.  The default
+  # build therefore produces a byte-for-byte identical firmware.
+  #
+  # Turn it on with -D A3_ENABLE_ACPI=TRUE on the build command line (a
+  # command-line -D beats this default in both the DSC and the FDF parsers), or
+  # by flipping the value here for a one-off build.
+  #
+  # The three places that must agree, all guarded by this macro:
+  #   a3.dsc   : this define, the AcpiTables.inf component, PcdAcpiTableStorageFile
+  #   a3.fdf   : the ACPITABLE FFS file
+  #   a3-acm.dsc / a3-acm.fdf : same two, for the ACM build
+  # Same mechanism as USE_PHYSICAL_TIMER / HAS_BROKEN_TIMER in
+  # Silicon/MediaTek/MT8183Pkg/MT8183.dsc:20-21, which
+  # MediaTekCommonDsc.inc:106/147 test with "!if $(...) == TRUE".
+  #
+  A3_ENABLE_ACPI                 = FALSE
 
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
@@ -27,6 +47,25 @@
   gMediaTekTokenSpaceGuid.PcdMipiFrameBufferWidth|1088
   gMediaTekTokenSpaceGuid.PcdMipiFrameBufferHeight|2280
   gMediaTekTokenSpaceGuid.PcdMipiFrameBufferAddress|0x77440000
+
+!if $(A3_ENABLE_ACPI) == TRUE
+  #
+  # Points AcpiPlatformDxe at the FFS file that carries the tables.  This is
+  # the PCD that makes the difference between "ACPI drivers present but idle"
+  # (today) and "tables published": without it AcpiPlatformDxe returns
+  # EFI_ABORTED before installing anything
+  # (MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatform.c:88-95, :184-187).
+  #
+  # The GUID is AcpiTables.inf's FILE_GUID, which is also the PCD's own default
+  # (MdeModulePkg.dec:1172); it is spelled out here so that the whole switch is
+  # visible in this file.
+  #
+  # THIS LINE MUST STAY INSIDE THE !if.  Outside it, a default build would
+  # point AcpiPlatformDxe at a file that is not in the FV - harmless in itself,
+  # but it would also make the intent of the switch impossible to audit.
+  #
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiTableStorageFile|{ 0x25, 0x4e, 0x37, 0x7e, 0x01, 0x8e, 0xee, 0x4f, 0x87, 0xf2, 0x39, 0xc, 0x23, 0xc6, 0x6, 0xcd }
+!endif
 
 [LibraryClasses]
   PlatformMemoryMapLib|A3Pkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
@@ -58,5 +97,16 @@
   MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   MediaTekPkg/Applications/A3EmmcInfo/A3EmmcInfo.inf
   EmbeddedPkg/Universal/MmcDxe/MmcDxe.inf
+
+!if $(A3_ENABLE_ACPI) == TRUE
+  #
+  # ACPI table sources.  USER_DEFINED module: no code, just the tables that the
+  # FDF packs into one FFS file.  AcpiTableDxe / AcpiPlatformDxe themselves are
+  # already unconditionally in the FV (a3.fdf:198-201 and
+  # MediaTekCommonDsc.inc:457-461) and must stay there: removing them would
+  # change today's firmware image.
+  #
+  A3Pkg/AcpiTables/AcpiTables.inf
+!endif
 
 !include Silicon/MediaTek/MT8183Pkg/MT8183.dsc

@@ -1,0 +1,116 @@
+/** @file
+  Debug Port Table 2 (DBG2) for the OPPO A3 (PADT00, MT6771).
+
+  Describes the same UART as SPCR (UART0, 0x11002000, GSIV 123) but in the form
+  a debugger or a non-Linux OS consumes: port type/subtype, a list of generic
+  address registers, an address size, and the ACPI namespace path of the device
+  that owns the port.
+
+  PROVENANCE (all inside this repository):
+
+  - UART0 base address 0x11002000, 4 KiB window:
+      DTS mt6771-oppo-a3.dts:2171-2173  serial@11002000 { reg = <0x00 0x11002000 0x00 0x1000>; }
+  - Namespace path "\\_SB.UART0": this package's own DSDT
+      Platform/OPPO/A3Pkg/AcpiTables/Dsdt.asl, Device (UART0) inside Scope (_SB).
+      Keeping the two in sync matters for Windows, which resolves the DBG2
+      namespace string against the namespace.
+  - Port subtype 0x0012 = 16550-compatible with a Generic Address Structure
+    (MdePkg/Include/IndustryStandard/DebugPort2Table.h,
+    EFI_ACPI_DBG2_PORT_SUBTYPE_SERIAL_16550_WITH_GAS), i.e. a memory-mapped
+    8250 work-alike.  Same reasoning as in Spcr.aslc.
+  - Table/device-info revisions 0: MdePkg/Include/IndustryStandard/DebugPort2Table.h
+    (EFI_ACPI_DEBUG_PORT_2_TABLE_REVISION = 0x00,
+     EFI_ACPI_DBG2_DEBUG_DEVICE_INFORMATION_STRUCT_REVISION = 0x00).
+  - Structure layout: same shape as
+    edk2-platforms/Platform/ARM/SgiPkg/AcpiTables/Dbg2.aslc (the device-info
+    struct followed by its GAS, its AddressSize and its namespace string, with
+    the offsets computed by OFFSET_OF so they cannot drift).
+
+  Linux barely looks at DBG2 (drivers/acpi/spcr.c has one quirk for it); the
+  real consumers are Windows and firmware debuggers.  It is here because it
+  costs 60 bytes and makes the debug port description complete.
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "A3AcpiTables.h"
+#include <IndustryStandard/Acpi.h>
+#include <IndustryStandard/DebugPort2Table.h>
+
+#define A3_DBG2_NUM_DEBUG_PORTS   1
+#define A3_DBG2_NUM_GAS           1
+#define A3_DBG2_NS_STR_LENGTH     12          // "\\_SB.UART0" + NUL, rounded up
+#define A3_DBG2_UART_BASE         0x11002000  // DTS mt6771-oppo-a3.dts:2173
+#define A3_DBG2_UART_SIZE         0x00001000  // 4 KiB register window
+
+#pragma pack (1)
+
+typedef struct {
+  EFI_ACPI_DBG2_DEBUG_DEVICE_INFORMATION_STRUCT  Dbg2Device;
+  EFI_ACPI_6_2_GENERIC_ADDRESS_STRUCTURE         BaseAddressRegister;
+  UINT32                                         AddressSize;
+  UINT8                                          NameSpaceString[A3_DBG2_NS_STR_LENGTH];
+} A3_DBG2_DEBUG_DEVICE_INFORMATION;
+
+typedef struct {
+  EFI_ACPI_DEBUG_PORT_2_DESCRIPTION_TABLE        Description;
+  A3_DBG2_DEBUG_DEVICE_INFORMATION               Dbg2DeviceInfo[A3_DBG2_NUM_DEBUG_PORTS];
+} A3_DBG2_TABLE;
+
+#pragma pack ()
+
+#define A3_DBG2_DEBUG_PORT_DDI(NumReg, SubType, UartBase, UartAddrLen, UartNameStr) {                            \
+    {                                                                                                            \
+      EFI_ACPI_DBG2_DEBUG_DEVICE_INFORMATION_STRUCT_REVISION,         /* UINT8  Revision */                       \
+      sizeof (A3_DBG2_DEBUG_DEVICE_INFORMATION),                      /* UINT16 Length */                         \
+      NumReg,                                                         /* UINT8  NumberofGenericAddressRegisters */ \
+      A3_DBG2_NS_STR_LENGTH,                                          /* UINT16 NameSpaceStringLength */           \
+      OFFSET_OF (A3_DBG2_DEBUG_DEVICE_INFORMATION, NameSpaceString),  /* UINT16 NameSpaceStringOffset */           \
+      0,                                                              /* UINT16 OemDataLength */                   \
+      0,                                                              /* UINT16 OemDataOffset */                   \
+      EFI_ACPI_DBG2_PORT_TYPE_SERIAL,                                 /* UINT16 PortType */                        \
+      SubType,                                                        /* UINT16 PortSubtype */                     \
+      { EFI_ACPI_RESERVED_BYTE, EFI_ACPI_RESERVED_BYTE },             /* UINT8  Reserved[2] */                     \
+      OFFSET_OF (A3_DBG2_DEBUG_DEVICE_INFORMATION, BaseAddressRegister), /* UINT16 BaseAddressRegisterOffset */    \
+      OFFSET_OF (A3_DBG2_DEBUG_DEVICE_INFORMATION, AddressSize)       /* UINT16 AddressSizeOffset */               \
+    },                                                                                                           \
+    {                                                                                                            \
+      EFI_ACPI_6_2_SYSTEM_MEMORY,                    /* UINT8  AddressSpaceId */                                 \
+      8,                                             /* UINT8  RegisterBitWidth (byte access) */                  \
+      0,                                             /* UINT8  RegisterBitOffset */                               \
+      EFI_ACPI_6_2_BYTE,                             /* UINT8  AccessSize */                                      \
+      UartBase                                       /* UINT64 Address */                                         \
+    },                                                                                                           \
+    UartAddrLen,                                     /* UINT32 AddressSize */                                     \
+    UartNameStr                                      /* UINT8  NameSpaceString[] */                               \
+  }
+
+STATIC A3_DBG2_TABLE Dbg2 = {
+  {
+    A3_ACPI_HEADER (
+      EFI_ACPI_6_2_DEBUG_PORT_2_TABLE_SIGNATURE,    // "DBG2"
+      A3_DBG2_TABLE,
+      EFI_ACPI_DEBUG_PORT_2_TABLE_REVISION          // 0x00
+      ),
+    OFFSET_OF (A3_DBG2_TABLE, Dbg2DeviceInfo),      // UINT32 OffsetDbgDeviceInfo
+    A3_DBG2_NUM_DEBUG_PORTS                         // UINT32 NumberDbgDeviceInfo
+  },
+  {
+    //
+    // The one debug port: UART0.  Subtype 0x0012 (16550 with GAS).
+    //
+    A3_DBG2_DEBUG_PORT_DDI (
+      A3_DBG2_NUM_GAS,
+      EFI_ACPI_DBG2_PORT_SUBTYPE_SERIAL_16550_WITH_GAS,
+      A3_DBG2_UART_BASE,
+      A3_DBG2_UART_SIZE,
+      "\\_SB.UART0"
+      )
+  }
+};
+
+//
+// Reference the table being generated to prevent the optimizer from removing
+// the data structure from the executable.
+//
+VOID* CONST ReferenceAcpiTable = &Dbg2;

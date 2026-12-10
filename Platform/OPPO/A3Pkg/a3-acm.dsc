@@ -9,6 +9,15 @@
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = A3Pkg/a3-acm.fdf
   DEVICE_DXE_FV_COMPONENTS       = A3Pkg/a3.fdf.inc
+  #
+  # ACPI tables (Platform/OPPO/A3Pkg/AcpiTables).  OFF by default; "off" means
+  # no table is compiled, no FFS file is added to the firmware volume and
+  # PcdAcpiTableStorageFile stays undefined, so AcpiPlatformDxe keeps aborting
+  # on the missing storage file exactly as it does today.
+  # Turn on with -D A3_ENABLE_ACPI=TRUE, or flip this value for a one-off
+  # build.  See the longer comment in a3.dsc.
+  #
+  A3_ENABLE_ACPI                 = FALSE
 
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
@@ -28,6 +37,15 @@
   gMediaTekTokenSpaceGuid.PcdMipiFrameBufferHeight|2280
   gMediaTekTokenSpaceGuid.PcdMipiFrameBufferAddress|0x77440000
 
+!if $(A3_ENABLE_ACPI) == TRUE
+  #
+  # AcpiPlatformDxe's table source.  Must stay inside the guard: this is the
+  # PCD that turns "ACPI drivers present but idle" into "tables published".
+  # GUID = AcpiTables.inf's FILE_GUID = the PCD's own default (MdeModulePkg.dec:1172).
+  #
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiTableStorageFile|{ 0x25, 0x4e, 0x37, 0x7e, 0x01, 0x8e, 0xee, 0x4f, 0x87, 0xf2, 0x39, 0xc, 0x23, 0xc6, 0x6, 0xcd }
+!endif
+
 [LibraryClasses]
   PlatformMemoryMapLib|A3Pkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
   NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
@@ -46,5 +64,13 @@
   # already had it, which is why the volume keys did nothing in GRUB.
   MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   EmbeddedPkg/Universal/MmcDxe/MmcDxe.inf
+
+!if $(A3_ENABLE_ACPI) == TRUE
+  #
+  # ACPI table sources (USER_DEFINED module, no code).  AcpiTableDxe /
+  # AcpiPlatformDxe are already unconditionally in the FV and stay there.
+  #
+  A3Pkg/AcpiTables/AcpiTables.inf
+!endif
 
 !include Silicon/MediaTek/MT8183Pkg/MT8183.dsc

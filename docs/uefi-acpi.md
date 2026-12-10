@@ -1262,3 +1262,247 @@ grub> acpi
 | `EmbeddedPkg/Drivers/DtPlatformDxe/DtPlatformDxe.c` | 无 DT 时的行为（`:120-127`）、`gFdtTableGuid`（`:209`） | 同上 |
 | `Platform/ARM/SgiPkg/AcpiTables/*.aslc`（edk2-platforms） | 静态表模板 | `edk2-platforms@d8232e88` |
 | `Silicon/Qemu/SbsaQemu/Drivers/SbsaQemuAcpiDxe/`（edk2-platforms） | 动态生成模板 | 同上 |
+
+---
+
+## 13. 实现进度
+
+> 本节记录"表源已经写出来了"这件事的状态。**默认不启用**：不加开关时，
+> 固件产物与本节写之前逐字节一致（见 13.4 的证据）。
+> 上一节（第 11 节）是"要做就得动这些地方"的清单，本节是"已经动了哪些、怎么开、怎么验"。
+
+### 13.1 已写的表（Phase 0 + Phase 1 全部，Phase 2/3 的 DSDT 设备也一并写了）
+
+目录：`Platform/OPPO/A3Pkg/AcpiTables/`
+
+| 文件 | 表 | 内容要点 | 取值来源（文件内注释逐条列出） |
+|---|---|---|---|
+| `A3AcpiTables.h` | —（公共头） | OEM ID `A3PADT` / OEM Table ID `A3PADT00` / Creator `OPPO`、`A3_ACPI_HEADER()`、SPI/PPI→GSIV 换算宏 | 本包自定；RSDP/XSDT 的 OEM 字段由 `AcpiTableDxe` 从 FADT 复制过去 |
+| `Facp.aslc` | `FACP`（FADT） | Revision 6 / Minor 2、`HW_REDUCED_ACPI`、`ARM_PSCI_COMPLIANT`（SMC，非 HVC）、PM Profile = Mobile、所有 PM 寄存器 0、`X_DSDT` 留 0 由 `AcpiTableDxe` 回填 | PSCI：DTS `mt6771-oppo-a3.dts:255-258` |
+| `Madt.aslc` | `APIC`（MADT） | GICD `0x0C000000`+`0x40000`（v3）、GICR `0x0C100000`+`0x200000`、8×GICC（MPIDR `0x0..0x3` / `0x100..0x103`）、无 ITS、PMU GSIV 23、VGIC maintenance GSIV 25 | DTS `:539-549`（GIC）、`:66-144`（cpu reg=MPIDR）、`:260-264`（PMU）；交叉核对 `MT8183.dsc:32-33,38-39` |
+| `Gtdt.aslc` | `GTDT` | GSIV 29/30/27/26、四个 timer flags = 0（电平/高有效）、`PlatformTimerCount = 0`、两个 counter 物理地址 0（纯系统寄存器定时器） | DTS `:571-576`；交叉核对 `MT8183.dsc:27-31` |
+| `Spcr.aslc` | `SPCR` | UART0 `0x11002000`、GSIV 123（SPI 91）、**Revision 4 + `PreciseBaudrate = 921600`**、26 MHz、8N1 无流控、接口类型 `0x12`（16550 with GAS）、字节访问 | DTS `:2171-2177`、`:596-601`；波特率 `Tools/mkesp.sh:103,107,112,150,186` |
+| `Dbg2.aslc` | `DBG2` | 同一 UART，子类型 `0x0012`，namespace 字符串 `\_SB.UART0`（与 DSDT 的 `Device (UART0)` 对应） | 同 SPCR + 本包 DSDT |
+| `Pptt.aslc` | `PPTT` | 1 package → 2 cluster → 8 core，全为 20 字节节点、`Parent` 用 `OFFSET_OF` 计算、core 节点带 `AcpiProcessorIdValid` + UID 0..7、**无 cache 结构**（TODO 待实测容量） | DTS `:66-144`、`:146-185`（cpu-map）；`MT8183.dsc:38-39` |
+| `Dsdt.asl` | `DSDT` | 30 个设备（见 13.2），`DefinitionBlock` revision 6 | 每个设备头部注释写清 DTS 行号 |
+| `AcpiTables.inf` | — | `USER_DEFINED` 聚合模块，`FILE_GUID = 7E374E25-8E01-4FEE-87F2-390C23C606CD`（= `PcdAcpiTableStorageFile` 默认值） | `MdeModulePkg.dec:1172` |
+
+**两处刻意偏离"模板写法"的地方（都有理由）：**
+
+1. **DSDT 用 `.asl` 而不是 `.aslc`。** `.aslc` 是"用 C 编译器编出一段二进制数据"（BaseTools 规则
+   `Acpi-Table-Code-File`），只能表达"静态数据表"；DSDT 是 AML，必须由 `iasl` 编译
+   （规则 `Acpi-Source-Language-File`，输出 `.aml`）。SgiPkg 也是这么分的
+   （`RdN2/Dsdt.asl` + 其余 `*.aslc`）。CI 已经装了 `iasl`（`.github/workflows/build.yml:102`，
+   commit `c0c0dc1`），所以这条路明天能直接走通。
+2. **所有取值硬编码，不用 `FixedPcdGet32()`。** 这样做的好处是每个数字旁边就是它的
+   `文件:行号` 出处，审阅时不用同时开 DSC；代价是 `MT8183.dsc` 里那几个 PCD 与表内容
+   是"两处记录同一个事实"，改一处要改另一处（注释里已标注）。若以后要单一来源，
+   把这些宏换成 `FixedPcdGet32(...)` 即可，模板见 SgiPkg 的 `Gtdt.aslc`。
+
+**FSD/FFS 形态**（明天构建时 FV 里会长出来的东西）：
+`AcpiTables.inf` 的 7 个源文件 → 7 个输出（6 个 `.acpi` + 1 个 `.aml`）→ FDF 规则
+`[Rule.Common.USER_DEFINED.ACPITABLE]`（`MediaTekCommonFdf.inc:143-147`，树里早就有、一直空转）
+把它们打进**一个** FREEFORM FFS 文件（GUID 见上），每个表一个 RAW section
+（`Section.GetFileList()` 按文件名排序，所以 section 顺序是 Dbg2/Dsdt/Facp/Gtdt/Madt/Pptt/Spcr）。
+`AcpiPlatformDxe` 逐 section `InstallAcpiTable()`，`AcpiTableDxe` 负责发 RSDP/XSDT
+并把 FADT 的 `Dsdt`/`X_DSDT` 回填成实际安装地址（`AcpiTableProtocol.c` 里
+"the caller installs the tables in "DSDT, FADT" order" 那段），所以 `Facp.aslc` 里的
+`X_DSDT` 写 0 是对的。
+
+### 13.2 DSDT 设备清单（30 个，含阶段标注）
+
+`// PHASE 1/2/3` 注释就在每个设备上方，与第 7 节路线图对应。
+
+| 阶段 | 设备（NameSeg） | `_HID` | `_DSD` compatible | `_CRS`（内存 / 中断） | 额外 |
+|---|---|---|---|---|---|
+| 2 | `PMIC` | `PRP0001` | `mediatek,mt6779-pwrap` | `0x1000D000`+0x1000 / GSIV 217 | — |
+| 2 | `PMIC.MTKP` | `PRP0001` | `mediatek,mt6358` | 无内存 / **GpioInt 182** | `_DEP \_SB.GPIO`；型号直接写 MT6358，不再需要 `fixPmicModel()` |
+| 2 | `GPIO` | `PRP0001` | `mediatek,mt6771-pinctrl` | `0x10005000`+0x1000、`0x1000B000`+0x1000 / GSIV 209 | GPIO 提供者（GpioInt 的 `ResourceSource`） |
+| 1 | `UART0/1/2` | `PRP0001` | `mediatek,mt6577-uart` | `0x11002000`/`0x11003000`/`0x11004000` / GSIV 123/124/125 | 不用 `PNP0501`（ISA-PNP 路径，arm64 无效） |
+| 2 | `MMC0` | `PRP0001` | `mediatek,mt6771-mmc` | `0x11230000`+0x10000、**`0x11F50000`+0x1000（top）** / GSIV 109 | `_DEP`；能力位只给 `cap-mmc-highspeed`（HS200/HS400 卡在 VCCQ 1.8V，见 `docs/emmc-timing.md:143-152`） |
+| 2 | `MMC1` | `PRP0001` | `mediatek,msdc` | `0x11240000`+0x10000、`0x11E10000`+0x1000 / GSIV 110 | `_DEP`；卡检测 **GpioInt 3**（DT `cd-gpios`） |
+| 2 | `I2C0..I2C9`、`I2CA`、`I2CB`（12 个） | `PRP0001` | `mediatek,mt8183-i2c` | 每口两段内存（控制器+DMA）/ GSIV 113..121、163..165 | 名称 4 字符上限，`I2CA`=id10、`I2CB`=id11 |
+| 3 | `SPI0..SPI5`（6 个） | `PRP0001` | `mediatek,mt6765-spi` | `0x1100a000`…`0x11019000` / GSIV 152..167 | — |
+| 3 | `XHCI` | **`PNP0D10`** | `mediatek,mt67xx-xhci` | `0x11200000`+0x1000 / GSIV 105 | 唯一"驱动零改动"的设备（`xhci-plat.c:622-627`） |
+| 3 | `USBP` | `PRP0001` | `mediatek,generic-tphy-v2` | `0x11F40000`+0x10000 | PHY，ACPI 无 phandle，暂时是惰性的 |
+| 3 | `USB3` | `PRP0001` | `mediatek,mtu3` | `0x11201000`+0x2E00、`0x11203E00`+0x100 / GSIV 104 | `_DEP \_SB.XHCI, \_SB.USBP` |
+| 3 | `SCPS` | `PRP0001` | `mediatek,scpsys` | 6 段（`0x10001000`/`0x10006000`/`0x1020E000`/`0x10000000`/`0x1A001000`/`0x14019000`） | 只发布寄存器窗口，`_PS0/_PS3` 留待需要时 |
+
+**不在 DSDT 里（按第 2/3 节的结论）：** GIC、generic timer（在 MADT/GTDT 里）；PCIe/MCFG（无 PCIe）；
+ITS/IORT（无 ITS）；MMSYS/DSI、VPU、CONSYS/WiFi、M4U（Phase 4，驱动侧还没准备）。
+
+**`_HID` 策略**：除 xHCI 用标准 HID 外全部 `PRP0001` + `_DSD` "compatible"（第 3.1 节方案 B），
+`_DSD` UUID 用 Device Properties UUID `daffd814-…`。`_UID` 每个 `PRP0001` 设备都不同（1..29）。
+
+**布尔属性**（`non-removable`、`cap-mmc-highspeed` 等）写成 `Package () { "名字", 1 }`：
+Linux 的 `device_property_read_bool()` 只看属性**存在**（`fwnode_property_present()`），值不参与判断。
+
+### 13.3 构建接入：一个开关，五处
+
+`A3_ENABLE_ACPI`，默认 `FALSE`，定义在 `a3.dsc` / `a3-acm.dsc` 的 `[Defines]` 段：
+
+| # | 文件 | 位置 | 开关打开后才生效的内容 |
+|---|---|---|---|
+| 1 | `a3.dsc` | `[Defines]` | `A3_ENABLE_ACPI = FALSE`（默认值本体） |
+| 2 | `a3.dsc` | `[PcdsFixedAtBuild.common]` | `PcdAcpiTableStorageFile` → `{7E374E25-…}` |
+| 3 | `a3.dsc` | `[Components.common]` | `A3Pkg/AcpiTables/AcpiTables.inf` |
+| 4 | `a3.fdf` | `[FV.FvMain]` | `INF RuleOverride = ACPITABLE A3Pkg/AcpiTables/AcpiTables.inf` |
+| 5 | `a3-acm.dsc` / `a3-acm.fdf` | 同上三处 | 同上 |
+
+**为什么默认一定不生效（三层保证）：**
+
+1. **编译层**：`AcpiTables.inf` 只在 `!if $(A3_ENABLE_ACPI) == TRUE` 里，默认不编译 →
+   连 `.acpi`/`.aml` 产物都不存在。
+2. **FV 层**：FDF 里那行 `INF RuleOverride = ACPITABLE …` 外面套了
+   `!ifdef $(A3_ENABLE_ACPI)` + `!if $(A3_ENABLE_ACPI) == TRUE` 两层。外层 `!ifdef` 是保险：
+   FDF 解析器对"`!if` 里出现未定义宏"是**硬报错**（`FdfParser._EvaluateConditional()` 走
+   `ValueExpression` 抛异常），而 `!ifdef` 只查宏是否存在、不报错。所以哪怕宏因为什么原因
+   消失了，结果也是"跳过这段"（= 维持现状），而不是"构建失败"或"误把表塞进 FV"。
+3. **运行时层**：`PcdAcpiTableStorageFile` 也只在 `!if` 内定义。即使前两层都被绕过（不可能），
+   只要这个 PCD 没定义，`AcpiPlatformDxe` 仍会 `EFI_ABORTED`
+   （`AcpiPlatform.c:88-95`、`:184-187`），不会发 RSDP。
+
+**没有动的东西**：`AcpiTableDxe` / `AcpiPlatformDxe` / `BootGraphicsResourceTableDxe` 三个 INF
+本来就在 FV 里（`a3.fdf:198-201`、`MediaTekCommonDsc.inc:457-461`），**保持无条件**——把它们挪进
+`!if` 反而会改变今天的固件。`BootShim`、`OTG/ACM`、`USB gadget`、`GOP/Logo`、`Tools/`、
+`.github/workflows/`、`Patches/` 全部未动。
+
+**宏的可见性依据**（不是猜的）：`[Defines]` 里的条目会进 `GlobalData.gPlatformDefines`，
+DSC 解析器（`DscBuildData._MacroDict`）和 FDF 解析器（`FdfParser._GetMacroValue()` 最低优先级、
+`_CollectMacroPcd()`）都会读它。本仓库现成的两个例子：
+`MT8183.dsc:20-21` 定义 `USE_PHYSICAL_TIMER` / `HAS_BROKEN_TIMER`，被
+`MediaTekCommonDsc.inc:106,147` 用 `!if $(...) == TRUE` 判断；
+`a3.dsc:11` 的 `DEVICE_DXE_FV_COMPONENTS` 被 `a3.fdf:250` 的 `!include $(...)` 使用（本节改动前是 `:233`）。
+命令行 `-D` 优先级最高（`gCommandLineDefines` 覆盖 `gPlatformDefines`），所以
+`-D A3_ENABLE_ACPI=TRUE` 能同时压过 DSC 和 FDF 里的默认值。
+
+### 13.4 开启方式（明天照这个做）
+
+**方式 A（推荐，零改动）** —— 通过 stuart 把宏传成 edk2 的 `-D`：
+
+```bash
+# 1) 打 EDK2 补丁 + 编 BaseTools（build.sh 平时替你做的两步）
+python3 Patches/apply_edk2_mtk_patches.py
+make -C Common/edk2/BaseTools
+
+# 2) 构建（OTG 版）。BLD_*_<NAME> 会被 edk2toolext 转成 build 命令行的 -D <NAME>=<值>，
+#    现有命令行里的 -D FD_BASE=0x50000000 就是这么来的。
+USB_MODE=OTG python3 Platform/OPPO/A3Pkg/PlatformBuild.py TARGET=RELEASE "BLD_*_A3_ENABLE_ACPI=TRUE"
+
+# ACM 版：USB_MODE=ACM 时 PlatformBuild.py 会切到 a3-acm.dsc / a3-acm.fdf
+USB_MODE=ACM python3 Platform/OPPO/A3Pkg/PlatformBuild.py TARGET=RELEASE "BLD_*_A3_ENABLE_ACPI=TRUE"
+```
+
+构建日志里应该能看到 `-D A3_ENABLE_ACPI=TRUE`，并且出现
+`Building ... AcpiTables` / `GenFds` 生成 `AcpiTables.ffs` 的记录。
+
+**方式 B（最保险的退路）** —— 直接改默认值，构建完再改回来：
+
+```bash
+sed -i 's/^  A3_ENABLE_ACPI                 = FALSE/  A3_ENABLE_ACPI                 = TRUE/' \
+    Platform/OPPO/A3Pkg/a3.dsc
+./build.sh -t RELEASE Platform/OPPO/A3Pkg      # 或 -t DEBUG
+git checkout Platform/OPPO/A3Pkg/a3.dsc        # 出完固件立刻还原
+```
+
+**方式 C** —— 已经有 EDK2 环境（`build` 在 PATH 里、`Conf/` 配好）时直接加 `-D`：
+
+```bash
+build -p A3Pkg/a3.dsc -b RELEASE -t CLANG38 -a AARCH64 -D A3_ENABLE_ACPI=TRUE
+```
+
+> ⚠️ **第一次真正编译这些表就是明天这次构建**：CI 永远走默认（关闭），所以 CI 不会替你验证
+> 语法。本机没有 EDK2 工具链也没有 `iasl`，本次只做了静态检查（见 13.6），
+> 所以第一次构建请预留时间处理编译错误。
+
+### 13.5 开启后怎么验证
+
+**固件内（UEFI Shell，`acpiview` 已编进 Shell）**
+
+```text
+Shell> acpiview                       # 应该列出 RSDP / XSDT / FACP / APIC / GTDT / SPCR / DBG2 / PPTT / DSDT
+Shell> acpiview -s SPCR -d            # 看 BaseAddress=0x11002000、GSIV=123、PreciseBaud=921600
+Shell> acpiview -s APIC -d            # 看 GICD/GICR 与 8 个 GICC 的 MPIDR
+Shell> acpiview -s DSDT               # 能打出 AML 解析结果 = DSDT 语法没问题
+Shell> dh -p AcpiTable                # gEfiAcpiTableProtocolGuid 的 handle
+```
+
+**Linux 侧**（内核要先有 `CONFIG_ACPI=y`，见 2.16；GRUB 菜单要**不传** devicetree 并加 `acpi=on`）
+
+```text
+ls /sys/firmware/acpi/tables/         # 期望：APIC DBG2 DSDT FACP GTDT PPTT SPCR
+dmesg | grep -i "ACPI:"               # 期望：RSDP / XSDT / Core revision，且没有 "Could not find DSDT"
+dmesg | grep -i "arch_timer"          # 期望：cp15 timer(s) running at 13.00MHz
+dmesg | grep -i "GICv3"               # 期望：GICv3 初始化成功、8 CPU 起来
+lscpu -e                              # PPTT 生效后 cluster/core 分组正确
+dmesg | grep -i "console:"            # SPCR 的 earlycon 参数（uart,mmio,0x11002000,921600）
+```
+
+**回归（必须做）**：选回 `A)`（DT + `/boot/Image`）启动，确认 eMMC HS400、USB、显示、
+按键与本次改动前完全一致。ACPI 表只有在 `acpi=on/force` 且没有非空 DTB 时才生效
+（`arch/arm64/kernel/acpi.c:207-208`），所以 DT 路径不受影响。
+
+### 13.6 本次做的静态验证（本机无工具链，未编译）
+
+| # | 检查 | 方法 | 结果 |
+|---|---|---|---|
+| 1 | 默认路径下没有任何 ACPI 条目 | 解析 `a3.dsc`/`a3-acm.dsc`/`a3.fdf`/`a3-acm.fdf` 的 `!if/!ifdef/!endif` 嵌套，把 `A3_ENABLE_ACPI` 守卫区整块删掉后统计剩余活动行 | 4 个文件里活动 ACPI 行 = 0、表引用 = 0 |
+| 2 | 开关打开时五处都亮 | 同上，反向检查守卫区内的行 | 5 处全部出现 |
+| 3 | `PcdAcpiTableStorageFile` 只在 `!if` 内 | 同上（行号 + 守卫栈） | 两个 DSC 各 1 处，均在守卫内 |
+| 4 | `!if/!endif` 配平 | 栈式解析 | 4 个文件均配平，无残留 |
+| 5 | 默认路径不含 ACPI FFS GUID | 删除守卫区后 grep `7E374E25` | 0 处 |
+| 6 | 表源括号配平 | 去掉注释/字符串后统计 `{} () []` | 8 个文件全部相等（如 DSDT `{}=198/198`、`()=432/432`） |
+| 7 | `#include` 路径可解析 | 逐个检查 | 本地头 `A3AcpiTables.h` 存在；其余全部是 `MdePkg/Include/IndustryStandard/*` |
+| 8 | **取值与 DTS 逐条对账** | 用脚本从 DTS 解析每个节点的 `reg`/`interrupts`，与 DSDT 每个设备的 `Memory32Fixed`/`Interrupt` 和 MADT/GTDT/SPCR/PPTT 的常量比对 | 30 个设备、8 个 MPIDR、4 个 timer GSIV、SPCR 的 base/GSIV/时钟/波特率全部一致（详见 13.7 的对照） |
+| 9 | 初始化项数量 = 结构体字段数 | 从 MdePkg 头文件里数字段，再从 `.aslc` 里按括号深度数顶层初始化项 | FADT 56/56、GTDT 14/14、SPCR 24/24、DBG2 2/2 + 内层 12/12、MADT 4/4（GICC 17、GICD 8、GICR 5）、PPTT 4/4（节点 7）、内联 GAS 5/5 |
+| 10 | 用到的每个宏/类型都真的存在 | 把 `EFI_ACPI_*`/`SIGNATURE_*`/`UINT*` 标识符逐个到 MdePkg 头文件（按固定 commit 取的原文）里查 | 53 个标识符，0 个未定义 |
+| 11 | DSDT 结构 | 逐个 `Name(...)` 参数个数、每个 `Package()` 的逗号分隔与元素形式、`_DSD` 的 UUID | 154 个 `Name` 全部 2 参数；34 个 `Package` 全部合规；30 个 `_DSD` 全部用 Device Properties UUID |
+
+**没做也做不了的**：`iasl` 编译 DSDT、`clang` 编译 `.aslc`（本机既无 `iasl` 也无 C 编译器，
+`which iasl gcc clang` 全部为空；按规则也不在本机编译 EDK2）。这两步只能靠明天第一次
+真实构建来确认。
+
+### 13.7 取值对照表（表里的数字 ← 仓库里的哪一行）
+
+| 值 | 表 | 出处 |
+|---|---|---|
+| GICD `0x0C000000`+`0x40000`、GICR `0x0C100000`+`0x200000` | MADT | DTS `:547`（`reg` 三段）、`:544`（`#redistributor-regions=1`） |
+| 8×MPIDR `0x0..0x3` / `0x100..0x103` | MADT | DTS `:66,76,86,96,106,116,126,136`（`cpu@N` 的 `reg`） |
+| PMU GSIV 23（PPI 7）、maintenance GSIV 25（PPI 9） | MADT | DTS `:263`（`pmu`）、`:548`（GIC 节点自身 `interrupts`） |
+| timer GSIV 29/30/27/26（PPI 13/14/11/10） | GTDT | DTS `:574`；`MT8183.dsc:28-31` 同值 |
+| UART0 `0x11002000`、GSIV 123（SPI 91） | SPCR/DBG2/DSDT | DTS `:2173`、`:2174` |
+| UART 波特率 921600、8N1 | SPCR | `Tools/mkesp.sh:103` 等 5 处；DTS `:57` 的 `console=ttyS0,921600n1` |
+| UART 时钟 26 MHz | SPCR | DTS `:2175-2176`（`clocks`/`clock-names="baud","bus"`）、`:599`（`clk26m` = `0x18cba80`） |
+| eMMC `0x11230000`+`0x10000`、top `0x11F50000`、GSIV 109 | DSDT | DTS `:299-300`、`:448` |
+| microSD `0x11240000`、top `0x11E10000`、GSIV 110、cd-gpios pin 3 | DSDT | DTS `:345-346`、`:453`、`:365` |
+| 12 个 I2C 的主窗口/DMA 窗口/GSIV | DSDT | DTS `:736-884`（每个节点 4 行内） |
+| 6 个 SPI 的窗口/GSIV | DSDT | DTS `:2218-2277` |
+| xHCI `0x11200000`/GSIV 105、mtu3 `0x11201000`+`0x11203E00`/GSIV 104、PHY `0x11F40000` | DSDT | DTS `:2433-2437`、`:2419-2423`、`:2444-2446` |
+| GPIO `0x10005000`、EINT `0x1000B000`/GSIV 209 | DSDT | DTS `:655-658`、`:935-938` |
+| pwrap `0x1000D000`/GSIV 217、PMIC EINT gpio 182、`num-pmic-irqs=145` | DSDT | DTS `:954-970` |
+| SCPSYS 6 段窗口 | DSDT | DTS `:638-641` |
+| OEM ID `A3PADT` / Table ID `A3PADT00` | 全部 | 本包自定（第 12 节待确认项 #8 的结论） |
+
+### 13.8 还没做的表 / 已知未验证项
+
+**表**：`WDAT`（看门狗，P2 项，需要动作序列实测）、`BGRT`（要 `LogoDxe` 调 `SetBootLogo2()`）、
+`IORT`（无 ITS 无 PCIe，暂不需要）、`SRAT`/`SLIT`（单节点）、`HEST`/`BERT`/`APIT`/`AGDI`（后置）。
+
+**未验证（明天要盯的）**：
+
+1. **`iasl` 能否零错误编译 `Dsdt.asl`** —— 本机无 iasl。风险点：`GpioInt(...)` 的参数个数/顺序、
+   `DefinitionBlock` revision 6、`_DSD` 里的 `ToUUID` 组合、以及 `Name (_DEP, Package () { \_SB.XHCI, \_SB.USBP })`
+   这类前向引用（已把 `USBP` 调到 `USB3` 之前以减少风险）。
+2. **`.aslc` 在 `-Wall -Werror` 下是否干净** —— 本机无 C 编译器。已按"每个初始化项都有注释、
+   字段数与结构体一一对应"写，并用脚本核对了数量（13.6 #9）。
+3. **SPCR 的 `PreciseBaudrate=921600` 是否与 LK 实际设的一致** —— 没实测（第 12 节 #1）。
+   若 earlycon 出乱码：把 `A3_SPCR_PRECISE_BAUD` 改 0、`BaudRate` 也保持 0（= 不重设计数器）。
+4. **SPCR 接口类型 `0x12`（16550 with GAS）对 MTK UART 是否成立** —— 第 12 节 #3，需上机。
+5. **`GpioInt` 的 `ActiveBoth`/`Level` 极性** —— 卡检测用 `ActiveBoth`（DT `cd-gpios` 只给了
+   `GPIO_ACTIVE_HIGH`），PMIC 中断用 `Level/ActiveHigh`（DT 里是 `0x04`）。若中断不来，
+   先怀疑这两个极性。
+6. **PPTT 没有 cache 节点** → `/sys/.../cpu*/cache` 在 ACPI 路径下会是空的（Phase 1 可接受）。
+7. **ACPI 下设备能不能真的 probe** —— 与第 11.2 节的驱动改造清单完全一致，本次一行驱动代码都没改：
+   `mtk-sd` 的 `of_node` 硬检查、`i2c-mt65xx` 的 `of_device_get_match_data`、`8250_mtk` 的
+   OF-only、`xhci-mtk` 的 `of_device_is_compatible`、pinctrl 的 ACPI provider 都还在原地。
+   所以**明天即使表全部发出来，ACPI 路径下能工作的也只有 earlycon + GIC + timer +（可能）xHCI**。
