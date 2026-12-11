@@ -439,7 +439,10 @@ loopback 挂 ISO、或 `chainloader` 其它 EFI 程序。
 
 - `default_selection "A3 fnOS"` → 超时后进 1（等价于现在 GRUB 的 `default=A`）
 - `timeout 10`：无人按键 10 s 后自动启动默认条目；**按任意键能停在菜单**
-- `textonly`：不走 rEFInd 的图形代码（上游 ARM64 移植的图形路径自己承认没在真机上测过）
+- `textonly` **默认不写**：镜像是图形模式（图标行 + 图形菜单），开关是 ESP 上有没有
+  `icons/` 目录而不是 conf 里某一项。上游 ARM64 移植的图形路径自己承认没在真机上测过，
+  所以留了退路：`REFIND_TEXTONLY=1` 重新构建，或直接在 ESP 的 `refind.conf` 里加一行
+  `textonly`（做法和风险见 `docs/refind.md` 3.1）
 - `use_nvram false`：不往 NVRAM 写 rEFInd 自己的变量
 - `scan_all_linux_kernels false` + `dont_scan_files + grubaa64.efi`：菜单里只有上面三条，
   不会出现 ESP 上那个装机器 `/Image`（没有 `root=`/`dtb=`，点了也起不来）
@@ -541,20 +544,23 @@ heredoc 生成，不会不一致。
 | 项目 | 单个 | 份数 | 小计 |
 |---|---|---|---|
 | `refind_aa64.efi` | 258,280 B | 1（`EFI/BOOT/BOOTAA64.EFI`） | 258,280 B |
-| `refind.conf` | 5,858 B | 2（`EFI/BOOT` + `EFI/refind`） | 11,716 B |
+| `refind.conf` | 7,572 B（带 microSD 条目）<br>8,931 B（模板版） | 2（`EFI/BOOT` + `EFI/refind`） | 15,144 B |
 | aa64 文件系统驱动 6 个 | 173,904 B | 2（两个 `drivers_aa64/`） | 347,808 B |
-| **合计** | | | **617,804 B ≈ 603 KiB ≈ 0.59 MiB** |
+| 图标集（76 PNG + `licenses/`） | 633,340 B | 2（两个 `icons/`） | 1,266,680 B |
+| **合计** | | | **1,887,912 B ≈ 1,844 KiB ≈ 1.80 MiB** |
 
-占 400 MiB ESP 的 **0.15 %**；`-s` 不需要改。GRUB 不占额外空间（它只是从
-`EFI/BOOT` 挪到 `EFI/grub`）。`Themes/` 一个字节都没放：菜单是 `textonly`，
-图标用不上（fork 的 `Themes/` 是 2.2 MB，`refind-bin-0.14.2/refind/icons/` 也接近 1 MB）。
+占 400 MiB ESP 的 **0.45 %**；`-s` 不需要改（原表 617,804 B / 0.15 %，图形模式加的是
+那 1.2 MiB 图标）。GRUB 不占额外空间（它只是从 `EFI/BOOT` 挪到 `EFI/grub`）。
+`Themes/` 仍然一个字节都没放：主题（2.2 MB）不是 rEFInd 的默认外观，没下载；
+**但 `icons/` 必须放** —— rEFInd 靠"有没有图标目录"决定进图形还是文本模式，
+所以这 1.2 MiB 是图形模式的开关，不是装饰（`Tools/fetch-refind.sh` 默认就下）。
 
 ### 10.7 怎么构建、怎么刷、怎么回退
 
 构建（本机或 CI 都行，**不需要 EDK2**，只需要 mtools / dosfstools）：
 
 ```sh
-REFIND_FETCH_DRIVERS=1 Tools/fetch-refind.sh        # 一次，256 KB + 170 KB，带 SHA-256 校验
+REFIND_FETCH_DRIVERS=1 Tools/fetch-refind.sh        # 一次：258 KB 二进制 + 174 KB 驱动 + 625 KB 图标（82 个请求），全部带 SHA-256 校验
 REFIND=1 Tools/fetch-debian-dvd-esp.sh -o esp-dvd.img -c iso-cache
 #   → esp-dvd.img（没变） + esp-refind.img
 # 只画 rEFInd 版、不要 GRUB 版时：
@@ -600,7 +606,7 @@ REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3 REFIND=1 Tools/fetch-debian-dvd-esp.sh ...
 
 | 风险 | 说明 / 缓解 |
 |---|---|
-| **rEFInd 图形在 ARM64 上没被测过** | 上游 `NEWS.txt`（ARM64 移植条目）："…I used QEMU … I couldn't get QEMU to create a video card, so I used a serial terminal, which means **the graphics features are untested**" —— 所以本项目用 `textonly`，只走和 GRUB 同一套固件文本控制台。想试图形就删掉那一行 |
+| **rEFInd 图形在 ARM64 上没被测过** | 上游 `NEWS.txt`（ARM64 移植条目）："…I used QEMU … I couldn't get QEMU to create a video card, so I used a serial terminal, which means **the graphics features are untested**"。本项目现在**默认**就是图形模式（图标 + 图形菜单，`docs/refind.md` 3.1），赌的是它和 GRUB 走同一套 GOP；黑屏/花屏的退路是刷回 `esp-dvd-<n>.img`、或挂上 ESP 加 `textonly` 并删 `icons/`、或从固件内置 Shell 直接 `\EFI\grub\grubaa64.efi` |
 | **默认条目依赖 ext4 驱动读 rootfs** | rEFInd 的 ext4 驱动文档自己写 "may not work with all ext4 filesystems"；`mke2fs` 新版本会默认开 `orphan_file` 等 incompat 特性，驱动可能拒绝该卷 → 默认条目失败。先查 `dumpe2fs -h /dev/mmcblk0p44 \| grep features`；真撞上就临时把默认改成 `GRUB`（条目 3 一定能起），或用 `tune2fs -O ^orphan_file`（需卸载） |
 | **无人值守时默认条目失败 = 停在菜单** | rEFInd 没有"失败自动换下一条"的机制（`default_selection` 只是选谁高亮，不是回退链）。要最大安全就把默认换成 GRUB：`REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3` |
 | **多 5～10 s 开机时间** | rEFInd 超时 10 s + 扫描盘。按任意键立即停，回车立即启动默认条目；也可以把 `REFIND_TIMEOUT` 调小 |

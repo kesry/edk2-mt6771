@@ -227,7 +227,10 @@ else
   ICON_BYTES=0
   ICON_FAILED=""
   # The heredoc (not a pipe) keeps this loop in the current shell, so the
-  # counters and ICON_FAILED survive it.
+  # counters and ICON_FAILED survive it.  Each line is
+  #   <sha256>  <path below icons/>
+  # i.e. plain file names at the top level plus licenses/<name> for the four
+  # licence texts in the icons/licences subdirectory.
   while read -r _sha _rel; do
     case "$_sha" in ''|'#'*) continue ;; esac
     ICON_N=$((ICON_N + 1))

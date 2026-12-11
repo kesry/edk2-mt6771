@@ -175,6 +175,52 @@ else
   bad "no filesystem drivers in \\EFI\\BOOT\\drivers_aa64 (only FAT is readable)"
 fi
 
+# 6. icons: what actually selects graphics mode ---------------------------
+# Not decoration.  configfile.html (icons_dir): "if no icons directory is found
+# (either icons or one specified by icons_dir), rEFInd switches to text-only
+# mode, as if textonly had been specified."  So a missing or empty icons/ makes
+# this image silently behave like the old text-only one, which is exactly the
+# regression this section exists to catch.
+if [ "$TEXTONLY" = "1" ]; then
+  echo "  SKIP  icons: REFIND_TEXTONLY=1, a text-only image ships none on purpose"
+else
+  for d in /EFI/BOOT/icons /EFI/refind/icons; do
+    if mdir -i "$IMG" "::$d" >"$WORK/icons.lst" 2>/dev/null; then
+      n=$(grep -c '\.png' "$WORK/icons.lst" || true)
+      n=${n:-0}
+      # Informational only: the byte total is parsed out of mdir's listing, whose
+      # column layout depends on the mtools version, so a surprise there must not
+      # fail the build.
+      tot=$(awk '/\.png/ {s += $2} END {printf "%d", s + 0}' "$WORK/icons.lst" 2>/dev/null || true)
+      if [ "$n" -ge 10 ]; then
+        ok "$d has $n icons (~${tot:-?} bytes)"
+      else
+        bad "$d has only $n icon(s) - rEFInd will fall back to text mode"
+      fi
+    else
+      bad "$d missing - without an icons directory rEFInd runs in text mode"
+    fi
+  done
+  # One PNG in full: the FAT copy must still be a real PNG, not a truncated
+  # file or a 0-byte entry (mcopy into a nearly full image is the way that
+  # would happen, and it is the payload that grew last).
+  if get /EFI/BOOT/icons/os_linux.png "$WORK/icons_linux.png"; then
+    sig=$(od -An -tx1 -N8 "$WORK/icons_linux.png" | tr -d ' \n')
+    [ "$sig" = "89504e470d0a1a0a" ] \
+      && ok "  os_linux.png is a PNG ($(size_of "$WORK/icons_linux.png") bytes)" \
+      || bad "  os_linux.png is not a PNG (first bytes: '$sig')"
+  else
+    bad "/EFI/BOOT/icons/os_linux.png missing (Linux entries would show the default tag)"
+  fi
+  for i in os_unknown.png vol_internal.png func_shutdown.png; do
+    if get "/EFI/BOOT/icons/$i" "$WORK/icons_$i"; then
+      ok "  $i present ($(size_of "$WORK/icons_$i") bytes)"
+    else
+      bad "  $i missing from /EFI/BOOT/icons"
+    fi
+  done
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "rEFInd ESP IMAGE OK"

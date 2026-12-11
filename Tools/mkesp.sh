@@ -172,9 +172,9 @@ if [ -n "$REFIND" ]; then
       echo "   warning: without icons rEFInd falls back to TEXT mode by itself" >&2
       echo "   warning: (configfile.html: no icons directory -> as if textonly)" >&2
     elif [ "$REFIND_ICON_BYTES" -gt 5242880 ]; then
-      echo "   note: icons are $(($REFIND_ICON_BYTES / 1048576)) MiB ($REFIND_ICON_BYTES bytes)," >&2
-      echo "   note: more than the 5 MiB this image's ESP budget assumed; both" >&2
-      echo "   note: copies (EFI/BOOT/icons + EFI/refind/icons) cost twice that" >&2
+      echo "   note: icons total $REFIND_ICON_BYTES bytes, more than the 5 MiB this" >&2
+      echo "   note: image budgeted for; both copies (EFI/BOOT/icons +" >&2
+      echo "   note: EFI/refind/icons) cost twice that on the ESP" >&2
     fi
   fi
 fi
@@ -830,9 +830,19 @@ TFENTRY
   fi
 
   # What the payload left free.  The icons are the newest thing on this ESP and
-  # "does it still fit" is the question every added file raises.
-  _free=$(mdir -i "$OUT" ::/ 2>/dev/null | awk '/bytes free/ {print $(NF - 2)}') || _free=""
-  if [ -n "${_free:-}" ]; then
+  # "does it still fit" is the question every added file raises.  mdir's byte
+  # counts carry thousand separators whose character depends on the locale, so
+  # the digits are glued back together instead of trusting one column.
+  _free=$(mdir -i "$OUT" ::/ 2>/dev/null | awk '/bytes free/ {
+    s = "";
+    for (i = 1; i < NF - 1; i++) s = s $i;
+    gsub(/[,. ]/, "", s);
+    print s;
+  }') || _free=""
+  case "${_free:-}" in
+    ''|*[!0-9]*) _free="" ;;
+  esac
+  if [ -n "$_free" ]; then
     echo "   ESP free space: $_free bytes (image is ${SIZE_MB} MiB)"
   fi
 
