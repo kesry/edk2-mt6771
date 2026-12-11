@@ -164,7 +164,12 @@ work/、out/、out-kernel/        构建产物，可删可重建（gitignore）
 | `out-rootfs/a3-rootfs-uefi.simg` | fnOS rootfs（8 GiB 稀疏） |
 
 CI 里每个 job 各自上传 artifact：`mt6771-uefi-<n>`、`boot-uefi-<n>`、`esp-dvd-<n>`、
-`a3-wifi-userspace-<n>`、`kernel-boot-<n>`、`rootfs-uefi-<n>`、`*-log-<n>`。
+`esp-refind-<n>`、`a3-wifi-userspace-<n>`、`kernel-boot-<n>`、`rootfs-uefi-<n>`、`*-log-<n>`。
+
+`esp-dvd-<n>` 和 `esp-refind-<n>` 是**两个并列的 ESP 产物**，不是升级关系：
+前者是 GRUB 在 `EFI/BOOT`（一直以来的、已验证路径），后者把 rEFInd 放在
+`EFI/BOOT`、GRUB 退到 `EFI/grub`。刷哪个都行，互不影响，详见
+[docs/boot-flow.md 第 10 节](docs/boot-flow.md)。
 
 启动链：`LK → boot.img (BootShim) → EDK2 → GRUB → /boot/Image + a3.dtb → rootfs`，
 详见 [docs/boot-flow.md](docs/boot-flow.md)。
@@ -256,6 +261,7 @@ head -3 /usr/bin/mount                        # 应是过滤脚本，不是 ELF
 | eMMC / HS400 / 写保护区 | [docs/emmc-timing.md](docs/emmc-timing.md) |
 | PMIC 型号 / regulator | [docs/pmic-mt6358.md](docs/pmic-mt6358.md) |
 | microSD（MSDC1）| [docs/sdcard.md](docs/sdcard.md) |
+| rEFInd 引导管理器 | [docs/refind.md](docs/refind.md) |
 | 内核 6.18 组装与 DTB 策略 | [docs/kernel-6.18.md](docs/kernel-6.18.md) |
 | WiFi（MT6631 / CONSYS） | [docs/wifi.md](docs/wifi.md) |
 | VPU / 编解码 | [docs/vpu-port.md](docs/vpu-port.md)、[docs/vpu-p0-report.md](docs/vpu-p0-report.md) |
