@@ -92,8 +92,18 @@ jobs:
             -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
             -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          # The runner image carries a packages.microsoft.com repository that
+          # intermittently answers 403 ("no longer signed"), and apt-get update then
+          # fails as a whole - which is how run 1117 lost its build job to something
+          # that has nothing to do with this firmware. Nothing here needs it.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list 2>/dev/null || true
           APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-          timeout 300 sudo apt-get update $APT_OPTS
+          # Non-fatal on purpose: a broken third-party repo must not cost the run,
+          # and every package this build needs comes from the Ubuntu archive. A real
+          # archive failure still surfaces at the install below.
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
           timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
             mtools dosfstools p7zip-full device-tree-compiler \
             build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
