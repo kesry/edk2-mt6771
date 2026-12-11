@@ -448,6 +448,10 @@ jobs:
 
   esp:
     runs-on: ubuntu-24.04
+    env:
+      # Part of the image, so it belongs in the cache key below - changing only
+      # the value used to hit the cache and silently ship the previous entry.
+      REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
     timeout-minutes: 90
     # No dependency on the kernel job: the ESP carries the *released* kernel as its
     # rollback entry, not the one this run builds, so the two run in parallel.
@@ -545,7 +549,7 @@ jobs:
             esp-dvd.simg
             esp-refind.img
             esp-refind.simg
-          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}
+          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
@@ -566,11 +570,6 @@ jobs:
           # Also produce esp-refind.img next to esp-dvd.img. Setting this does
           # not change esp-dvd.img: it is built by the same call as before.
           REFIND: '1'
-          # Filesystem label of the microSD rootfs, so the generated refind.conf
-          # carries a working Alpine entry instead of a commented template. It
-          # comes from Tools/build-rootfs-alpine.sh, which labels the image
-          # "a3-alpine", so a card written from that artifact matches by default.
-          REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-refind.img"
