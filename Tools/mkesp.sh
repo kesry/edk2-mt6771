@@ -52,7 +52,7 @@ REFIND_DEFAULT=${REFIND_DEFAULT:-A3 fnOS}
 # template. /dev/mmcblk1p1 is stable here (the eMMC controller always
 # enumerates first as mmcblk0, the microSD one as mmcblk1); a PARTUUID would be
 # more durable but this card is partitioned msdos, so it has none worth using.
-REFIND_TF_ROOT=${REFIND_TF_ROOT:-}
+REFIND_TF_VOLUME=${REFIND_TF_VOLUME:-}
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-A a3-Image] [-B a3.dtb] [-s sizeMB] [-r refind_aa64.efi [-R drivers_aa64_dir]]" >&2; exit 1; }
 while getopts "o:k:i:g:H:O:S:M:d:A:B:s:r:R:" opt; do
@@ -98,9 +98,9 @@ if [ -n "$REFIND" ]; then
   esac
   # root= goes into refind.conf inside quotes, so it must not contain any of its
   # own or the line would end early.
-  if [ -n "$REFIND_TF_ROOT" ]; then
-    case "$REFIND_TF_ROOT" in
-      *[\"\\]*|*" "*) echo "REFIND_TF_ROOT must be one token without quotes, backslashes or spaces: '$REFIND_TF_ROOT'" >&2; exit 1 ;;
+  if [ -n "$REFIND_TF_VOLUME" ]; then
+    case "$REFIND_TF_VOLUME" in
+      *[\"\\]*|*" "*) echo "REFIND_TF_VOLUME must be one token without quotes, backslashes or spaces: '$REFIND_TF_VOLUME'" >&2; exit 1 ;;
     esac
   fi
   if [ -n "$REFIND_DRIVERS" ]; then
@@ -589,36 +589,38 @@ REFINDCONF
 
   # The two values are validated above; substitute them without touching the
   # backslashes and quotes of the stanzas.
-  # The microSD entry is only real when REFIND_TF_ROOT was supplied; otherwise
+  # The microSD entry is only real when REFIND_TF_VOLUME was supplied; otherwise
   # @REFIND_TF_ENTRY@ expands to a commented template the user can fill in on the
   # ESP without rebuilding. Written to a file and spliced with sed's r/d because
   # the entry is several lines and a s||| replacement would have to escape them.
-  if [ -n "$REFIND_TF_ROOT" ]; then
+  if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
-menuentry "Alpine (microSD root, kernel from the ESP)" {
-    loader \Image
-    options "a3_kernel=prod dtb=a3.dtb root=$REFIND_TF_ROOT rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+menuentry "Alpine (microSD, root on TF)" {
+    volume $REFIND_TF_VOLUME
+    loader /boot/Image
+    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
 TFENTRY
-    echo "   microSD entry: enabled, root=$REFIND_TF_ROOT"
+    echo "   microSD entry: enabled, root=$REFIND_TF_VOLUME"
   else
     cat > "$WORK/tf_entry.txt" <<'TFENTRY'
 # Template only, disabled: boot the root filesystem on the microSD card, the
 # equivalent of GRUB entry D. rEFInd identifies a volume by filesystem label,
 # partition name or partition GUID, and the card is formatted by the user, so it
 # cannot be baked in here. To enable it either rebuild with
-#   REFIND_TF_ROOT=/dev/mmcblk1p1 Tools/mkesp-refind.sh
+#   REFIND_TF_VOLUME=/dev/mmcblk1p1 Tools/mkesp-refind.sh
 # or edit refind.conf on the ESP: get the label with
 #   blkid -s LABEL -o value /dev/mmcblk1p1
 # put it on a volume line and delete the leading "#".
-# The kernel is loaded from the ESP (FAT, which the firmware reads natively)
-# and only the root= points at the card, so no filesystem driver has to open
-# the card before the kernel runs. An earlier version put the kernel on the
-# card and selected it with a volume line, which cannot work there: rEFInd
-# matches volumes by GPT partition GUID or partition name, and this card is
-# partitioned msdos, so there is no GUID to match - the label was never going
-# to resolve and rEFInd reported "Invalid loader file" after failing to find
-# the file.
+# rEFInd matches a volume by partition label, partition name, partition GUID
+# or filesystem UUID. This card used to be partitioned msdos, so it had no GPT
+# name or GUID, and rEFInd's ext4 driver does not report the filesystem's label,
+# so the label never resolved and rEFInd fell back to the default volume, found
+# no /boot/Image there and said "Invalid loader file". Converting the card to
+# GPT (sgdisk --mbrtogpt, partition start unchanged, filesystem untouched) gives
+# it a partition GUID, which is what REFIND_TF_VOLUME now carries.
+# Note that with a volume line, "dtb=" resolves on THAT volume, so
+# dtb=boot/a3.dtb assumes the card's rootfs carries /boot/a3.dtb too.
 #
 # menuentry "Alpine (microSD, root on TF)" {
 #     volume a3-alpine
@@ -626,7 +628,7 @@ TFENTRY
 #     options "dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 # }
 TFENTRY
-    echo "   microSD entry: template only (set REFIND_TF_ROOT to enable)"
+    echo "   microSD entry: template only (set REFIND_TF_VOLUME to enable)"
   fi
 
   sed -e "/@REFIND_TF_ENTRY@/r $WORK/tf_entry.txt" \

@@ -104,10 +104,12 @@ check_aa64() {
 }
 
 # fetch <path-in-repo> <output> <expected sha256>
-# Honours two globals so the icon loop can be quieter and give up sooner than
-# the two files a boot cannot do without:
-#   FETCH_TRIES  attempts per URL pair (default 3)
-#   FETCH_QUIET  1 = only report problems (default 0 = one line per file)
+# Honours three globals so the icon loop can be quieter, faster and less
+# chatty towards the API than the files a boot cannot do without:
+#   FETCH_TRIES     attempts per URL pair (default 3)
+#   FETCH_QUIET     1 = only report problems (default 0 = one line per file)
+#   FETCH_RAW_ONLY  1 = skip the API endpoint and go straight to
+#                   raw.githubusercontent.com (default 0 = API first)
 fetch() {
   _path=$1
   _out=$2
@@ -122,10 +124,23 @@ fetch() {
     _try=$((_try + 1))
     # GitHub's API endpoint is tried first: raw.githubusercontent.com drops
     # connections often enough from CI that a single-source fetch flaps.
-    for _url in \
-      "https://api.github.com/repos/$REPO/contents/$_path?ref=$BRANCH" \
-      "https://raw.githubusercontent.com/$REPO/$BRANCH/$_path"
-    do
+    #
+    # It is only worth that for the handful of files whose absence breaks a
+    # boot.  The icons need ~80 requests, and the anonymous API allows 60 per
+    # hour per IP - at which point every remaining icon would spend its first
+    # attempt on a 403 whose --retry-all-errors backoff costs seconds.  That
+    # turned a 90-second icon fetch into an 11-minute one, so the icon loop
+    # sets FETCH_RAW_ONLY=1 and uses the plain raw URL (which has no such
+    # limit) with the second attempt as its retry.
+    _u1="https://raw.githubusercontent.com/$REPO/$BRANCH/$_path"
+    if [ "${FETCH_RAW_ONLY:-0}" = "1" ]; then
+      _u2=""
+    else
+      _u1="https://api.github.com/repos/$REPO/contents/$_path?ref=$BRANCH"
+      _u2="https://raw.githubusercontent.com/$REPO/$BRANCH/$_path"
+    fi
+    for _url in "$_u1" "$_u2"; do
+      [ -n "$_url" ] || continue
       rm -f "$_out.part"
       if curl -fsSL --retry 2 --retry-all-errors --retry-delay 3 --max-time 180 \
            -H "Accept: application/vnd.github.raw" -o "$_out.part" "$_url" \
@@ -180,10 +195,10 @@ fi
 # missing icon is recorded and the run continues, because rEFInd only needs the
 # icons directory to exist and fills in its default tag for missing names.
 #
-# Tries are lowered to 2 and the per-file chatter is turned off here: a full
-# set is 81 requests, and a flapping network should cost 81 quiet failures, not
-# 81 × 3 × 180 s.  Files that did make it are cached, so a re-run only asks for
-# the rest.
+# Tries are lowered to 2, the per-file chatter is turned off and the API
+# endpoint is skipped here: a full set is 82 requests, and the anonymous API
+# allows 60 per hour, so asking it first would fail most of them.  Files that
+# did make it are cached, so a re-run only asks for the rest.
 # ---------------------------------------------------------------------------
 if [ "$REFIND_FETCH_ICONS" = "0" ]; then
   echo "   icons not requested (REFIND_FETCH_ICONS=0)"
@@ -195,6 +210,7 @@ else
   mkdir -p "$DEST/icons"
   FETCH_TRIES=2
   FETCH_QUIET=1
+  FETCH_RAW_ONLY=1
   ICON_N=0
   ICON_OK=0
   ICON_BYTES=0
@@ -299,6 +315,7 @@ else
 ICONLIST
   FETCH_TRIES=3
   FETCH_QUIET=0
+  FETCH_RAW_ONLY=0
   echo "   icons: $ICON_OK/$ICON_N files, $ICON_BYTES bytes ($((ICON_BYTES / 1024)) KiB)"
   if [ -n "$ICON_FAILED" ]; then
     echo "   WARNING: $((ICON_N - ICON_OK)) icon file(s) could not be fetched:" >&2
