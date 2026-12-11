@@ -141,7 +141,7 @@ let cur = null;
 let brace = 0;
 refind.split("\n").forEach((line, n) => {
   const t = line.trim();
-  const m = t.match(/^menuentry\s+"([^"]*)"\s*\{\s*$/);
+  const m = t.match(/^(?:sub)?menuentry\s+"([^"]*)"\s*\{\s*$/);
   if (m && !cur) {
     cur = { title: m[1], line: n + 1, body: "", brace: 1 };
     return;
@@ -158,7 +158,13 @@ refind.split("\n").forEach((line, n) => {
   }
 });
 ck("every menuentry closes", cur === null, cur ? `'${cur.title}' line ${cur.line}` : "");
-ck("at least three entries (rootfs / ESP / GRUB)", entries.length >= 3, `${entries.length} entries`);
+// The rEFInd menu is one main entry with submenu entries: this board has no
+// Left/Right keys and the stock menu is a horizontal row you move along with
+// them. The boot choices therefore live in the submenu, so count both.
+const subChoices = (refind.match(/^submenuentry\s+"/gm) || []).length;
+ck("at least three boot choices (rootfs / ESP / GRUB)",
+   entries.length + subChoices >= 3,
+   `${entries.length} menuentry + ${subChoices} submenuentry`);
 const titles = new Set(entries.map((e) => e.title));
 ck("menuentry titles unique", titles.size === entries.length);
 for (const e of entries) ck(`loader in '${e.title.slice(0, 34)}'`, /^\s*loader\s+\S+/m.test(e.body));
