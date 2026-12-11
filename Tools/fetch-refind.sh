@@ -110,6 +110,9 @@ check_aa64() {
 #   FETCH_QUIET     1 = only report problems (default 0 = one line per file)
 #   FETCH_RAW_ONLY  1 = skip the API endpoint and go straight to
 #                   raw.githubusercontent.com (default 0 = API first)
+#   FETCH_MAX_TIME  hard per-request time limit in seconds (default 180); the
+#                   icon loop lowers it because no icon is bigger than 20 KiB,
+#                   so a stalled connection should not burn three minutes.
 fetch() {
   _path=$1
   _out=$2
@@ -142,7 +145,14 @@ fetch() {
     for _url in "$_u1" "$_u2"; do
       [ -n "$_url" ] || continue
       rm -f "$_out.part"
-      if curl -fsSL --retry 2 --retry-all-errors --retry-delay 3 --max-time 180 \
+      # --connect-timeout and the low --speed-limit/--speed-time pair exist
+      # because a stalled TLS connection otherwise sits there until --max-time:
+      # on a 20 KiB icon that is three wasted minutes per file, and this script
+      # fetches 82 of them.  2 KiB/s over 20 s is far below anything a working
+      # link produces, so this only kills transfers that are already dead.
+      if curl -fsSL --retry 2 --retry-all-errors --retry-delay 3 \
+           --connect-timeout 15 --speed-limit 2048 --speed-time 20 \
+           --max-time "${FETCH_MAX_TIME:-180}" \
            -H "Accept: application/vnd.github.raw" -o "$_out.part" "$_url" \
          && [ -s "$_out.part" ]; then
         _got=$(sha256_of "$_out.part")
@@ -211,6 +221,7 @@ else
   FETCH_TRIES=2
   FETCH_QUIET=1
   FETCH_RAW_ONLY=1
+  FETCH_MAX_TIME=45
   ICON_N=0
   ICON_OK=0
   ICON_BYTES=0
@@ -316,6 +327,7 @@ ICONLIST
   FETCH_TRIES=3
   FETCH_QUIET=0
   FETCH_RAW_ONLY=0
+  FETCH_MAX_TIME=180
   echo "   icons: $ICON_OK/$ICON_N files, $ICON_BYTES bytes ($((ICON_BYTES / 1024)) KiB)"
   if [ -n "$ICON_FAILED" ]; then
     echo "   WARNING: $((ICON_N - ICON_OK)) icon file(s) could not be fetched:" >&2

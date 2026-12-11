@@ -23,6 +23,16 @@ command -v mdir >/dev/null 2>&1 || { echo "mtools missing (apt install mtools)" 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# Graphics mode is what the image does by default, and REFIND_TEXTONLY=1 is the
+# documented way back to text mode.  The build has to be checked against what
+# was asked for, otherwise this script would bless an image whose behaviour is
+# not the one the builder wanted - and on a phone with no serial console that
+# difference is "a menu" versus "a menu with icons".
+case "${REFIND_TEXTONLY:-0}" in
+  1|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]) TEXTONLY=1 ;;
+  *)                                        TEXTONLY=0 ;;
+esac
+
 fail=0
 ok()   { echo "  OK   $*"; }
 bad()  { fail=$((fail + 1)); echo "  FAIL $*"; }
@@ -106,6 +116,19 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
     grep -q '^default_selection' "$f" \
       && ok "  it has a default_selection" || bad "  no default_selection"
     if grep -q '@REFIND_' "$f"; then bad "  unsubstituted @REFIND_...@ placeholder left in it"; fi
+    # Display mode: graphics means NO "textonly" line, text mode means it is
+    # there.  "textonly 0" would also be graphics, but nothing here writes that.
+    if [ "$TEXTONLY" = "1" ]; then
+      grep -q '^textonly' "$f" \
+        && ok "  textonly is set (built with REFIND_TEXTONLY=1)" \
+        || bad "  REFIND_TEXTONLY=1 was requested but $p has no textonly line"
+    else
+      if grep -q '^textonly' "$f"; then
+        bad "  $p forces text mode (textonly), but graphics mode was requested"
+      else
+        ok "  no textonly line, so the mode is graphics"
+      fi
+    fi
   else
     bad "$p missing"
   fi
