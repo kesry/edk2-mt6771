@@ -56,7 +56,7 @@ REFIND=""
 REFIND_DRIVERS=""
 REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
 REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
-REFIND_DEFAULT=${REFIND_DEFAULT:-A3 fnOS}
+REFIND_DEFAULT=${REFIND_DEFAULT:-A3 boot menu}
 # 1 = old behaviour: write a "textonly" line into refind.conf and install no
 # icons.  Anything else (the default) leaves rEFInd in graphics mode, which is
 # what upstream defaults to.  Escape hatch only - see the header.
@@ -665,7 +665,13 @@ dont_scan_files + grubaa64.efi
 #    kernel command line uses as root=PARTUUID=.  It is stable across rootfs
 #    rebuilds because the partition table is fixed by docs/porting.md.
 # ---------------------------------------------------------------------------
-menuentry "A3 fnOS: kernel from the rootfs /boot (same as GRUB entry A)" {
+# One main entry with submenus, on purpose: rEFInd's normal menu is a horizontal
+# row of operating systems that you move along with Left/Right, and this board has
+# only volume-up, volume-down and power. A single main entry means the cursor never
+# has to move sideways - Up/Down walks the submenu entries and Power boots the
+# highlighted one.
+menuentry "A3 boot menu - up/down to choose, power to boot" {
+submenuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
     volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
@@ -679,7 +685,7 @@ menuentry "A3 fnOS: kernel from the rootfs /boot (same as GRUB entry A)" {
 #    Note: /lib/modules inside the rootfs belongs to the rootfs kernel, so
 #    this entry is for getting a broken rootfs kernel out of the way.
 # ---------------------------------------------------------------------------
-menuentry "A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)" {
+submenuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
@@ -690,12 +696,13 @@ menuentry "A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)" {
 #    A / A1 / B / C / D / E / F / G with default = fallback = A.
 #    "exit" inside GRUB returns here, to the rEFInd menu.
 # ---------------------------------------------------------------------------
-menuentry "GRUB: original menu (A/A1/B/C/D/E/F/G)" {
+submenuentry "3) GRUB: original menu (A/A1/B/C/D/E/F/G)" {
     loader \EFI\grub\grubaa64.efi
 }
 
 # ---------------------------------------------------------------------------
 @REFIND_TF_ENTRY@
+}
 REFINDCONF
 
   # The two values are validated above; substitute them without touching the
@@ -706,7 +713,7 @@ REFINDCONF
   # the entry is several lines and a s||| replacement would have to escape them.
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
-menuentry "Alpine (root filesystem on the microSD card)" {
+submenuentry "4) Alpine: kernel and root filesystem on the microSD card" {
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
