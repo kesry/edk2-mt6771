@@ -367,6 +367,47 @@ jobs:
           cp -v Build/boot-uefi-otg.img out/
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
+
+      # ---------------------------------------------------------------------
+      # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
+      # AcpiTables are guarded by A3_ENABLE_ACPI, which defaults to FALSE, so the
+      # image above stays byte-for-byte the firmware that has been booting. This
+      # run turns them on and publishes a separate artifact, so the two can be
+      # told apart by filename alone and a bad ACPI table cannot reach the
+      # firmware people are running.
+      #
+      # It runs after the OTG artifacts are stashed because it overwrites the same
+      # Build/boot-uefi-otg.img. Failure here is expected to be informative - this
+      # is the first time the tables go through iasl - so the log is uploaded and
+      # the job is allowed to fail on it only when the file is missing.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the ACPI tables enabled
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_ACPI=TRUE "$PLATFORM" 2>&1 | tee build-acpi.log
+
+      - name: Stash the ACPI image
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the ACPI build produced no boot-uefi-otg.img - see build-acpi.log"; exit 1; }
+          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-acpi.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-acpi.fd 2>/dev/null || true
+          ls -l out/
+
+      - name: Upload the ACPI build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-acpi-log-${{ github.run_number }}
+          path: build-acpi.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      # No separate artifact for the ACPI image: "Upload flashable boot images"
+      # globs out/boot-uefi-*.img, so both files land in boot-uefi-<run> under
+      # names that say which is which - one artifact, two images.
+
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
