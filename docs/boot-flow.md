@@ -541,9 +541,9 @@ heredoc 生成，不会不一致。
 | 项目 | 单个 | 份数 | 小计 |
 |---|---|---|---|
 | `refind_aa64.efi` | 258,280 B | 1（`EFI/BOOT/BOOTAA64.EFI`） | 258,280 B |
-| `refind.conf` | 4,739 B | 2（`EFI/BOOT` + `EFI/refind`） | 9,478 B |
+| `refind.conf` | 5,858 B | 2（`EFI/BOOT` + `EFI/refind`） | 11,716 B |
 | aa64 文件系统驱动 6 个 | 173,904 B | 2（两个 `drivers_aa64/`） | 347,808 B |
-| **合计** | | | **615,566 B ≈ 601 KiB ≈ 0.59 MiB** |
+| **合计** | | | **617,804 B ≈ 603 KiB ≈ 0.59 MiB** |
 
 占 400 MiB ESP 的 **0.15 %**；`-s` 不需要改。GRUB 不占额外空间（它只是从
 `EFI/BOOT` 挪到 `EFI/grub`）。`Themes/` 一个字节都没放：菜单是 `textonly`，

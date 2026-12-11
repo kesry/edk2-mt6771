@@ -568,6 +568,24 @@ menuentry "A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)" {
 menuentry "GRUB: original menu (A/A1/B/C/D/E/F/G)" {
     loader \EFI\grub\grubaa64.efi
 }
+
+# ---------------------------------------------------------------------------
+# Template only, disabled: boot the root filesystem on the microSD card, the
+# equivalent of GRUB entry D.  rEFInd's "volume" identifies a filesystem by
+# label, partition label or partition GUID, and the card's GUID only exists
+# after the card has been formatted, so it cannot be baked into this image.
+# To use it: mount the card in Linux, get its label or GUID
+#   sudo blkid /dev/mmcblk1p1            (filesystem label)
+#   sudo gdisk -l /dev/mmcblk1 | grep p1 (partition GUID)
+# put that value on a volume line, then delete the leading "#".
+# Reminder: with a volume line, "dtb=" is resolved on THAT volume, so
+# dtb=boot/a3.dtb assumes the card's rootfs has /boot/a3.dtb too.
+#
+# menuentry "A3 microSD root (same as GRUB entry D)" {
+#     volume TFcard-label-or-GPT-GUID
+#     loader \boot\Image
+#     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+# }
 REFINDCONF
 
   # The two values are validated above; substitute them without touching the
