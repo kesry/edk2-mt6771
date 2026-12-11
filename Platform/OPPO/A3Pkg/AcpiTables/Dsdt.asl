@@ -219,7 +219,7 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 6, "A3PADT", "A3PADT00", 1)
         // ("baud"/"bus") at :480-495), so the namespace nodes only become useful
         // after the driver gets an acpi_match_table and optional clocks.
         // ==================================================================
-        Device (UART0)
+        Device (UAR0)
         {
             Name (_HID, "PRP0001")
             Name (_UID, 4)
@@ -236,7 +236,7 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 6, "A3PADT", "A3PADT00", 1)
             })
         }
 
-        Device (UART1)
+        Device (UAR1)
         {
             Name (_HID, "PRP0001")
             Name (_UID, 5)
@@ -253,7 +253,7 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 6, "A3PADT", "A3PADT00", 1)
             })
         }
 
-        Device (UART2)
+        Device (UAR2)
         {
             Name (_HID, "PRP0001")
             Name (_UID, 6)
