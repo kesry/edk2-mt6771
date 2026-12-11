@@ -528,9 +528,36 @@ A3KeysAddToConIn (
 
 
 
+//
+// Edge detection. SampleKeys() reports whatever is held down every time it is
+// called, so holding a volume key for even a moment produced a burst of identical
+// keystrokes: one press in rEFInd moved the selection three entries along, which
+// looked like it had jumped from the first to the last. A key is now reported once
+// on the transition from released to pressed, and nothing is reported again until
+// SampleKeysRaw() sees it released.
+//
+STATIC UINT8  mHeldKey = A3_KEY_NONE;
+
+STATIC
+UINT8
+A3LatchKey (
+  IN UINT8  Key
+  )
+{
+  if (Key == A3_KEY_NONE) {
+    mHeldKey = A3_KEY_NONE;
+    return A3_KEY_NONE;
+  }
+  if (Key == mHeldKey) {
+    return A3_KEY_NONE;
+  }
+  mHeldKey = Key;
+  return Key;
+}
+
 STATIC
 UINTN
-SampleKeys (
+SampleKeysRaw (
   VOID
   )
 {
@@ -565,6 +592,15 @@ SampleKeys (
     }
   }
   return A3_KEY_NONE;
+}
+
+STATIC
+UINTN
+SampleKeys (
+  VOID
+  )
+{
+  return A3LatchKey ((UINT8)SampleKeysRaw ());
 }
 
 STATIC
