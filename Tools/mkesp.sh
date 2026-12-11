@@ -593,7 +593,12 @@ if [ -n "$REFIND" ]; then
 # (refind.conf-sample calls it "the function icons in the second row"). On a screen
 # this narrow that row also competes for the same horizontal space, pushing the OS
 # entries onto a second line of their own. The sample documents the way out: a
-# showtools line with no options disables tool scanning entirely, so the menu is a
+# # The little drive-shaped badge rEFInd stamps on the corner of each big icon
+# says which volume that entry lives on, which is noise here: every entry is on this
+# machine's own eMMC or its card. "badges" is one of the hideui tokens.
+hideui badges
+
+showtools line with no options disables tool scanning entirely, so the menu is a
 # single row of operating systems and nothing else.
 showtools
 
@@ -697,21 +702,25 @@ menuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
 #    this entry is for getting a broken rootfs kernel out of the way.
 # ---------------------------------------------------------------------------
 menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
-    icon /EFI/BOOT/icons/boot_linux.png
+    icon /EFI/BOOT/icons/os_fnos_backup.png
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
 
 # ---------------------------------------------------------------------------
-# 3) The original boot flow, unchanged: GRUB reads the embedded grub.cfg
-#    (also at /boot/grub/grub.cfg, /EFI/debian/grub.cfg, /grub.cfg) and shows
-#    A / A1 / B / C / D / E / F / G with default = fallback = A.
-#    "exit" inside GRUB returns here, to the rEFInd menu.
+# 3) GRUB is NOT in this menu any more.
+#
+#    Its menu is a vertical list driven by Up/Down, while rEFInd's is a horizontal
+#    row driven by Left/Right, and the volume keys can only send one of the two.
+#    They send Left/Right, so entering GRUB from here left it with keys that do
+#    nothing: the highlighted entry stayed put while the user pressed volume keys,
+#    and its 8-second timeout then booted whatever happened to be selected. That is
+#    a good way to start the wrong system, so the entry is gone.
+#
+#    GRUB itself is still on the ESP at \EFI\grub\grubaa64.efi and still has its
+#    grub.cfg, so the firmware's own boot manager can launch it, and its timeout
+#    still boots entry A on its own.
 # ---------------------------------------------------------------------------
-menuentry "3) GRUB: original menu (A/A1/B/C/D/E/F/G)" {
-    icon /EFI/BOOT/icons/os_uefi.png
-    loader \EFI\grub\grubaa64.efi
-}
 
 # ---------------------------------------------------------------------------
 @REFIND_TF_ENTRY@

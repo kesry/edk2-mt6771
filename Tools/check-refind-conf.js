@@ -162,16 +162,19 @@ ck("every menuentry closes", cur === null, cur ? `'${cur.title}' line ${cur.line
 // Left/Right keys and the stock menu is a horizontal row you move along with
 // them. The boot choices therefore live in the submenu, so count both.
 const subChoices = (refind.match(/^submenuentry\s+"/gm) || []).length;
-ck("at least three boot choices (rootfs / ESP / GRUB)",
-   entries.length + subChoices >= 3,
-   `${entries.length} menuentry + ${subChoices} submenuentry`);
+ck("at least three boot choices (rootfs / ESP / microSD)",
+   entries.length + subChoices + (refind.includes("@REFIND_TF_ENTRY@") ? 1 : 0) >= 3,
+   `${entries.length} menuentry + ${subChoices} submenuentry + microSD`);
 const titles = new Set(entries.map((e) => e.title));
 ck("menuentry titles unique", titles.size === entries.length);
 for (const e of entries) ck(`loader in '${e.title.slice(0, 34)}'`, /^\s*loader\s+\S+/m.test(e.body));
 
 // GRUB must be reachable from the rEFInd menu: that is the whole safety net.
 const grubEntry = entries.find((e) => /\\EFI\\grub\\grubaa64\.efi|\/EFI\/grub\/grubaa64\.efi/i.test(e.body));
-ck("an entry loads \\EFI\\grub\\grubaa64.efi", !!grubEntry, grubEntry ? `'${grubEntry.title}'` : "missing");
+// GRUB's menu is vertical and the volume keys send Left/Right, so reaching it from
+// rEFInd left it unresponsive and its timeout booted whatever was highlighted. It
+// must not be an entry; it stays on the ESP for the firmware boot manager.
+ck("no GRUB entry in the rEFInd menu", !/^\s*loader\s+.*grubaa64/i.test(refind), "a loader line still points at GRUB");
 
 // default_selection must match exactly one entry title, or rEFInd ignores it.
 // The heredoc still carries the placeholder; compare with the script default.
