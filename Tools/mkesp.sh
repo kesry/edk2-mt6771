@@ -857,9 +857,9 @@ REFINDCONF
   # the entry is several lines and a s||| replacement would have to escape them.
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
-menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
+menuentry "4) Alpine: root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
-    volume $REFIND_TF_VOLUME
+    volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
