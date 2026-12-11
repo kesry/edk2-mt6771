@@ -91,6 +91,7 @@
   MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   MediaTekPkg/Drivers/Mt6771MmcHostDxe/Mt6771MmcHostDxe.inf
+  MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf
   MediaTekPkg/Drivers/Mt6771MmcDiagDxe/Mt6771MmcDiagDxe.inf
   MediaTekPkg/Drivers/A3UsbProbeDxe/A3UsbProbeDxe.inf
   MediaTekPkg/Drivers/A3UsbKbDxe/A3UsbKbDxe.inf

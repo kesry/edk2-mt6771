@@ -181,6 +181,15 @@ READ_LOCK_STATUS   = TRUE
   INF MediaTekPkg/Drivers/Mt6771MmcHostDxe/Mt6771MmcHostDxe.inf
   # MmcDxe is intentionally NOT included: it installs a BlockIo whose media
   # size stays 0 on this controller, so Mt6771MmcHostDxe publishes its own.
+  #
+  # microSD (MSDC1). A separate driver on purpose: it owns the second controller
+  # and must not be able to change how MSDC0/eMMC is driven, so the eMMC driver
+  # is left byte-for-byte untouched (see Mt6771SdHostDxe.c for the reasoning).
+  # It publishes a second BlockIo, which is what lets the disk stack enumerate
+  # the TF card's partitions: before this driver existed UEFI had no BlockIo for
+  # the slot at all, so no volume on the card could ever resolve and rEFInd's
+  # "kernel from the card" entry could only ever fail with "Not found".
+  INF MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf
 
   #
   # FAT filesystem + GPT/MBR partitioning

@@ -1,0 +1,2052 @@
+/** @file
+
+  OPPO A3 (MT6771) microSD (MSDC1) DXE driver.
+
+  Why this exists
+  ---------------
+  Mt6771MmcHostDxe drives MSDC0 (the eMMC) only: it hardcodes the MSDC0 clock
+  gates, treats the card as MMC (CMD1/CMD8-EXT_CSD) and publishes a single
+  BlockIo. Nothing in the firmware ever talks to MSDC1, so UEFI cannot see the
+  TF card at all - which is why rEFInd's "kernel on the card" entry could never
+  resolve a volume even though /boot/Image is demonstrably there
+  (see docs/refind.md and docs/sdcard.md).
+
+  This module is the second controller. It is deliberately a *separate* driver
+  instead of a second instance inside Mt6771MmcHostDxe:
+
+    * the hard constraint for this work is that the eMMC boot path must not
+      change a single line of behaviour. Turning Mt6771MmcHostDxe's ~1200 lines
+      of eMMC state into an instance array rewrites every one of them, and this
+      machine has no EDK2 toolchain to verify that refactor locally.
+    * almost nothing above the register file is shareable anyway: eMMC
+      identification is CMD1/CMD8-EXTCSD/CMD6-SWITCH at 8-bit, SD is
+      CMD8-SEND_IF_COND/ACMD41/CMD2/CMD3/CMD9/CMD7/ACMD51/ACMD6 at 4-bit.
+      Only the MSDC register access layer is common, and that is copied here
+      unchanged (with citations) but parameterised on this module's own host
+      state.
+
+  What it does
+  ------------
+    1. opens the MSDC1 clock gates and resets the controller,
+    2. clears the MT6358 VMCH card-detect-EINT gate (0x1d70 bit0) so the slot
+       actually gets power - layers 7 of docs/sdcard.md, the same fix
+       kernel/6.18/patches/0008-a3-msdc1-vmch-sd-en.patch makes in Linux,
+    3. runs the SD identification sequence at 400 kHz / 1 bit,
+    4. switches to 4-bit and 25 MHz, verifying the data path by reading LBA0,
+       and falling back a step at a time if that fails,
+    5. publishes an EFI_BLOCK_IO_PROTOCOL that reads with CMD17 and writes with
+       CMD24, sized from the card's own CSD.
+
+  It never writes anything during identification, never touches the MSDC0
+  registers, never touches the pinmux (LK already left GPIO29..34 in MSDC1
+  alternate function - docs/sdcard.md, "被推翻的假设" table) and returns
+  EFI_SUCCESS even when there is no card, so a missing/failing SD card can
+  never affect the eMMC boot path.
+
+  Register provenance is documented in Mt6771SdHostDxe.h.
+
+  Copyright (c) 2026, kesry. All rights reserved.
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+
+**/
+
+#include "Mt6771SdHostDxe.h"
+
+//
+// Screen output. One status line per boot is enough to tell "no card", "card
+// identified" and "BlockIo published" apart without a UART, and it is short
+// enough not to scroll the USB diagnostics off the panel. Set to 0 for a build
+// that prints nothing at all.
+//
+#define A3_SD_SCREEN_TRACE    1
+
+//
+// Per-command tracing through DEBUG(). Compiled out in RELEASE builds
+// (MDEPKG_NDEBUG), so it costs nothing in the shipped image but is available
+// the moment somebody builds DEBUG.
+//
+#define A3_SD_VERBOSE         0
+
+//
+// Read every block back after writing it and fail with EFI_DEVICE_ERROR on a
+// mismatch, exactly like A3BlkWriteBlocks() in the eMMC driver: XFER_COMPL only
+// proves the data left the FIFO, and the extra CMD17 also waits for DAT0 to go
+// idle, i.e. for the card to finish programming. Numeric on purpose - EDK2's
+// TRUE is ((BOOLEAN)(1==1)), which is not a valid #if expression.
+//
+#define A3_SD_VERIFY_WRITES   1
+
+//
+// Transfer clock and identification clock (SD spec: <= 400 kHz for
+// identification, the default-speed ceiling is 25 MHz unless the card is
+// switched to high speed with CMD6).
+//
+#define A3_SD_IDENT_CLOCK_HZ  400000u
+#define A3_SD_DATA_CLOCK_HZ   25000000u
+
+STATIC A3_SD_HOST            mSd;
+STATIC EFI_BLOCK_IO_MEDIA    mSdBlkMedia;
+STATIC EFI_BLOCK_IO_PROTOCOL mSdBlkIo;
+STATIC UINTN                 mSdPioFails;
+
+//
+// Vendor hardware device path for the SD block device. Separate from
+// gMt6771EmmcHostDevicePathGuid so the two media are distinguishable in
+// "map" output and in rEFInd/GRUB volume lists.
+//
+STATIC EFI_GUID  gMt6771SdHostDevicePathGuid = {
+  0x8f2b1c34, 0x5d7a, 0x4c19, { 0x9e, 0x22, 0x74, 0xb1, 0x0c, 0x3d, 0x55, 0x18 }
+};
+
+STATIC
+VOID
+SdPrint (
+  IN CONST CHAR16  *Format,
+  ...
+  )
+{
+  VA_LIST  Args;
+  CHAR16   Buffer[160];
+
+  if (!A3_SD_SCREEN_TRACE) {
+    return;
+  }
+  if ((gST == NULL) || (gST->ConOut == NULL)) {
+    return;
+  }
+  VA_START (Args, Format);
+  UnicodeVSPrint (Buffer, sizeof (Buffer), Format, Args);
+  VA_END (Args);
+  gST->ConOut->OutputString (gST->ConOut, Buffer);
+}
+
+//
+// ---------------------------------------------------------------------------
+// MSDC register access
+//
+// Copied from Mt6771MmcHostDxe.c (MsdcRead/MsdcWrite/MsdcSetBits/
+// MsdcClearBits/WaitRegisterBitsClear/WaitRegisterBitsSet/MsdcResetHardware).
+// Same controller IP, same semantics; the only change is that the base address
+// comes from mSd instead of the eMMC driver's global.
+// ---------------------------------------------------------------------------
+//
+STATIC
+UINT32
+SdRead (
+  IN UINT32  Offset
+  )
+{
+  return MmioRead32 (mSd.MsdcBase + Offset);
+}
+
+STATIC
+VOID
+SdWrite (
+  IN UINT32  Offset,
+  IN UINT32  Value
+  )
+{
+  MmioWrite32 (mSd.MsdcBase + Offset, Value);
+}
+
+STATIC
+VOID
+SdSetBits (
+  IN UINT32  Offset,
+  IN UINT32  Mask
+  )
+{
+  SdWrite (Offset, SdRead (Offset) | Mask);
+}
+
+STATIC
+VOID
+SdClearBits (
+  IN UINT32  Offset,
+  IN UINT32  Mask
+  )
+{
+  SdWrite (Offset, SdRead (Offset) & ~Mask);
+}
+
+STATIC
+EFI_STATUS
+SdWaitBitsClear (
+  IN UINT32  Offset,
+  IN UINT32  Mask,
+  IN UINT32  TimeoutUs
+  )
+{
+  UINT32  Value;
+  UINT32  Elapsed;
+
+  Value = 0;
+  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+    Value = SdRead (Offset);
+    if ((Value & Mask) == 0) {
+      return EFI_SUCCESS;
+    }
+    MicroSecondDelay (10);
+  }
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "Mt6771Sd: timeout clearing 0x%08x at 0x%08x (0x%08x)\n",
+    Mask,
+    Offset,
+    Value
+    ));
+  return EFI_TIMEOUT;
+}
+
+STATIC
+EFI_STATUS
+SdWaitBitsSet (
+  IN UINT32  Offset,
+  IN UINT32  Mask,
+  IN UINT32  TimeoutUs
+  )
+{
+  UINT32  Value;
+  UINT32  Elapsed;
+
+  Value = 0;
+  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+    Value = SdRead (Offset);
+    if ((Value & Mask) != 0) {
+      return EFI_SUCCESS;
+    }
+    MicroSecondDelay (10);
+  }
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "Mt6771Sd: timeout waiting 0x%08x at 0x%08x (0x%08x)\n",
+    Mask,
+    Offset,
+    Value
+    ));
+  return EFI_TIMEOUT;
+}
+
+STATIC
+EFI_STATUS
+SdResetHardware (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  SdSetBits (MSDC_CFG, MSDC_CFG_RST);
+  Status = SdWaitBitsClear (MSDC_CFG, MSDC_CFG_RST, MT6771_BUSY_WAIT_TIMEOUT_US);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  SdSetBits (MSDC_FIFOCS, MSDC_FIFOCS_CLR);
+  Status = SdWaitBitsClear (MSDC_FIFOCS, MSDC_FIFOCS_CLR, MT6771_BUSY_WAIT_TIMEOUT_US);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  SdWrite (MSDC_INT, 0xffffffffu);
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+SdSetBusWidth (
+  IN UINT32  Width
+  )
+{
+  UINT32  Value;
+
+  switch (Width) {
+    case 1:
+      Value = MSDC_BUS_WIDTH_1;
+      break;
+    case 4:
+      Value = MSDC_BUS_WIDTH_4;
+      break;
+    case 8:
+      Value = MSDC_BUS_WIDTH_8;
+      break;
+    default:
+      return EFI_INVALID_PARAMETER;
+  }
+
+  Value <<= SDC_CFG_BUS_WIDTH_SHIFT;
+  SdWrite (
+    SDC_CFG,
+    (SdRead (SDC_CFG) & ~(3u << SDC_CFG_BUS_WIDTH_SHIFT)) |
+    (Value & (3u << SDC_CFG_BUS_WIDTH_SHIFT))
+    );
+  mSd.BusWidth = Width;
+  return EFI_SUCCESS;
+}
+
+STATIC
+VOID
+SdSetTimeout (
+  VOID
+  )
+{
+  UINT32  Cfg;
+  UINT32  Timeout;
+
+  //
+  // Same conservative data timeout as the eMMC driver: 100 ms worth of card
+  // time plus 3 * 2^20 controller clocks (next-msdc:MsdcDxe.c).
+  //
+  Timeout = 0;
+  if (mSd.SclkHz != 0) {
+    Timeout  = 100000000u / mSd.SclkHz;
+    Timeout += 3u << SCLK_CYCLES_SHIFT;
+    Timeout  = (Timeout + (1u << SCLK_CYCLES_SHIFT) - 1u) >> SCLK_CYCLES_SHIFT;
+    if (Timeout > 0) {
+      Timeout--;
+    }
+    if (Timeout > 0xff) {
+      Timeout = 0xff;
+    }
+  }
+
+  Cfg = SdRead (SDC_CFG) & ~(0xffu << 24);
+  SdWrite (SDC_CFG, Cfg | (Timeout << 24));
+}
+
+/**
+  Read back the divider LK left in MSDC_CFG and report the resulting card clock.
+  Diagnostic only: nothing is adapted from it. Linux mainline warns that
+  claiming the wrong source clock overclocks the card, so the source frequency
+  is a PCD and the divider is programmed from it.
+**/
+STATIC
+EFI_STATUS
+SdAdoptLkClock (
+  OUT UINT32  *SclkHz
+  )
+{
+  UINT32  Cfg;
+  UINT32  Mode;
+  UINT32  Div;
+  UINT32  Source;
+
+  Cfg    = SdRead (MSDC_CFG);
+  Mode   = (Cfg >> MSDC_CFG_CKMD_SHIFT) & 0x3u;
+  Div    = (Cfg >> MSDC_CFG_CKDIV_SHIFT) & 0xfffu;
+  Source = mSd.SourceClockHz;
+
+  switch (Mode) {
+    case 0: /* divide mode: source / (4 * (div + 1)) */
+    case 2: /* DDR divide mode, same divisor */
+      if (Div == 0xFFFu) {
+        return EFI_INVALID_PARAMETER;
+      }
+      *SclkHz = Source / (4u * (Div + 1u));
+      break;
+    case 1: /* no divide */
+      *SclkHz = Source;
+      break;
+    default:
+      return EFI_UNSUPPORTED;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+SdSetClock (
+  IN UINT32  RequestedHz
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Cfg;
+  UINT32      Div;
+  UINT32      Mode;
+
+  if ((RequestedHz == 0) || (mSd.SourceClockHz == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  //
+  // Same divider arithmetic as the eMMC driver: in divide mode the controller
+  // produces source / (4 * (div + 1)), so the "div" field is one less than the
+  // number of 4-clock groups needed.
+  //
+  if (RequestedHz >= mSd.SourceClockHz) {
+    Mode         = MSDC_MCLK_NO_DIV;
+    Div          = 0;
+    mSd.SclkHz   = mSd.SourceClockHz;
+  } else if (RequestedHz >= (mSd.SourceClockHz >> 1)) {
+    Mode       = MSDC_MCLK_DIV;
+    Div        = 0;
+    mSd.SclkHz = mSd.SourceClockHz >> 1;
+  } else {
+    Mode = MSDC_MCLK_DIV;
+    Div  = (mSd.SourceClockHz + ((RequestedHz << 2) - 1u)) / (RequestedHz << 2);
+    if (Div == 0) {
+      Div = 1;
+    }
+    mSd.SclkHz = (mSd.SourceClockHz >> 2) / Div;
+  }
+
+  Cfg  = SdRead (MSDC_CFG);
+  Cfg &= ~(3u << MSDC_CFG_CKMD_SHIFT);
+  Cfg &= ~(0xfffu << MSDC_CFG_CKDIV_SHIFT);
+  Cfg |= (Mode << MSDC_CFG_CKMD_SHIFT) | (Div << MSDC_CFG_CKDIV_SHIFT);
+
+  SdClearBits (MSDC_CFG, MSDC_CFG_CCKPD);
+  SdWrite (MSDC_CFG, Cfg);
+
+  Status = SdWaitBitsSet (MSDC_CFG, MSDC_CFG_CCKSB, MT6771_BUSY_WAIT_TIMEOUT_US);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: clock not stable, MSDC_CFG=0x%08x\n", SdRead (MSDC_CFG)));
+    return Status;
+  }
+
+  //
+  // Keep the card clock running: the vendor driver (sd.c:4373-4375) toggles
+  // CKPDN and finishes with it cleared, i.e. the clock stays on. Gating it here
+  // would stop the clock the identification commands still need.
+  //
+  SdClearBits (MSDC_CFG, MSDC_CFG_CCKPD);
+  SdSetTimeout ();
+
+  DEBUG ((
+    DEBUG_BLKIO,
+    "Mt6771Sd: source=%uHz request=%uHz sclk=%uHz mode=%u div=%u\n",
+    mSd.SourceClockHz,
+    RequestedHz,
+    mSd.SclkHz,
+    Mode,
+    Div
+    ));
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+SdWaitCommandDone (
+  IN  UINT32  TimeoutUs,
+  OUT UINT32  *IntStatus
+  )
+{
+  UINT32  Value;
+  UINT32  Elapsed;
+
+  Value = 0;
+  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+    Value = SdRead (MSDC_INT);
+    if ((Value & MSDC_INT_CMDSTS) != 0) {
+      *IntStatus = Value;
+      SdWrite (MSDC_INT, Value & MSDC_INT_CMDSTS);
+      if ((Value & MSDC_INT_CMDRDY) != 0) {
+        return EFI_SUCCESS;
+      }
+      //
+      // Capture RESP0 even on error: with R3 (OCR, no CRC) a mis-detected
+      // completion looks like a CRC error, and resp0=0 is otherwise
+      // indistinguishable from "the card never answered".
+      //
+      mSd.Response[0] = SdRead (SDC_RESP0);
+      if ((Value & (MSDC_INT_CMDTMO | MSDC_INT_ACMDTMO)) != 0) {
+        return EFI_TIMEOUT;
+      }
+      if ((Value & (MSDC_INT_CMDCRCERR | MSDC_INT_ACMDCRCERR)) != 0) {
+        return EFI_CRC_ERROR;
+      }
+      return EFI_DEVICE_ERROR;
+    }
+    MicroSecondDelay (10);
+  }
+
+  *IntStatus = Value;
+  DEBUG ((DEBUG_ERROR, "Mt6771Sd: command timeout, MSDC_INT=0x%08x\n", Value));
+  return EFI_TIMEOUT;
+}
+
+STATIC
+EFI_STATUS
+SdPumpTxFifo (
+  IN OUT UINT8  **Buffer,
+  IN OUT UINTN  *Remaining
+  )
+{
+  UINTN  Space;
+  UINTN  Chunk;
+  UINT8  *Byte;
+
+  Byte = *Buffer;
+  while (*Remaining > 0) {
+    Space = (SdRead (MSDC_FIFOCS) & MSDC_FIFO_TXBYTES_MASK) >>
+            MSDC_FIFO_TXBYTES_SHIFT;
+    if (Space >= MT6771_SD_FIFO_SIZE) {
+      break;
+    }
+    Space = MT6771_SD_FIFO_SIZE - Space;
+    Chunk = (*Remaining < Space) ? *Remaining : Space;
+
+    if ((Chunk >= 4) && (((UINTN)Byte & 3u) == 0)) {
+      Chunk &= ~3u;
+      while (Chunk >= 4) {
+        MmioWrite32 (mSd.MsdcBase + MSDC_TXDATA, *(UINT32 *)Byte);
+        Byte       += 4;
+        *Remaining -= 4;
+        Chunk      -= 4;
+      }
+    }
+    while (Chunk > 0) {
+      MmioWrite32 (mSd.MsdcBase + MSDC_TXDATA, *Byte++);
+      (*Remaining)--;
+      Chunk--;
+    }
+  }
+
+  *Buffer = Byte;
+  return EFI_SUCCESS;
+}
+
+/**
+  Drain the RX FIFO for a data phase the command layer already started.
+
+  The unit-independent drain model is the eMMC driver's (and mtk-sd.c's): the
+  RXCNT field of MSDC_FIFOCS is only used as a "FIFO not empty" flag, never as
+  a byte count. Waiting for XFER_COMPL first and then draining once loses data
+  when the completion arrives before the last word is in the FIFO.
+
+  Unlike the eMMC version this accepts any multiple of 4 bytes instead of whole
+  512-byte blocks, because the SD path reads an 8-byte SCR block (ACMD51).
+**/
+STATIC
+EFI_STATUS
+SdPioRead (
+  IN VOID   *Buffer,
+  IN UINTN  Length
+  )
+{
+  UINT8   *Byte;
+  UINTN   Remaining;
+  UINT32  Ints;
+  UINT32  Elapsed;
+  UINT32  Word;
+  UINTN   Copy;
+  BOOLEAN XferDone;
+
+  if ((Buffer == NULL) || (Length == 0) || ((Length & 3u) != 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Byte      = (UINT8 *)Buffer;
+  Remaining = Length;
+  XferDone  = FALSE;
+
+  for (Elapsed = 0; Elapsed < MT6771_DAT_WAIT_TIMEOUT_US; Elapsed += 10) {
+    Ints = SdRead (MSDC_INT);
+
+    if ((Ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) != 0) {
+      SdWrite (MSDC_INT, Ints & MSDC_INT_DATSTS);
+      return ((Ints & MSDC_INT_DATCRCERR) != 0) ? EFI_CRC_ERROR : EFI_TIMEOUT;
+    }
+    if ((Ints & MSDC_INT_XFER_COMPL) != 0) {
+      XferDone = TRUE;
+    }
+
+    if ((SdRead (MSDC_FIFOCS) & MSDC_FIFO_RXBYTES_MASK) != 0) {
+      Word = MmioRead32 (mSd.MsdcBase + MSDC_RXDATA);
+      Copy = (Remaining >= 4) ? 4 : Remaining;
+      Byte[0] = (UINT8)(Word & 0xFF);
+      if (Copy > 1) {
+        Byte[1] = (UINT8)((Word >> 8) & 0xFF);
+      }
+      if (Copy > 2) {
+        Byte[2] = (UINT8)((Word >> 16) & 0xFF);
+      }
+      if (Copy > 3) {
+        Byte[3] = (UINT8)((Word >> 24) & 0xFF);
+      }
+      Byte      += Copy;
+      Remaining -= Copy;
+      if (Remaining == 0) {
+        break;
+      }
+      continue;
+    }
+
+    if (XferDone && (Remaining == 0)) {
+      break;
+    }
+
+    MicroSecondDelay (10);
+  }
+
+  if (Remaining != 0) {
+    if (mSdPioFails < 4) {
+      mSdPioFails++;
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: PIO read short: left=%u len=%u INT=%08x FIFOCS=%08x CFG=%08x\n",
+        (UINT32)Remaining,
+        (UINT32)Length,
+        SdRead (MSDC_INT),
+        SdRead (MSDC_FIFOCS),
+        SdRead (MSDC_CFG)
+        ));
+    }
+    //
+    // The vendor driver resets the controller after a data error (sd.c:1442) so
+    // the next command is not issued while the data state machine is stuck.
+    //
+    SdResetHardware ();
+    return EFI_DEVICE_ERROR;
+  }
+
+  SdWrite (MSDC_INT, MSDC_INT_XFER_COMPL);
+  return EFI_SUCCESS;
+}
+
+/**
+  Push a data phase the command layer already started.
+
+  Single block only (512 bytes): CMD24 programs the controller with
+  SDC_CMD_RW | SDC_CMD_SINGLE_BLK, so the data phase begins as soon as the
+  command is accepted and this routine only has to fill the TX FIFO and wait
+  for XFER_COMPL.
+**/
+STATIC
+EFI_STATUS
+SdPioWrite (
+  IN VOID   *Buffer,
+  IN UINTN  Length
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       *Byte;
+  UINTN       Remaining;
+  UINT32      Ints;
+  UINT32      Elapsed;
+
+  if ((Buffer == NULL) || (Length == 0) || ((Length & 3u) != 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Byte      = (UINT8 *)Buffer;
+  Remaining = Length;
+
+  SdPumpTxFifo (&Byte, &Remaining);
+
+  for (Elapsed = 0; Elapsed < MT6771_DAT_WAIT_TIMEOUT_US; Elapsed += 10) {
+    Ints = SdRead (MSDC_INT);
+    if ((Ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) != 0) {
+      SdWrite (MSDC_INT, Ints & MSDC_INT_DATSTS);
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: write data error, INT=%08x left=%u\n",
+        Ints,
+        (UINT32)Remaining
+        ));
+      SdResetHardware ();
+      return ((Ints & MSDC_INT_DATCRCERR) != 0) ? EFI_CRC_ERROR : EFI_TIMEOUT;
+    }
+    if ((Ints & MSDC_INT_XFER_COMPL) != 0) {
+      SdWrite (MSDC_INT, MSDC_INT_XFER_COMPL);
+      if (Remaining != 0) {
+        DEBUG ((
+          DEBUG_ERROR,
+          "Mt6771Sd: XFER_COMPL with %u bytes left\n",
+          (UINT32)Remaining
+          ));
+        return EFI_DEVICE_ERROR;
+      }
+      return EFI_SUCCESS;
+    }
+    MicroSecondDelay (10);
+  }
+
+  DEBUG ((DEBUG_ERROR, "Mt6771Sd: write data timeout, INT=0x%08x\n", SdRead (MSDC_INT)));
+  SdResetHardware ();
+  return EFI_TIMEOUT;
+}
+
+/**
+  Issue one SD command, optionally with a single-block data phase.
+
+  @param  Index         Command index (0..63).
+  @param  Argument      SDC_ARG value.
+  @param  ResponseType  SD_RESP_NONE / R1 / R2 / R3 / R1B (see the header for
+                        why these equal the controller's 3-bit field).
+  @param  BlockSize     0 for no data phase, otherwise 1..2047. Both read
+                        (CMD17/ACMD51) and write (CMD24) use SINGLE_BLK here;
+                        multi-block is left to the second version.
+  @param  Write         TRUE when the data phase is host -> card.
+**/
+STATIC
+EFI_STATUS
+SdSendCmd (
+  IN UINT8    Index,
+  IN UINT32   Argument,
+  IN UINT32   ResponseType,
+  IN UINT16   BlockSize,
+  IN BOOLEAN  Write
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      RawCmd;
+  UINT32      IntStatus;
+
+  if (Index > 0x3f) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  ZeroMem (mSd.Response, sizeof (mSd.Response));
+
+  RawCmd  = Index & 0x3f;
+  RawCmd |= ResponseType << SDC_CMD_RSP_TYPE_SHIFT;
+
+  if (BlockSize != 0) {
+    if (Write) {
+      RawCmd |= SDC_CMD_RW;
+    }
+    RawCmd |= SDC_CMD_SINGLE_BLK |
+              ((UINT32)BlockSize << SDC_CMD_BLK_SIZE_SHIFT);
+    SdWrite (SDC_BLK_NUM, 1);
+  }
+
+  if (Index == 12) {
+    //
+    // CMD12 is an R1b stop command; the controller needs the STOP bit set or
+    // it will not terminate the data transfer.
+    //
+    RawCmd |= SDC_CMD_STOP_CMD;
+  }
+
+  //
+  // Do not soft-reset before every command (the eMMC driver learned this the
+  // hard way): a full MSDC_CFG_RST clears the response sampling state and makes
+  // R3 look like a CRC error. Only reset when the FIFO is dirty.
+  //
+  if ((SdRead (MSDC_FIFOCS) & 0x00FF00FFu) != 0) {
+    Status = SdResetHardware ();
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  } else {
+    SdSetBits (MSDC_FIFOCS, MSDC_FIFOCS_CLR);
+    SdWrite (MSDC_INT, 0xffffffffu);
+  }
+
+  SdSetBits (MSDC_INTEN, MSDC_INT_CMDSTS);
+  if (BlockSize != 0) {
+    SdSetBits (MSDC_INTEN, MSDC_INT_DATSTS);
+  }
+
+  //
+  // Wait until the controller can accept a command (mtk-sd.c:msdc_cmd_is_ready):
+  // CMDBUSY must be clear for every command, and for R1b or a data command
+  // SDCBUSY must be clear as well.
+  //
+  Status = SdWaitBitsClear (SDC_STS, SDC_STS_CMDBUSY, 20000u);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD%u CMDBUSY stuck %r\n", Index, Status));
+    return Status;
+  }
+  if ((ResponseType == SD_RESP_R1B) || (BlockSize != 0)) {
+    Status = SdWaitBitsClear (SDC_STS, SDC_STS_BUSY, 20000u);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD%u SDCBUSY stuck %r\n", Index, Status));
+      return Status;
+    }
+  }
+
+  SdWrite (SDC_ARG, Argument);
+  SdWrite (SDC_CMD, RawCmd);
+
+  DEBUG ((
+    DEBUG_BLKIO,
+    "Mt6771Sd: CMD%u arg=0x%08x raw=0x%08x\n",
+    Index,
+    Argument,
+    RawCmd
+    ));
+
+  Status = SdWaitCommandDone (
+             (mSd.CmdTimeoutUs != 0) ? mSd.CmdTimeoutUs : MT6771_CMD_WAIT_TIMEOUT_US,
+             &IntStatus
+             );
+
+  if (ResponseType != SD_RESP_NONE) {
+    if (ResponseType == SD_RESP_R2) {
+      //
+      // R2 is 128 bits. EDK2's CSD layout in the eMMC driver keeps
+      // Response[0] = CSD[31:0] ... Response[3] = CSD[127:96]; SD CSD parsing
+      // below relies on the same order.
+      //
+      mSd.Response[0] = SdRead (SDC_RESP0);
+      mSd.Response[1] = SdRead (SDC_RESP1);
+      mSd.Response[2] = SdRead (SDC_RESP2);
+      mSd.Response[3] = SdRead (SDC_RESP3);
+    } else {
+      mSd.Response[0] = SdRead (SDC_RESP0);
+    }
+  }
+
+  if (!EFI_ERROR (Status) && A3_SD_VERBOSE) {
+    DEBUG ((
+      DEBUG_INFO,
+      "Mt6771Sd: CMD%u -> %r INT=%08x r0=%08x\n",
+      Index,
+      Status,
+      SdRead (MSDC_INT),
+      mSd.Response[0]
+      ));
+  }
+
+  return Status;
+}
+
+/**
+  APP_CMD prefix + the application command itself (ACMD41 / ACMD51 / ACMD6).
+**/
+STATIC
+EFI_STATUS
+SdSendAppCmd (
+  IN UINT8    Index,
+  IN UINT32   Argument,
+  IN UINT32   ResponseType,
+  IN UINT16   BlockSize,
+  IN BOOLEAN  Write
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = SdSendCmd (55, mSd.Rca << 16, SD_RESP_R1, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return SdSendCmd (Index, Argument, ResponseType, BlockSize, Write);
+}
+
+//
+// ---------------------------------------------------------------------------
+// MT6358 PMIC: the VMCH card-detect gate
+//
+// This is layer 7 of docs/sdcard.md and it is not optional. MT6358 register
+// 0x1d70 (LDO_VMCH_EINT_SD_CFG) bit0 SD_EN is 1 as LK leaves it, which means
+// "VMCH is only powered while the card-detect EINT says the card is in". This
+// board has no working EINT (no MT6771 pinctrl driver in the boot chain, so the
+// slot is polled), so the gate never opens and the card gets no power at all:
+// the LDO reads 3.3 V, the card never answers, SDC_RESP0 stays 0.
+//
+// Clearing SD_EN means "VMCH follows the LDO enable alone", which is exactly
+// what the vendor's own power-off branch writes, and what
+// kernel/6.18/patches/0008-a3-msdc1-vmch-sd-en.patch does in Linux. SD_POL
+// (bit2) is left untouched: with SD_EN=0 it selects nothing.
+//
+// 0x1d70 sits behind the pwrap, not in MMIO, so the write goes through
+// gMediaTekPmicWrapperProtocolGuid - the same 16-bit WACS2 interface
+// MT6358PmicDxe.c uses to reach MT6358 registers. Peripheral fix-up of the
+// rails themselves (enable bits in LDO_VMCH_CON0 / LDO_VMC_CON0) is done with a
+// read-modify-write of bit0 only, because 0x1d70's gate is what keeps the
+// power away and a plain "write 1" could clobber the voltage select fields.
+// ---------------------------------------------------------------------------
+//
+
+/**
+  Read-modify-write one MT6358 register field over the pwrap.
+
+  @param  Pwrap    Protocol instance.
+  @param  Address  MT6358 register address (must be even: pwrap addresses the
+                   PMIC in 16-bit strides - mtk-pmic-wrap.c reg_stride = 2,
+                   the same reason PmicWrapperDxe shifts the address right).
+  @param  Mask     Bits to modify.
+  @param  Value    New value of those bits.
+  @param  OldValue Optional; the value before the write.
+**/
+STATIC
+EFI_STATUS
+SdPmicUpdateBits (
+  IN  MTK_PWRAP  *Pwrap,
+  IN  UINT16     Address,
+  IN  UINT16     Mask,
+  IN  UINT16     Value,
+  OUT UINT16     *OldValue OPTIONAL
+  )
+{
+  UINT16  Reg;
+  UINT16  NewReg;
+
+  Pwrap->Read16 (Address, &Reg);
+  if (OldValue != NULL) {
+    *OldValue = Reg;
+  }
+  NewReg = (UINT16)((Reg & ~Mask) | (Value & Mask));
+  if (NewReg != Reg) {
+    Pwrap->Write16 (Address, NewReg);
+    Pwrap->Read16 (Address, &Reg);
+  }
+  return EFI_SUCCESS;
+}
+
+/**
+  Ungate VMCH (0x1d70 bit0 = 0) and make sure both SD rails are enabled.
+
+  Returns EFI_SUCCESS when the gate is known to be clear, an error when the
+  pwrap protocol is missing (then the caller keeps going without power
+  debugging data, but the card will not answer).
+**/
+STATIC
+EFI_STATUS
+SdPmicUngateVmch (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  MTK_PWRAP   *Pwrap;
+  UINT16      SdCfg;
+  UINT16      Reg;
+  UINT16      Ana;
+
+  Pwrap  = NULL;
+  Status = gBS->LocateProtocol (
+                  &gMediaTekPmicWrapperProtocolGuid,
+                  NULL,
+                  (VOID **)&Pwrap
+                  );
+  if (EFI_ERROR (Status) || (Pwrap == NULL)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: PMIC wrapper not available %r\n", Status));
+    SdPrint (L"A3 SD: PMIC wrapper missing - VMCH gate left closed\r\n");
+    return Status;
+  }
+
+  Status = SdPmicUpdateBits (
+             Pwrap,
+             (UINT16)MT6358_LDO_VMCH_EINT_SD_CFG,
+             (UINT16)MT6358_LDO_VMCH_SD_EN,
+             0,
+             &SdCfg
+             );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: VMCH_SD_CFG 0x1d70 = 0x%04x (SD_EN was %u)\n",
+    SdCfg,
+    (UINT32)(SdCfg & MT6358_LDO_VMCH_SD_EN)
+    ));
+
+  //
+  // The rails themselves: VMCH is the card supply (vmmc, 2.9-3.3 V), VMC is the
+  // card I/O supply (vqmmc). LK normally leaves both on, but with SD_EN gating
+  // VMCH it may well have left the enable bit clear, so make sure it is set.
+  // Only bit0 (SW_OP_EN) is touched; the voltage select lives in the ANA_CON0
+  // register for MT6358 (MT6358PmicDxe.h:22-30), so this cannot disturb it.
+  //
+  SdPmicUpdateBits (
+    Pwrap,
+    (UINT16)MT6358_LDO_VMCH_CON0,
+    (UINT16)MT6358_LDO_CON0_SW_OP_EN,
+    (UINT16)MT6358_LDO_CON0_SW_OP_EN,
+    &Reg
+    );
+  SdPmicUpdateBits (
+    Pwrap,
+    (UINT16)MT6358_LDO_VMC_CON0,
+    (UINT16)MT6358_LDO_CON0_SW_OP_EN,
+    (UINT16)MT6358_LDO_CON0_SW_OP_EN,
+    &Reg
+    );
+
+  //
+  // Report status and voltage select for the unlikely case that the slot is
+  // still dead: VMCH CON1 bit15 / VMC CON1 bit15 are the LDO status bits used
+  // by MT6358PmicDxe.c:LdoStatus(), and VOSEL sits in bits 10:8 of ANA_CON0
+  // (MT6358PmicDxe.c MT6358_LDO_CFG .VoselShift = 8, .VoselBits = 3).
+  //
+  Pwrap->Read16 ((UINT16)MT6358_LDO_VMCH_CON1, &Reg);
+  Pwrap->Read16 ((UINT16)MT6358_LDO_VMCH_ANA_CON0, &Ana);
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: VMCH sta=%u vosel=0x%x\n",
+    (UINT32)((Reg & MT6358_LDO_CON1_STA) != 0),
+    (UINT32)((Ana >> 8) & 0x7)
+    ));
+
+  Pwrap->Read16 ((UINT16)MT6358_LDO_VMC_CON1, &Reg);
+  Pwrap->Read16 ((UINT16)MT6358_LDO_VMC_ANA_CON0, &Ana);
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: VMC  sta=%u vosel=0x%x\n",
+    (UINT32)((Reg & MT6358_LDO_CON1_STA) != 0),
+    (UINT32)((Ana >> 8) & 0xF)
+    ));
+
+  Pwrap->Read16 ((UINT16)MT6358_LDO_VMCH_EINT_SD_CFG, &SdCfg);
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: VMCH_SD_CFG after ungate 0x%04x\n",
+    SdCfg
+    ));
+
+  return EFI_SUCCESS;
+}
+
+//
+// ---------------------------------------------------------------------------
+// SD identification
+// ---------------------------------------------------------------------------
+//
+
+/**
+  Extract the sector count (and the write-protect flags) from the CSD in
+  mSd.Response.
+
+  CSD bit positions are from the SD Physical Layer Simplified Spec, the same
+  layout EDK2's MMC_CSD struct enumerates (EmbeddedPkg/Universal/MmcDxe/Mmc.h):
+  in this driver Response[0] holds CSD[31:0] up to Response[3] = CSD[127:96].
+
+    CSD_STRUCTURE  [127:126]  0 = v1.0 (SDSC), 1 = v2.0 (SDHC/SDXC)
+    C_SIZE          [73:62]   v1.0, 12 bits
+    C_SIZE_MULT     [49:47]   v1.0
+    READ_BL_LEN     [83:80]   v1.0
+    C_SIZE          [69:48]   v2.0, 22 bits (size in 512 KiB units)
+    PERM_WRITE_PROTECT [13]
+    TMP_WRITE_PROTECT  [12]
+**/
+STATIC
+EFI_STATUS
+SdParseCsd (
+  VOID
+  )
+{
+  UINT32  *R;
+  UINT32  Structure;
+  UINT64  Capacity;
+  UINT32  CSize;
+  UINT32  CSizeMult;
+  UINT32  ReadBlLen;
+
+  R         = mSd.Response;
+  Structure = (R[3] >> 30) & 0x3u;
+
+  mSd.WriteProtected = ((R[0] & (BIT13 | BIT12)) != 0);
+
+  if (Structure == 0) {
+    //
+    // v1.0: capacity = (C_SIZE+1) * 2^(C_SIZE_MULT+2) * 2^READ_BL_LEN bytes.
+    // Such cards address data in bytes, not in blocks, which is why
+    // mSd.HighCapacity stays FALSE and the BlockIo layer scales the LBA.
+    //
+    CSize     = ((R[2] & 0x3FFu) << 2) | ((R[1] >> 30) & 0x3u);
+    CSizeMult = (R[1] >> 15) & 0x7u;
+    ReadBlLen = (R[2] >> 16) & 0xFu;
+    if ((CSizeMult > 7) || (ReadBlLen > 11)) {
+      return EFI_DEVICE_ERROR;
+    }
+    Capacity    = LShiftU64 ((UINT64)CSize + 1, CSizeMult + 2);
+    Capacity    = LShiftU64 (Capacity, ReadBlLen);
+    mSd.HighCapacity = FALSE;
+  } else if (Structure == 1) {
+    //
+    // v2.0 (SDHC/SDXC): C_SIZE in 512 KiB units, block addressing.
+    //
+    CSize            = ((R[2] & 0x3Fu) << 16) | ((R[1] >> 16) & 0xFFFFu);
+    Capacity         = LShiftU64 ((UINT64)CSize + 1, 19);
+    mSd.HighCapacity = TRUE;
+  } else {
+    //
+    // 2 = reserved, 3 = SDUC (v3.0). Not supported: SDUC needs CMD22/C_SIZE
+    // from a different field and no such card exists for this slot yet.
+    //
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: unsupported CSD_STRUCTURE %u\n", Structure));
+    return EFI_UNSUPPORTED;
+  }
+
+  if (Capacity < MT6771_SD_BLOCK_SIZE) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: implausible capacity\n"));
+    return EFI_DEVICE_ERROR;
+  }
+
+  mSd.SectorCount = RShiftU64 (Capacity, 9);
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: CSD struct=%u sectors=%u (hi=%u) RO(CSD)=%u\n",
+    Structure,
+    (UINT32)mSd.SectorCount,
+    (UINT32)mSd.HighCapacity,
+    (UINT32)mSd.WriteProtected
+    ));
+
+  return EFI_SUCCESS;
+}
+
+/**
+  Wait until the card answers APP_CMD at all. Used to tell "no card in the slot"
+  apart from "card present but unpowered/dead" without paying the full
+  multi-second command timeouts on a device that boots from eMMC anyway.
+
+  CMD55 is the cheapest command every SD card answers (it is the ACMD prefix),
+  and it is legal in idle state.
+**/
+STATIC
+BOOLEAN
+SdProbeCardPresent (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Try;
+
+  //
+  // Bound the cost of an empty slot: 3 x 50 ms instead of 3 x the full 2 s
+  // command timeout the rest of the driver uses. The card answers CMD55 as soon
+  // as it has power and its clock, so this is plenty; the retries cover a rail
+  // that is still ramping.
+  //
+  mSd.CmdTimeoutUs = 50000;
+  for (Try = 0; Try < 3; Try++) {
+    //
+    // CMD0 first, every time: it is broadcast and always accepted, so it puts a
+    // card that LK may already have identified (and left in transfer state with
+    // its own RCA) back into idle. Without it CMD55 carries RCA 0 and a card
+    // that is not idle simply does not answer, which would look exactly like an
+    // empty slot.
+    //
+    SdSendCmd (0, 0, SD_RESP_NONE, 0, FALSE);
+    MicroSecondDelay (1000);
+
+    Status = SdSendCmd (55, 0, SD_RESP_R1, 0, FALSE);
+    if (!EFI_ERROR (Status)) {
+      mSd.CmdTimeoutUs = MT6771_CMD_WAIT_TIMEOUT_US;
+      return TRUE;
+    }
+    SdResetHardware ();
+    MicroSecondDelay (20000);
+  }
+  mSd.CmdTimeoutUs = MT6771_CMD_WAIT_TIMEOUT_US;
+  return FALSE;
+}
+
+/**
+  Full SD identification: CMD0, CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, CMD16 and
+  (when the card offers it) ACMD51 for the SCR.
+
+  Timing/order evidence:
+    * CMD0 resets the card to idle; 1 ms of 400 kHz clocks after it satisfies the
+      spec's "at least 74 clocks with CMD high".
+    * CMD8 (SEND_IF_COND, arg 0x1AA) tells v2.0 cards apart: they echo the
+      voltage/check pattern back as R7. A timeout means a v1.0 card, which is
+      not an error.
+    * ACMD41 polls the OCR (R3) for up to 1 s - the spec's own limit - before
+      giving up. Bit30 of the response is CCS, i.e. "this is a high capacity
+      (SDHC/SDXC) card, address data in blocks".
+    * CMD2/CMD9 return the CID/CSD as R2 (136 bits); CMD3 returns the RCA in
+      R6; CMD7 selects the card with that RCA.
+    * CMD16 sets the block length to 512 bytes, which SDSC cards require and
+      SDHC cards ignore.
+**/
+STATIC
+EFI_STATUS
+SdCardIdentify (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Ocr;
+  UINT32      Retry;
+  BOOLEAN     IsV2;
+  UINT8       Scr[8];
+
+  ZeroMem (&mSd.Response, sizeof (mSd.Response));
+  mSd.Rca          = 0;
+  mSd.HighCapacity = FALSE;
+
+  //
+  // 1. GO_IDLE_STATE. No response, no CRC - but it still resets the card.
+  //
+  Status = SdSendCmd (0, 0, SD_RESP_NONE, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD0 failed %r\n", Status));
+    return Status;
+  }
+  MicroSecondDelay (2000);
+
+  //
+  // 2. SEND_IF_COND: arg = supply voltage 2.7-3.6 V (0x1) + check pattern 0xAA.
+  //
+  IsV2   = FALSE;
+  Status = SdSendCmd (8, 0x1AA, SD_RESP_R1, 0, FALSE);
+  if (!EFI_ERROR (Status)) {
+    if ((mSd.Response[0] & 0xFFFu) != 0x1AAu) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: CMD8 echoed 0x%08x, voltage not supported\n",
+        mSd.Response[0]
+        ));
+      return EFI_UNSUPPORTED;
+    }
+    IsV2 = TRUE;
+  } else {
+    //
+    // No response: a v1.0/v1.1 card. That is legal - continue with an OCR
+    // request that has no HCS bit.
+    //
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: CMD8 -> %r (assuming v1.x card)\n", Status));
+  }
+
+  //
+  // 3. ACMD41: wait for the card to leave its power-up busy state.
+  //
+  Ocr   = 0;
+  Retry = 100;
+  for (;;) {
+    //
+    // 0x00FF8000 = voltage window 3.2-3.3 V and 3.3-3.4 V; bit30 (HCS) is only
+    // set when the card answered CMD8, i.e. when it is a v2.0 card.
+    //
+    Status = SdSendAppCmd (
+               41,
+               IsV2 ? 0x40FF8000u : 0x00FF8000u,
+               SD_RESP_R3,
+               0,
+               FALSE
+               );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Mt6771Sd: ACMD41 failed %r\n", Status));
+      return Status;
+    }
+    Ocr = mSd.Response[0];
+    if ((Ocr & BIT31) != 0) {
+      break;
+    }
+    if (--Retry == 0) {
+      DEBUG ((DEBUG_INFO, "Mt6771Sd: card never powered up, OCR=0x%08x\n", Ocr));
+      return EFI_TIMEOUT;
+    }
+    MicroSecondDelay (10000);
+  }
+
+  mSd.HighCapacity = IsV2 && ((Ocr & BIT30) != 0);
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: OCR=0x%08x CCS=%u\n",
+    Ocr,
+    (UINT32)mSd.HighCapacity
+    ));
+
+  //
+  // 4. ALL_SEND_CID (R2): every card answers, needed to put the card in the
+  //    identification state before CMD3.
+  //
+  Status = SdSendCmd (2, 0, SD_RESP_R2, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD2 failed %r\n", Status));
+    return Status;
+  }
+
+  //
+  // 5. SEND_RELATIVE_ADDR (R6): the RCA is in the top half of the response.
+  //
+  Status = SdSendCmd (3, 0, SD_RESP_R1, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD3 failed %r\n", Status));
+    return Status;
+  }
+  mSd.Rca = (mSd.Response[0] >> 16) & 0xFFFFu;
+  if (mSd.Rca == 0) {
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: CMD3 returned RCA 0\n"));
+    return EFI_DEVICE_ERROR;
+  }
+
+  //
+  // 6. SEND_CSD (R2) at the new RCA: the media size comes from here.
+  //
+  Status = SdSendCmd (9, mSd.Rca << 16, SD_RESP_R2, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD9 failed %r\n", Status));
+    return Status;
+  }
+  Status = SdParseCsd ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  //
+  // 7. SELECT_CARD (R1b): moves the card from standby to transfer state; the
+  //    busy phase on DAT0 is why this is R1b and not R1.
+  //
+  Status = SdSendCmd (7, mSd.Rca << 16, SD_RESP_R1B, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD7 failed %r\n", Status));
+    return Status;
+  }
+
+  //
+  // 8. SET_BLOCKLEN 512.
+  //
+  Status = SdSendCmd (16, MT6771_SD_BLOCK_SIZE, SD_RESP_R1, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD16 failed %r\n", Status));
+    return Status;
+  }
+
+  //
+  // 9. ACMD51 SEND_SCR, 8 bytes: tells us whether the card supports a 4-bit
+  //    data bus (SD_BUS_WIDTHS bit2) and which SD spec revision it implements.
+  //    Failure is not fatal - we then stay on 1 bit.
+  //
+  ZeroMem (Scr, sizeof (Scr));
+  Status = SdSendAppCmd (
+             51,
+             0,
+             SD_RESP_R1,
+             (UINT16)sizeof (Scr),
+             FALSE
+             );
+  if (!EFI_ERROR (Status)) {
+    Status = SdPioRead (Scr, sizeof (Scr));
+  }
+  if (!EFI_ERROR (Status)) {
+    //
+    // SCR bit layout (SD spec; EDK2's SCR struct in Mmc.h describes the same
+    // 64-bit big-endian value): bits [63:60] SCR_STRUCTURE, [59:56] SD_SPEC,
+    // [51:48] SD_BUS_WIDTHS. The first two bytes of the block are therefore
+    //   Scr[0] = SCR_STRUCTURE << 4 | SD_SPEC
+    //   Scr[1] = SD_BUS_WIDTHS   (bit0 = 1-bit, bit2 = 4-bit)
+    //
+    mSd.FourBitOk = ((Scr[1] & BIT2) != 0);
+    DEBUG ((
+      DEBUG_INFO,
+      "Mt6771Sd: SCR struct=%u spec=%u widths=0x%x fourbit=%u\n",
+      (UINT32)(Scr[0] >> 4),
+      (UINT32)(Scr[0] & 0xF),
+      (UINT32)(Scr[1] & 0xF),
+      (UINT32)mSd.FourBitOk
+      ));
+  } else {
+    //
+    // No SCR (the 8-byte data phase failed at 400 kHz). Assume the card offers
+    // 4-bit - virtually every SD card does - and let SdSelectBusTiming() prove
+    // it with a real read. Falling back a step costs one controller reset.
+    //
+    mSd.FourBitOk = TRUE;
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: ACMD51 SCR read failed %r (assuming 4-bit)\n", Status));
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
+  Tell the card which bus width to use (ACMD6). Host side is SdSetBusWidth().
+**/
+STATIC
+EFI_STATUS
+SdCardSetBusWidth (
+  IN UINT32  Width
+  )
+{
+  UINT32  Arg;
+
+  switch (Width) {
+    case 1:
+      Arg = 0;
+      break;
+    case 4:
+      Arg = 2;
+      break;
+    default:
+      return EFI_INVALID_PARAMETER;
+  }
+
+  return SdSendAppCmd (6, Arg, SD_RESP_R1, 0, FALSE);
+}
+
+/**
+  Read one 512-byte sector through CMD17, translating the LBA to a byte address
+  on v1.0 (SDSC) cards, which address data in bytes.
+**/
+STATIC
+EFI_STATUS
+SdReadSector (
+  IN  UINT64  Lba,
+  OUT VOID    *Buffer
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Arg;
+
+  Arg = mSd.HighCapacity ? (UINT32)Lba : (UINT32)(Lba << 9);
+
+  Status = SdSendCmd (17, Arg, SD_RESP_R1, MT6771_SD_BLOCK_SIZE, FALSE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return SdPioRead (Buffer, MT6771_SD_BLOCK_SIZE);
+}
+
+/**
+  Program the host side of a bus configuration: the MSDC1 quirk bits, bus mode,
+  PIO, data bus width and card clock. MSDC_CFG_RST is a full controller reset,
+  so everything the host had configured has to be re-applied after one.
+**/
+STATIC
+EFI_STATUS
+SdProgramHostTiming (
+  IN UINT32  Width,
+  IN UINT32  Hz
+  )
+{
+  EFI_STATUS  Status;
+
+  SdClearBits (SDC_ADV_CFG0, SDC_ADV_CFG0_INDEX_CHECK | SDC_ADV_CFG0_ENDBIT_CHECK);
+  SdSetBits (MSDC_CFG, MSDC_CFG_MODE);
+  SdSetBits (MSDC_CFG, MSDC_CFG_PIO);
+
+  Status = SdSetBusWidth (Width);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (Hz == 0) {
+    Hz = A3_SD_IDENT_CLOCK_HZ;
+  }
+  return SdSetClock (Hz);
+}
+
+/**
+  Recovery for the identification phase: back to 1 bit at 400 kHz.
+**/
+STATIC
+EFI_STATUS
+SdRestoreHostState (
+  VOID
+  )
+{
+  return SdProgramHostTiming (1, A3_SD_IDENT_CLOCK_HZ);
+}
+
+/**
+  Recovery for the data phase: re-apply the bus width/clock that was verified to
+  work. A controller reset does not change what the card thinks its bus width
+  is, so restoring the same configuration keeps host and card in agreement.
+**/
+STATIC
+EFI_STATUS
+SdRestoreDataState (
+  VOID
+  )
+{
+  return SdProgramHostTiming (
+           (mSd.BusWidth == 4) ? 4 : 1,
+           (mSd.SclkHz != 0) ? mSd.SclkHz : A3_SD_IDENT_CLOCK_HZ
+           );
+}
+
+/**
+  Pick the fastest (width, clock) combination whose data path actually works.
+
+  The ladder exists because the pads on this slot have no tuning support in
+  this firmware: LK programmed drive strength 3 and no delay line, so 4-bit at
+  25 MHz is the realistic best case but cannot be assumed. Each step is proved
+  by reading LBA0, which exercises CMD + 4 data lines + CRC; a failing step
+  costs one controller reset and a retry at the next lower setting.
+
+  @param  FourBitOk  TRUE when ACMD51 reported 4-bit support.
+**/
+STATIC
+EFI_STATUS
+SdSelectBusTiming (
+  IN BOOLEAN  FourBitOk
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       Probe[MT6771_SD_BLOCK_SIZE];
+  UINTN       Step;
+
+  STATIC CONST struct {
+    UINT32  Width;
+    UINT32  Hz;
+  } Ladder[] = {
+    { 4, A3_SD_DATA_CLOCK_HZ },
+    { 1, A3_SD_DATA_CLOCK_HZ },
+    { 1, A3_SD_IDENT_CLOCK_HZ }
+  };
+
+  for (Step = 0; Step < A3_SD_ARRAY_SIZE (Ladder); Step++) {
+    if ((Ladder[Step].Width == 4) && !FourBitOk) {
+      continue;
+    }
+
+    Status = SdCardSetBusWidth (Ladder[Step].Width);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: ACMD6 width=%u failed %r\n",
+        Ladder[Step].Width,
+        Status
+        ));
+      goto Next;
+    }
+    Status = SdSetBusWidth (Ladder[Step].Width);
+    if (EFI_ERROR (Status)) {
+      goto Next;
+    }
+    Status = SdSetClock (Ladder[Step].Hz);
+    if (EFI_ERROR (Status)) {
+      goto Next;
+    }
+
+    ZeroMem (Probe, sizeof (Probe));
+    Status = SdReadSector (0, Probe);
+    if (!EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_INFO,
+        "Mt6771Sd: bus width %u at %u Hz verified\n",
+        mSd.BusWidth,
+        mSd.SclkHz
+        ));
+      return EFI_SUCCESS;
+    }
+
+    DEBUG ((
+      DEBUG_ERROR,
+      "Mt6771Sd: width=%u %u Hz read failed %r, stepping down\n",
+      Ladder[Step].Width,
+      Ladder[Step].Hz,
+      Status
+      ));
+
+  Next:
+    //
+    // Whatever failed, leave the controller in a clean slow 1-bit state before
+    // the next attempt: the card and host may now disagree about the bus width,
+    // and a stuck data state machine would report a bogus error for the next
+    // command.
+    //
+    SdResetHardware ();
+    SdRestoreHostState ();
+  }
+
+  return EFI_DEVICE_ERROR;
+}
+
+//
+// ---------------------------------------------------------------------------
+// EFI_BLOCK_IO_PROTOCOL
+//
+// Read is one CMD17 per block, write is CMD24 + read-back verify per block -
+// the same shape as the eMMC driver's Direct BlockIo, because that is what is
+// proven to work behind this controller's PIO path. Multi-block CMD18/CMD25 is
+// deliberately left for a later version; nothing in the boot path needs it.
+//
+// The media size comes from the card's own CSD and nothing else. A card whose
+// size field lies (counterfeit cards, see docs/sdcard.md) is a card problem, not
+// a driver problem: this driver reports what the card claims and never writes
+// during identification.
+// ---------------------------------------------------------------------------
+//
+STATIC
+EFI_STATUS
+EFIAPI
+A3SdBlkReset (
+  IN EFI_BLOCK_IO_PROTOCOL  *This,
+  IN BOOLEAN                ExtendedVerification
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3SdBlkReadBlocks (
+  IN  EFI_BLOCK_IO_PROTOCOL  *This,
+  IN  UINT32                 MediaId,
+  IN  EFI_LBA                Lba,
+  IN  UINTN                  BufferSize,
+  OUT VOID                   *Buffer
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       *Out;
+  UINTN       Retry;
+
+  if (!mSd.CardReady) {
+    return EFI_NO_MEDIA;
+  }
+  if (Buffer == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if ((BufferSize % MT6771_SD_BLOCK_SIZE) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  if (BufferSize == 0) {
+    return EFI_SUCCESS;
+  }
+  if ((Lba > mSdBlkMedia.LastBlock) ||
+      ((UINT64)(BufferSize / MT6771_SD_BLOCK_SIZE) >
+       ((UINT64)mSdBlkMedia.LastBlock - (UINT64)Lba + 1)))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Out = (UINT8 *)Buffer;
+  while (BufferSize > 0) {
+    //
+    // One retry per block after a controller reset: a marginal card (this slot
+    // has no pad tuning) returns an occasional data CRC error, and a reboot
+    // should not be the answer to a single bad block transfer.
+    //
+    Status = SdReadSector ((UINT64)Lba, Out);
+    if (EFI_ERROR (Status)) {
+      for (Retry = 0; Retry < 2; Retry++) {
+        SdResetHardware ();
+        SdRestoreDataState ();
+        Status = SdReadSector ((UINT64)Lba, Out);
+        if (!EFI_ERROR (Status)) {
+          break;
+        }
+      }
+    }
+    if (EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: read LBA %u failed %r\n",
+        (UINT32)Lba,
+        Status
+        ));
+      return Status;
+    }
+    Out        += MT6771_SD_BLOCK_SIZE;
+    BufferSize -= MT6771_SD_BLOCK_SIZE;
+    Lba++;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3SdBlkWriteBlocks (
+  IN EFI_BLOCK_IO_PROTOCOL  *This,
+  IN  UINT32                 MediaId,
+  IN  EFI_LBA                Lba,
+  IN  UINTN                  BufferSize,
+  IN  VOID                   *Buffer
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       *In;
+  UINT64      Blocks;
+  UINT32      Arg;
+#if A3_SD_VERIFY_WRITES
+  UINT8       Verify[MT6771_SD_BLOCK_SIZE];
+#endif
+
+  if (!mSd.CardReady) {
+    return EFI_NO_MEDIA;
+  }
+  if (mSd.WriteProtected || mSdBlkMedia.ReadOnly) {
+    //
+    // CSD says the card is (temporarily or permanently) write protected. The
+    // physical lock switch on a full-size adapter is not wired to anything this
+    // controller can read on this board, so only the CSD bits are honoured.
+    //
+    return EFI_WRITE_PROTECTED;
+  }
+  if (MediaId != mSdBlkMedia.MediaId) {
+    return EFI_MEDIA_CHANGED;
+  }
+  if (Buffer == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if ((BufferSize % MT6771_SD_BLOCK_SIZE) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  //
+  // Validate the WHOLE range before the first block goes out: a read that runs
+  // off the end can simply fail, an aborted write leaves a half-applied
+  // filesystem update behind.
+  //
+  Blocks = (UINT64)(BufferSize / MT6771_SD_BLOCK_SIZE);
+  if (Blocks == 0) {
+    return EFI_SUCCESS;
+  }
+  if ((Lba > mSdBlkMedia.LastBlock) ||
+      (Blocks > ((UINT64)mSdBlkMedia.LastBlock - (UINT64)Lba + 1)))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  In = (UINT8 *)Buffer;
+  while (BufferSize > 0) {
+    Arg = mSd.HighCapacity ? (UINT32)Lba : (UINT32)(Lba << 9);
+
+    Status = SdSendCmd (24, Arg, SD_RESP_R1, MT6771_SD_BLOCK_SIZE, TRUE);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: CMD24 LBA %u failed %r\n",
+        (UINT32)Lba,
+        Status
+        ));
+      return Status;
+    }
+
+    Status = SdPioWrite (In, MT6771_SD_BLOCK_SIZE);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: write data LBA %u failed %r\n",
+        (UINT32)Lba,
+        Status
+        ));
+      SdResetHardware ();
+      SdRestoreDataState ();
+      return Status;
+    }
+
+#if A3_SD_VERIFY_WRITES
+    //
+    // Read the block back. The CMD17 waits for SDCBUSY (DAT0) to drop, which is
+    // the card's programming window, so a successful read-back proves the block
+    // was really programmed and not just acknowledged.
+    //
+    ZeroMem (Verify, sizeof (Verify));
+    Status = SdReadSector ((UINT64)Lba, Verify);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: write verify read LBA %u failed %r\n",
+        (UINT32)Lba,
+        Status
+        ));
+      return Status;
+    }
+    if (CompareMem (Verify, In, MT6771_SD_BLOCK_SIZE) != 0) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "Mt6771Sd: write verify MISMATCH at LBA %u\n",
+        (UINT32)Lba
+        ));
+      return EFI_DEVICE_ERROR;
+    }
+#endif
+
+    In         += MT6771_SD_BLOCK_SIZE;
+    BufferSize -= MT6771_SD_BLOCK_SIZE;
+    Lba++;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+A3SdBlkFlushBlocks (
+  IN EFI_BLOCK_IO_PROTOCOL  *This
+  )
+{
+  //
+  // Every write is synchronous: A3SdBlkWriteBlocks() waits for XFER_COMPL and
+  // then issues a read-back whose SendCommand waits for DAT0, i.e. for the card
+  // to finish programming. Nothing is in flight when this is called.
+  //
+  return EFI_SUCCESS;
+}
+
+/**
+  Install the BlockIo handle for the identified card.
+**/
+STATIC
+EFI_STATUS
+SdPublishBlockIo (
+  VOID
+  )
+{
+  EFI_STATUS                Status;
+  EFI_HANDLE                Handle;
+  VENDOR_DEVICE_PATH        VenHw;
+  EFI_DEVICE_PATH_PROTOCOL  *Dp;
+  UINT64                    SizeMb;
+
+  ZeroMem (&mSdBlkMedia, sizeof (mSdBlkMedia));
+  mSdBlkMedia.MediaId                      = 2; /* eMMC publishes MediaId 1 */
+  mSdBlkMedia.RemovableMedia               = TRUE;
+  mSdBlkMedia.MediaPresent                 = TRUE;
+  mSdBlkMedia.LogicalPartition             = FALSE;
+  mSdBlkMedia.WriteCaching                 = FALSE;
+  mSdBlkMedia.ReadOnly                     = mSd.WriteProtected;
+  mSdBlkMedia.WriteProtected               = mSd.WriteProtected;
+  mSdBlkMedia.BlockSize                    = MT6771_SD_BLOCK_SIZE;
+  mSdBlkMedia.IoAlign                      = 0;
+  mSdBlkMedia.LastBlock                    = (EFI_LBA)(mSd.SectorCount - 1);
+  mSdBlkMedia.LogicalBlocksPerPhysicalBlock = 1;
+
+  mSdBlkIo.Revision    = EFI_BLOCK_IO_PROTOCOL_REVISION;
+  mSdBlkIo.Media       = &mSdBlkMedia;
+  mSdBlkIo.Reset       = A3SdBlkReset;
+  mSdBlkIo.ReadBlocks  = A3SdBlkReadBlocks;
+  mSdBlkIo.WriteBlocks = A3SdBlkWriteBlocks;
+  mSdBlkIo.FlushBlocks = A3SdBlkFlushBlocks;
+
+  ZeroMem (&VenHw, sizeof (VenHw));
+  VenHw.Header.Type     = HARDWARE_DEVICE_PATH;
+  VenHw.Header.SubType  = HW_VENDOR_DP;
+  SetDevicePathNodeLength (&VenHw.Header, sizeof (VENDOR_DEVICE_PATH));
+  CopyMem (&VenHw.Guid, &gMt6771SdHostDevicePathGuid, sizeof (EFI_GUID));
+
+  Dp = AppendDevicePathNode (NULL, (EFI_DEVICE_PATH_PROTOCOL *)&VenHw);
+  if (Dp == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Handle = NULL;
+  Status = gBS->InstallMultipleProtocolInterfaces (
+                  &Handle,
+                  &gEfiBlockIoProtocolGuid,
+                  &mSdBlkIo,
+                  &gEfiDevicePathProtocolGuid,
+                  Dp,
+                  NULL
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: BlockIo install failed %r\n", Status));
+    FreePool (Dp);
+    return Status;
+  }
+
+  mSd.CardReady = TRUE;
+
+  SizeMb = RShiftU64 (mSd.SectorCount, 11); /* sectors * 512 / 1 MiB */
+  SdPrint (
+    L"A3 SD: MSDC1 BlockIo up, %u-bit %u Hz, last=%u (%u MB)%s\r\n",
+    mSd.BusWidth,
+    mSd.SclkHz,
+    (UINT32)mSdBlkMedia.LastBlock,
+    (UINT32)SizeMb,
+    mSd.WriteProtected ? L", write protected" : L""
+    );
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: BlockIo installed: last=%u width=%u sclk=%uHz HC=%u WP=%u\n",
+    (UINT32)mSdBlkMedia.LastBlock,
+    mSd.BusWidth,
+    mSd.SclkHz,
+    (UINT32)mSd.HighCapacity,
+    (UINT32)mSd.WriteProtected
+    ));
+
+  return EFI_SUCCESS;
+}
+
+/**
+  MSDC1 controller bring-up: clock gates, PIO mode, 400 kHz identification
+  clock and the MSDC1-specific response check quirk.
+
+  Deliberately NOT done here:
+    * pinmux - LK already put GPIO29..34 into MSDC1 mode; the eMMC driver also
+      leaves pads alone, and docs/sdcard.md records that trying to "fix" the
+      mux was a dead end.
+    * MSDC_PATCH_BIT tuning - the eMMC driver refuses to write MT6789-derived
+      patch values over what LK configured, and the same reasoning applies to a
+      controller LK may have touched. Values are logged instead.
+    * the top block at 0x11e10000 - it is the vendor msdc1_top, not an eMMC
+      "TOP" block, and writing the eMMC tuning bits there is layer 2 of
+      docs/sdcard.md (kernel/6.18/patches/0004-a3-msdc1-skip-emmc-top.patch).
+      Only read for the trace.
+**/
+STATIC
+EFI_STATUS
+SdHostInit (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      LkSclk;
+
+  mSd.MsdcBase      = (UINTN)FixedPcdGet32 (PcdA3Msdc1MmioRegBase);
+  mSd.TopBase       = (UINTN)FixedPcdGet32 (PcdA3Msdc1TopMmioRegBase);
+  mSd.SourceClockHz = FixedPcdGet32 (PcdA3Msdc1SourceClockHz);
+  mSd.BusWidth      = 1;
+
+  if ((mSd.MsdcBase == 0) || (mSd.SourceClockHz == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  //
+  // Open the MSDC1 gates. LK may leave them closed, and a controller without
+  // clocks never answers a command. Same register as the eMMC driver uses for
+  // MSDC0, write-1-to-set, so the MSDC0 bits are not disturbed.
+  //
+  MmioWrite32 (
+    MT6771_INFRA_AO_BASE + INFRA1_CG_SET,
+    (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
+    );
+  MicroSecondDelay (1000);
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: INFRA1 CG sta=0x%08x (msdc1 b4, sck b16 expected set)\n",
+    MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA)
+    ));
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: regs before CFG=0x%08x SDC_CFG=0x%08x PS=0x%08x ADV=0x%08x\n",
+    SdRead (MSDC_CFG),
+    SdRead (SDC_CFG),
+    SdRead (MSDC_PS),
+    SdRead (SDC_ADV_CFG0)
+    ));
+
+  //
+  // Reset the controller first, then configure it: MSDC_CFG_RST is a full
+  // controller reset, so anything written before it can be lost. (The eMMC
+  // driver writes PIO before its reset and works, but there is no reason to
+  // depend on that ordering.)
+  //
+  Status = SdResetHardware ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  SdWrite (MSDC_INTEN, 0);
+
+  //
+  // SD/eMMC bus mode plus PIO: this driver never uses DMA, and the eMMC driver
+  // found PIO to be the only mode that behaves behind this controller.
+  //
+  SdSetBits (MSDC_CFG, MSDC_CFG_MODE);
+  SdSetBits (MSDC_CFG, MSDC_CFG_PIO);
+
+  //
+  // This slot is SD-only. The vendor/mainline board tree marks msdc@11240000
+  // with no-sdio / no-mmc (kernel/6.18/patches/0005-a3-mainline-dts.patch), so
+  // an SDIO host claim must not be left enabled - unlike the eMMC driver, which
+  // sets SDC_CFG.SDIO because its node does not carry no-sdio.
+  //
+  SdClearBits (SDC_CFG, SDC_CFG_SDIO);
+  SdClearBits (SDC_CFG, SDC_CFG_SDIOIDE);
+
+  //
+  // MSDC1 quirk (docs/sdcard.md layer 3): the vendor driver clears
+  // SDC_ADV_CFG0.INDEX_CHECK and ENDBIT_CHECK for this host (sd.c:988,
+  // msdc_set_check_endbit(host, 0) for id == 1). With them set, a valid R1
+  // response is reported as RSPCRCERR/RSPIDXERR and every command fails. The
+  // kernel side fix is kernel/6.18/patches/0006-a3-msdc1-check-endbit.patch.
+  //
+  SdClearBits (
+    SDC_ADV_CFG0,
+    SDC_ADV_CFG0_INDEX_CHECK | SDC_ADV_CFG0_ENDBIT_CHECK
+    );
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: SDC_ADV_CFG0 after endbit fix 0x%08x (kindly compare 0x11240064)\n",
+    SdRead (SDC_ADV_CFG0)
+    ));
+
+  //
+  // Report what LK left behind, then program the 400 kHz identification clock.
+  // The source rate is a PCD (200 MHz for MSDC1 via clk_msdc30,
+  // kernel/6.18/patches/0005-a3-mainline-dts.patch:940-978).
+  //
+  LkSclk = 0;
+  if (!EFI_ERROR (SdAdoptLkClock (&LkSclk))) {
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: LK left the MSDC1 card clock at %u Hz\n", LkSclk));
+  }
+
+  Status = SdSetClock (A3_SD_IDENT_CLOCK_HZ);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = SdSetBusWidth (1);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Mt6771Sd: regs after CFG=0x%08x SDC_CFG=0x%08x ADV=0x%08x top=0x%08x/0x%08x\n",
+    SdRead (MSDC_CFG),
+    SdRead (SDC_CFG),
+    SdRead (SDC_ADV_CFG0),
+    (mSd.TopBase != 0) ? MmioRead32 (mSd.TopBase) : 0,
+    (mSd.TopBase != 0) ? MmioRead32 (mSd.TopBase + 4) : 0
+    ));
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+EFIAPI
+Mt6771SdHostDxeInitialize (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  EFI_STATUS  Status;
+
+  //
+  // Everything below is best-effort: this driver must never be able to stop the
+  // firmware from reaching the eMMC boot path, so every failure is logged and
+  // swallowed. A phone with no card in the slot boots exactly as before.
+  //
+  ZeroMem (&mSd, sizeof (mSd));
+  mSdPioFails = 0;
+
+  Status = SdPmicUngateVmch ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: VMCH ungate failed %r (card will not answer)\n", Status));
+  }
+
+  //
+  // Let the rail come up before the first command: the SD spec wants the supply
+  // stable and >= 1 ms of clock before CMD0, and LK may have left VMCH gated
+  // off for the whole boot.
+  //
+  MicroSecondDelay (5000);
+
+  Status = SdHostInit ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: MSDC1 init failed %r\n", Status));
+    SdPrint (L"A3 SD: MSDC1 init failed (%r), no BlockIo\r\n", Status);
+    return EFI_SUCCESS;
+  }
+
+  if (!SdProbeCardPresent ()) {
+    //
+    // No card (or no power). Say so once and leave the firmware alone.
+    //
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: no card answered on MSDC1\n"));
+    SdPrint (L"A3 SD: no card on MSDC1\r\n");
+    return EFI_SUCCESS;
+  }
+
+  Status = SdCardIdentify ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: card identification failed %r\n", Status));
+    SdPrint (L"A3 SD: identification failed (%r)\r\n", Status);
+    return EFI_SUCCESS;
+  }
+
+  Status = SdSelectBusTiming (mSd.FourBitOk);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: no working bus timing, not publishing BlockIo\n"));
+    SdPrint (L"A3 SD: data path unusable, no BlockIo\r\n");
+    return EFI_SUCCESS;
+  }
+
+  Status = SdPublishBlockIo ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Mt6771Sd: publish failed %r\n", Status));
+  }
+
+  return EFI_SUCCESS;
+}
