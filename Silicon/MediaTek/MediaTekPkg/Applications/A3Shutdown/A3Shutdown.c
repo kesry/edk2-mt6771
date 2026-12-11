@@ -39,7 +39,6 @@ UefiMain (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  EFI_STATUS  Status;
 
   //
   // See A3Reboot.c: the NULL check is about failing with a message instead of a
@@ -51,16 +50,16 @@ UefiMain (
     return EFI_UNSUPPORTED;
   }
 
-  Status = gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
 
   //
   // Reaching this line means the firmware refused to power off.  The most likely
   // reason on this board is a PSCI SYSTEM_OFF that the vendor's firmware turns
   // into a halt, so the message says what the user can do about it.
   //
-  Print (L"A3Shutdown: ResetSystem(EfiResetShutdown) returned %r - power off did not happen.\n", Status);
+  Print (L"A3Shutdown: ResetSystem(EfiResetShutdown) returned - power off did not happen.\n");
   Print (L"A3Shutdown: if the screen stays on, hold the power button.\n");
   gBS->Stall (3 * 1000 * 1000);
 
-  return Status;
+  return EFI_DEVICE_ERROR;
 }

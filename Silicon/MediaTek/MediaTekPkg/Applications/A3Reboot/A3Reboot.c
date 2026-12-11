@@ -44,7 +44,6 @@ UefiMain (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  EFI_STATUS  Status;
 
   //
   // Belt and braces.  ResetSystem is mandatory in the runtime services table and
@@ -59,7 +58,7 @@ UefiMain (
     return EFI_UNSUPPORTED;
   }
 
-  Status = gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
 
   //
   // UEFI 2.x: ResetSystem does not return when the reset is performed.  Getting
@@ -67,8 +66,8 @@ UefiMain (
   // rEFInd redraws its menu as soon as this process exits, and on this board the
   // only alternative to "it rebooted" is a long power-button press.
   //
-  Print (L"A3Reboot: ResetSystem(EfiResetCold) returned %r - reboot did not happen.\n", Status);
+  Print (L"A3Reboot: ResetSystem(EfiResetCold) returned - reboot did not happen.\n");
   gBS->Stall (3 * 1000 * 1000);
 
-  return Status;
+  return EFI_DEVICE_ERROR;
 }
