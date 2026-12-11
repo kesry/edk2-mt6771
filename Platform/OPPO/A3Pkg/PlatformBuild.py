@@ -112,10 +112,22 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
 
     def AddCommandLineOptions (self, parserObj):
         parserObj.add_argument('-a', "--arch", dest="build_arch", type=str, default="AARCH64", help="Optional - CSV of architecture to build. AARCH64 is used for PEI and DXE and is the only valid option for this platform.")
+        # Build defines, e.g. --define A3_ENABLE_ACPI=TRUE. stuart has no -D, so
+        # they are translated to BLD_*_<name> in SetPlatformEnv, which is how the
+        # EDK2 build receives -D <name>=<value>.
+        parserObj.add_argument('--define', dest="build_define", action="append", metavar="KEY=VALUE", default=[], help="Build define, repeatable. Becomes -D KEY=VALUE for the EDK2 build.")
 
     def RetrieveCommandLineOptions (self, args):
         if args.build_arch.upper() != "AARCH64":
             raise Exception("Invalid Arch Specified.  Please see comments in PlatformBuild.py::PlatformBuilder::AddCommandLineOptions")
+        self._defines = []
+        for item in (args.build_define or []):
+            if "=" not in item:
+                raise Exception("--define expects KEY=VALUE, got '%s'" % item)
+            k, v = item.split("=", 1)
+            if not k:
+                raise Exception("--define expects a name before '=', got '%s'" % item)
+            self._defines.append((k, v))
 
     def GetWorkspaceRoot (self):
         return CommonPlatform.WorkspaceRoot
@@ -167,6 +179,8 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
         self.env.SetValue ("EMPTY_DRIVE", "FALSE", "Default to false")
         self.env.SetValue ("RUN_TESTS", "FALSE", "Default to false")
         self.env.SetValue ("SHUTDOWN_AFTER_RUN", "FALSE", "Default to false")
+        for _k, _v in getattr (self, "_defines", []):
+            self.env.SetValue ("BLD_*_" + _k, _v, "from --define")
         self.env.SetValue ("BLD_*_BUILDID_STRING", "Unknown", "Default")
         self.env.SetValue ("BUILDREPORTING", "TRUE", "Enabling build report")
         self.env.SetValue ("BUILDREPORT_TYPES", "PCD DEPEX FLASH BUILD_FLAGS LIBRARY FIXED_ADDRESS HASH", "Setting build report types")
