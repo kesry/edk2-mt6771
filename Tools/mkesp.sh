@@ -14,9 +14,19 @@
 #   /EFI/BOOT/refind.conf        rEFInd config rEFInd actually reads (its own dir)
 #   /EFI/refind/refind.conf      identical copy, for people who expect it there
 #   /EFI/{BOOT,refind}/drivers_aa64/*.efi   optional filesystem drivers
+#   /EFI/{BOOT,refind}/icons/*              the icon set (graphics mode)
 # Everything else (grub.cfg in its three places, a3.dtb, a3-Image, a3-menu.cfg)
 # is byte-for-byte what the default mode writes: the GRUB menu is unchanged,
 # rEFInd is only a new menu in front of it.  See docs/boot-flow.md.
+#
+# Graphics mode: rEFInd defaults to it, and what switches it on is the *icons
+# directory next to its binary* - docs/refind/configfile.html, icons_dir: "if no
+# icons directory is found (either icons or one specified by icons_dir), rEFInd
+# switches to text-only mode, as if textonly had been specified".  So the icons
+# fetched by Tools/fetch-refind.sh are installed here and refind.conf carries no
+# "textonly" line.  REFIND_TEXTONLY=1 restores the old text-only image (the
+# textonly line is written and the icons are skipped) - that is the fallback for
+# a garbled or black screen, see docs/refind.md.
 #
 # Default mode (no -r) is untouched: no directory and no file is added, and
 # every rEFInd statement below sits inside "if [ -n "$REFIND" ]".
@@ -47,6 +57,14 @@ REFIND_DRIVERS=""
 REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
 REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
 REFIND_DEFAULT=${REFIND_DEFAULT:-A3 fnOS}
+# 1 = old behaviour: write a "textonly" line into refind.conf and install no
+# icons.  Anything else (the default) leaves rEFInd in graphics mode, which is
+# what upstream defaults to.  Escape hatch only - see the header.
+REFIND_TEXTONLY=${REFIND_TEXTONLY:-0}
+# Icon directory to install as /EFI/{BOOT,refind}/icons.  Empty = use the
+# "icons" directory next to the rEFInd binary, which is exactly where
+# Tools/fetch-refind.sh puts it; override it to use a different set.
+REFIND_ICONS=${REFIND_ICONS:-}
 # Optional: the root= value for the microSD entry, i.e. which partition the
 # kernel should mount. Empty means the entry is emitted only as a commented
 # template. /dev/mmcblk1p1 is stable here (the eMMC controller always
@@ -105,6 +123,59 @@ if [ -n "$REFIND" ]; then
   fi
   if [ -n "$REFIND_DRIVERS" ]; then
     [ -d "$REFIND_DRIVERS" ] || { echo "refind driver dir not found: $REFIND_DRIVERS" >&2; exit 1; }
+  fi
+
+  # Graphics vs text.  Graphics is the upstream default and what this image does
+  # unless asked otherwise; REFIND_TEXTONLY=1 is the escape hatch.  The usual
+  # spellings are normalised so that "REFIND_TEXTONLY=yes" does not silently
+  # mean "graphics" (a non-empty string must never mean the opposite of what it
+  # says when the failure mode is an unreadable screen).
+  case "$REFIND_TEXTONLY" in
+    1|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn])        REFIND_TEXTONLY=1 ;;
+    0|[Nn][Oo]|[Ff][Aa][Ll][Ss][Ee]|[Oo][Ff][Ff]|"") REFIND_TEXTONLY=0 ;;
+    *) echo "REFIND_TEXTONLY must be 1 (text mode) or 0 (graphics mode), got '$REFIND_TEXTONLY'" >&2
+       exit 1 ;;
+  esac
+
+  # Icons.  rEFInd finds them relative to its own directory, so the default is
+  # the "icons" directory next to the binary - exactly where
+  # Tools/fetch-refind.sh leaves them.  REFIND_ICONS points somewhere else.
+  if [ -z "$REFIND_ICONS" ]; then
+    _refind_dir=$(dirname "$REFIND")
+    if [ -d "$_refind_dir/icons" ]; then REFIND_ICONS=$_refind_dir/icons; fi
+  fi
+  if [ -n "$REFIND_ICONS" ] && [ ! -d "$REFIND_ICONS" ]; then
+    echo "REFIND_ICONS is not a directory: $REFIND_ICONS" >&2
+    exit 1
+  fi
+  # Count and size what will be installed, one level of subdirectories included
+  # (icons/licenses/ carries the icon licences and goes on the ESP as well).
+  REFIND_NICON=0
+  REFIND_ICON_BYTES=0
+  if [ -n "$REFIND_ICONS" ]; then
+    for _f in "$REFIND_ICONS"/* "$REFIND_ICONS"/*/*; do
+      [ -f "$_f" ] || continue
+      _sz=$(wc -c <"$_f" | tr -d ' ')
+      REFIND_NICON=$((REFIND_NICON + 1))
+      REFIND_ICON_BYTES=$((REFIND_ICON_BYTES + _sz))
+    done
+  fi
+  if [ "$REFIND_TEXTONLY" = 1 ] && [ "$REFIND_NICON" -gt 0 ]; then
+    echo "   REFIND_TEXTONLY=1: text mode requested, icons will not be installed"
+  fi
+  if [ "$REFIND_TEXTONLY" = 0 ]; then
+    if [ "$REFIND_NICON" -eq 0 ]; then
+      case "$REFIND_ICONS" in
+        "") echo "   warning: no icons directory (Tools/fetch-refind.sh puts one next to the binary)" >&2 ;;
+        *)  echo "   warning: icons directory $REFIND_ICONS is empty" >&2 ;;
+      esac
+      echo "   warning: without icons rEFInd falls back to TEXT mode by itself" >&2
+      echo "   warning: (configfile.html: no icons directory -> as if textonly)" >&2
+    elif [ "$REFIND_ICON_BYTES" -gt 5242880 ]; then
+      echo "   note: icons total $REFIND_ICON_BYTES bytes, more than the 5 MiB this" >&2
+      echo "   note: image budgeted for; both copies (EFI/BOOT/icons +" >&2
+      echo "   note: EFI/refind/icons) cost twice that on the ESP" >&2
+    fi
   fi
 fi
 
@@ -522,12 +593,52 @@ default_selection "@REFIND_DEFAULT@"
 # rEFInd treats a failed NVRAM write as an error worth reporting.
 use_nvram false
 
-# Text only.  rEFInd's graphics code path is explicitly untested on real
-# ARM64 hardware upstream (NEWS for the ARM64 port: "the graphics features are
-# untested"), and text mode goes through the same firmware console GRUB
-# already drives.  Delete this line for icons/banners; no icon or theme files
-# are shipped, so rEFInd would fall back to text mode anyway.
-textonly
+# ---------------------------------------------------------------------------
+# Graphics mode is ON: rEFInd draws its normal icon row and graphical menu.
+#
+# What turns it on is not a setting here, it is the icons/ directory next to
+# the binary (this image installs it as EFI/BOOT/icons, the default location;
+# configfile.html, icons_dir: "if no icons directory is found (either icons or
+# one specified by icons_dir), rEFInd switches to text-only mode, as if
+# textonly had been specified").
+#
+# Risk, stated plainly: upstream says the ARM64 graphics path is untested on
+# real hardware - NEWS.txt, ARM64 port: "I couldn't get QEMU to create a video
+# card, so I used a serial terminal, which means that the graphics features are
+# untested -- I ran rEFInd with 'textonly' uncommented in refind.conf."  On this
+# board the graphics path uses the same GOP that GraphicsConsoleDxe already
+# drives for GRUB, which is an argument, not a test.
+#
+# Escape hatch: rebuild with REFIND_TEXTONLY=1 (writes the "textonly" line below
+# and installs no icons), or edit this file on the ESP and add "textonly".
+# Nothing else in this configuration depends on the mode.
+#
+# Knobs left at their upstream defaults on purpose:
+#   banner <file>            replaces rEFInd's built-in banner with an image.
+#                            The built-in banner is the rEFInd artwork drawn by
+#                            rEFInd itself, so no image file is shipped for it.
+#   banner_scale noscale     the other value, fillscreen, stretches the banner
+#                            over the whole panel; noscale is the default.
+#   resolution <w> <h>       unset = keep the GOP mode the firmware set up.  A
+#                            mode that is valid for the GPU but not for this
+#                            panel blanks the screen ("your monitor will go
+#                            blank until you've booted an OS that resets the
+#                            video mode", configfile.html) - do not put "max"
+#                            here on a phone panel.
+#   icons_dir <dir>          default "icons", relative to the rEFInd binary, so
+#                            \EFI\BOOT\icons is found without this line.  Set it
+#                            only to use a different directory.
+#   use_graphics_for +linux  keeps the screen in graphics mode while the Linux
+#                            EFI stub loads, which also hides the kernel's boot
+#                            messages.  Its documented need is exactly one
+#                            firmware (some Gigabyte boards hang without it);
+#                            ours is not known to need it, and the boot messages
+#                            are the main debugging aid on a phone with no
+#                            serial console, so it stays commented out.
+#   timeout                  is a global option and works in both modes; the
+#                            countdown is simply drawn instead of echoed.
+#use_graphics_for +linux
+@REFIND_TEXTONLY@
 
 # manual = the stanzas below, internal = EFI programs on this ESP,
 # external = USB sticks, optical = CD/DVD.  No "firmware" on purpose: the
@@ -631,8 +742,19 @@ TFENTRY
     echo "   microSD entry: template only (set REFIND_TF_VOLUME to enable)"
   fi
 
+  # The @REFIND_TEXTONLY@ line is the only trace of the mode in the file: with
+  # REFIND_TEXTONLY=1 it becomes rEFInd's "textonly" option, otherwise the line
+  # disappears (a leftover "@REFIND_...@" would make rEFInd report an unknown
+  # token on every boot, and check-refind-esp.sh greps for one).
+  if [ "$REFIND_TEXTONLY" = 1 ]; then
+    TEXTONLY_SED='s/^@REFIND_TEXTONLY@$/textonly/'
+  else
+    TEXTONLY_SED='/^@REFIND_TEXTONLY@$/d'
+  fi
+
   sed -e "/@REFIND_TF_ENTRY@/r $WORK/tf_entry.txt" \
       -e "/@REFIND_TF_ENTRY@/d" \
+      -e "$TEXTONLY_SED" \
       -e "s/@REFIND_TIMEOUT@/$REFIND_TIMEOUT/" \
       -e "s|@REFIND_DEFAULT@|$REFIND_DEFAULT|" \
       "$WORK/refind.conf.in" > "$WORK/refind.conf"
@@ -662,6 +784,68 @@ TFENTRY
     echo "   warning: no -R drivers dir, rEFInd will only read the ESP (FAT)" >&2
     echo "   warning: entry 1 (rootfs /boot/Image) needs ext4_aa64.efi" >&2
   fi
+
+  # Icons.  These are what keeps rEFInd in graphics mode: it looks for an
+  # icons/ directory next to its own binary, and without one it silently drops
+  # to text mode (configfile.html, icons_dir).  Both copies are written for the
+  # same reason the drivers are: EFI/BOOT is where the binary is, EFI/refind is
+  # where people look for it, and ~0.6 MiB twice is nothing against a 400 MiB
+  # ESP.  Only the flat *.png files and the licenses/ texts are installed - the
+  # icons README (and a .DS_Store, should one ever appear upstream) is not menu
+  # material.
+  REFIND_NINST=0
+  if [ "$REFIND_TEXTONLY" = 0 ] && [ "$REFIND_NICON" -gt 0 ]; then
+    mmd -i "$OUT" ::/EFI/BOOT/icons ::/EFI/refind/icons
+    for _f in "$REFIND_ICONS"/*; do
+      [ -f "$_f" ] || continue
+      case "$(basename "$_f")" in
+        *.png) : ;;
+        *) continue ;;
+      esac
+      _b=$(basename "$_f")
+      mcopy -o -i "$OUT" "$_f" "::/EFI/BOOT/icons/$_b" \
+        || { echo "mcopy icons/$_b failed" >&2; exit 1; }
+      mcopy -o -i "$OUT" "$_f" "::/EFI/refind/icons/$_b" \
+        || { echo "mcopy icons/$_b failed" >&2; exit 1; }
+      REFIND_NINST=$((REFIND_NINST + 1))
+    done
+    if [ -d "$REFIND_ICONS/licenses" ]; then
+      mmd -i "$OUT" ::/EFI/BOOT/icons/licenses ::/EFI/refind/icons/licenses
+      for _f in "$REFIND_ICONS"/licenses/*; do
+        [ -f "$_f" ] || continue
+        _b=$(basename "$_f")
+        mcopy -o -i "$OUT" "$_f" "::/EFI/BOOT/icons/licenses/$_b" \
+          || { echo "mcopy icons/licenses/$_b failed" >&2; exit 1; }
+        mcopy -o -i "$OUT" "$_f" "::/EFI/refind/icons/licenses/$_b" \
+          || { echo "mcopy icons/licenses/$_b failed" >&2; exit 1; }
+      done
+    fi
+    echo "   icons: $REFIND_NINST png(s) from $REFIND_ICONS"
+    echo "          -> /EFI/BOOT/icons and /EFI/refind/icons (graphics mode)"
+  elif [ "$REFIND_TEXTONLY" = 0 ]; then
+    echo "   warning: graphics mode is on but there are no icons to install -" >&2
+    echo "   warning: rEFInd will fall back to text mode by itself" >&2
+  else
+    echo "   icons: skipped, text mode requested (REFIND_TEXTONLY=1)"
+  fi
+
+  # What the payload left free.  The icons are the newest thing on this ESP and
+  # "does it still fit" is the question every added file raises.  mdir's byte
+  # counts carry thousand separators whose character depends on the locale, so
+  # the digits are glued back together instead of trusting one column.
+  _free=$(mdir -i "$OUT" ::/ 2>/dev/null | awk '/bytes free/ {
+    s = "";
+    for (i = 1; i < NF - 1; i++) s = s $i;
+    gsub(/[,. ]/, "", s);
+    print s;
+  }') || _free=""
+  case "${_free:-}" in
+    ''|*[!0-9]*) _free="" ;;
+  esac
+  if [ -n "$_free" ]; then
+    echo "   ESP free space: $_free bytes (image is ${SIZE_MB} MiB)"
+  fi
+
   echo "   default_selection: \"$REFIND_DEFAULT\", timeout ${REFIND_TIMEOUT}s"
 fi
 

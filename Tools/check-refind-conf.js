@@ -5,8 +5,13 @@
  * invariants that make it bootable are checked here instead:
  *
  *   1. the refind.conf heredoc exists and has the global tokens we rely on
- *      (timeout, default_selection, use_nvram false, textonly, scanfor,
+ *      (timeout, default_selection, use_nvram false, scanfor,
  *       scan_all_linux_kernels false, dont_scan_files ... grubaa64.efi)
+ *   1b. the display mode is the one we mean: graphics by default, with
+ *      "textonly" only when REFIND_TEXTONLY=1, and the icons/ directory -
+ *      which is what actually selects graphics mode - installed next to the
+ *      binary.  The graphics knobs that are deliberately left at their
+ *      upstream defaults (banner, resolution, icons_dir) must stay unset.
  *   2. every menuentry in it has a loader and a unique title
  *   3. the kernel command lines are verbatim copies of the GRUB ones in the
  *      same script (they must not drift: A and A1 already share this rule)
@@ -14,7 +19,8 @@
  *      (the EFI stub resolves dtb= on the kernel's own filesystem, not on the
  *       ESP - "dtb=/a3.dtb" for a rootfs kernel would never find the DTB)
  *   5. GRUB lands at EFI/grub/grubaa64.efi and rEFInd at EFI/BOOT/BOOTAA64.EFI
- *   6. both refind.conf copies and both drivers_aa64 directories are written
+ *   6. both refind.conf copies, both drivers_aa64 directories and both icons
+ *      directories are written
  *   7. none of that happens unless -r/REFIND_EFI was given: every rEFInd
  *      statement is inside "if [ -n "$REFIND" ]"
  */
@@ -56,7 +62,6 @@ const need = [
   ["timeout @REFIND_TIMEOUT@", /^timeout @REFIND_TIMEOUT@$/m],
   ["default_selection @REFIND_DEFAULT@", /^default_selection "@REFIND_DEFAULT@"$/m],
   ["use_nvram false", /^use_nvram false$/m],
-  ["textonly", /^textonly$/m],
   ["scanfor manual,...", /^scanfor\b[^\n]*\bmanual\b/m],
   ["scan_all_linux_kernels false", /^scan_all_linux_kernels false$/m],
   ["dont_scan_files ... grubaa64.efi", /^dont_scan_files\b[^\n]*grubaa64\.efi/m],
@@ -72,6 +77,63 @@ ck(
   "no leftover @...@ placeholder reaches the ESP",
   !/mcopy[^\n]*refind\.conf\.in/.test(sh)
 );
+
+// ------------------------------------------------------- 1b. graphics mode
+// The image boots into rEFInd's graphics mode (icons + graphical menu) unless
+// REFIND_TEXTONLY=1 is set, and the thing that actually switches it on is the
+// icons directory next to the binary - configfile.html, icons_dir: "if no icons
+// directory is found (either icons or one specified by icons_dir), rEFInd
+// switches to text-only mode, as if textonly had been specified".  So both
+// halves are checked here: the conditional textonly line, and the icons.
+ck("no unconditional 'textonly' line in the heredoc", !/^textonly$/m.test(refind));
+ck(
+  "the mode is a placeholder line, not a decision",
+  /^@REFIND_TEXTONLY@$/m.test(refind),
+  (refind.match(/^@REFIND_TEXTONLY@$/m) || ["not found"])[0]
+);
+ck("REFIND_TEXTONLY defaults to 0 (graphics)", /REFIND_TEXTONLY=\$\{REFIND_TEXTONLY:-0\}/.test(sh));
+
+// The switch itself: the placeholder must become a real "textonly" line only
+// when REFIND_TEXTONLY=1, and be deleted otherwise.
+const toSed = sh.match(
+  /if \[ "\$REFIND_TEXTONLY" = 1 \]; then\s*\n\s*TEXTONLY_SED='([^']*)'\s*\n\s*else\s*\n\s*TEXTONLY_SED='([^']*)'/
+);
+ck("REFIND_TEXTONLY=1 turns the placeholder into 'textonly'",
+  !!toSed && toSed[1] === "s/^@REFIND_TEXTONLY@$/textonly/",
+  toSed ? toSed[1] : "TEXTONLY_SED block not found");
+ck("the default deletes the placeholder line",
+  !!toSed && toSed[2] === "/^@REFIND_TEXTONLY@$/d",
+  toSed ? toSed[2] : "");
+ck("that sed expression is applied to refind.conf.in", /-e "\$TEXTONLY_SED"/.test(sh));
+
+// Icons: installed into both places, taken from beside the binary by default,
+// and skipped in text mode.
+ck("icons installed into ::/EFI/BOOT/icons", /::\/EFI\/BOOT\/icons\//.test(sh));
+ck("icons installed into ::/EFI/refind/icons", /::\/EFI\/refind\/icons\//.test(sh));
+ck("the default icon source is the directory beside the rEFInd binary",
+  /_refind_dir=\$\(dirname "\$REFIND"\)/.test(sh) && /-d "\$_refind_dir\/icons"/.test(sh));
+ck("REFIND_ICONS can be overridden from the environment",
+  /REFIND_ICONS=\$\{REFIND_ICONS:-\}/.test(sh));
+ck("both icon directories are created before copying",
+  /mmd -i "\$OUT" ::\/EFI\/BOOT\/icons ::\/EFI\/refind\/icons/.test(sh));
+ck("the icon copy only runs in graphics mode",
+  /if \[ "\$REFIND_TEXTONLY" = 0 \] && \[ "\$REFIND_NICON" -gt 0 \]; then/.test(sh));
+ck("only *.png and licenses/ are installed, not the icons README",
+  /\*\.png\) : ;;/.test(sh) && /"\$REFIND_ICONS"\/licenses\/\*/.test(sh));
+ck("an icon set over 5 MiB is reported", /5242880/.test(sh));
+
+// Graphics knobs we deliberately do NOT set (each would be a file that is not
+// shipped, or a mode the panel may not support):
+ck("no banner is set (rEFInd's built-in one is used)", !/^banner\s+\S/m.test(refind));
+ck("no banner_scale is set", !/^banner_scale\s+\S/m.test(refind));
+ck("no resolution is forced (the firmware's GOP mode is kept)", !/^resolution\s+\S/m.test(refind));
+ck("no icons_dir override (the default 'icons' is what is installed)", !/^icons_dir\s+\S/m.test(refind));
+ck("no theme is set (no themes/ are shipped)", !/^theme\s+\S/m.test(refind));
+// use_graphics_for is left commented out, but the knob and its trade-off are
+// documented in the file so nobody has to rediscover it.
+ck("use_graphics_for is documented and left commented out",
+  /^#use_graphics_for \+linux$/m.test(refind));
+ck("timeout is a global option in both modes (unchanged)", /^timeout @REFIND_TIMEOUT@$/m.test(refind));
 
 // ------------------------------------------------------- 2. entries parse
 const entries = [];
@@ -192,6 +254,8 @@ const layout = [
   ["refind.conf written to EFI/refind", /mcopy[^\n]*refind\.conf"[^\n]*::\/EFI\/refind\/refind\.conf/],
   ["drivers copied to EFI/BOOT/drivers_aa64", /::\/EFI\/BOOT\/drivers_aa64\//],
   ["drivers copied to EFI/refind/drivers_aa64", /::\/EFI\/refind\/drivers_aa64\//],
+  ["icons copied to EFI/BOOT/icons", /::\/EFI\/BOOT\/icons\//],
+  ["icons copied to EFI/refind/icons", /::\/EFI\/refind\/icons\//],
 ];
 for (const [what, re] of layout) ck(what, re.test(sh));
 
@@ -215,6 +279,7 @@ ck("the guard closes before '== done =='", guardIdx >= 0 && guardEnd > guardIdx)
 if (guardIdx >= 0 && guardEnd > guardIdx) {
   const block = sh.slice(guardIdx, guardEnd);
   ck("drivers_aa64 handling is inside the guard", block.includes("drivers_aa64"));
+  ck("icons handling is inside the guard", block.includes("::/EFI/BOOT/icons/"));
   ck("refind.conf heredoc is inside the guard", block.includes("REFINDCONF"));
 }
 

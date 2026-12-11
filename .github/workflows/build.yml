@@ -549,7 +549,9 @@ jobs:
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
-      # the script. 258 KB + 174 KB of drivers, one request each.
+      # the script. 258 KB binary + 174 KB of drivers + 625 KB icons (the icons
+      # are what puts rEFInd in graphics mode - no icons directory, no icons
+      # menu). One request per file: 1 + 6 + 81, no API calls for the icons.
       - name: Fetch aarch64 rEFInd for the esp-refind.img variant
         run: REFIND_FETCH_DRIVERS=1 sh Tools/fetch-refind.sh
 

@@ -9,6 +9,9 @@
 #                           exists, so the rootfs-kernel entry can read ext4)
 #   -o esp-refind.img      (only when the caller did not pass -o)
 #
+# Graphics mode (icons + graphical menu) is what the image does by default, like
+# upstream rEFInd; REFIND_TEXTONLY=1 builds the old text-only variant.
+#
 # The plain esp-dvd.img is produced by Tools/fetch-debian-dvd-esp.sh without
 # this wrapper and is not affected by anything in this file: mkesp.sh only
 # touches the image differently when -r is given.
@@ -20,6 +23,10 @@
 #
 #   # original GRUB menu as the default instead of the direct kernel entry:
 #   REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3 Tools/mkesp-refind.sh -g ...
+#
+#   # old text-only menu instead of the graphics one (icons + graphical menu is
+#   # the default now; see docs/refind.md 3.1 for the risk and the way back):
+#   REFIND_TEXTONLY=1 Tools/mkesp-refind.sh -g ...
 set -eu
 
 SELF=$(cd "$(dirname "$0")" && pwd)
@@ -49,6 +56,24 @@ fi
 
 echo "== rEFInd variant: $REFIND_EFI =="
 if [ -n "${REFIND_DRIVERS:-}" ]; then echo "   drivers: $REFIND_DRIVERS"; fi
+
+# Graphics mode is the default from here on, and the icons are what selects it
+# (rEFInd falls back to text mode without an icons/ directory next to its
+# binary).  Tools/mkesp.sh derives the directory from the -r path, so this only
+# reports which one that will be - and says so when there is none, because the
+# resulting image would then be the old text-only one without anyone asking.
+REFIND_ICONS_SHOWN=${REFIND_ICONS:-}
+if [ -z "$REFIND_ICONS_SHOWN" ] && [ -d "$(dirname "$REFIND_EFI")/icons" ]; then
+  REFIND_ICONS_SHOWN=$(dirname "$REFIND_EFI")/icons
+fi
+if [ "${REFIND_TEXTONLY:-0}" = "1" ]; then
+  echo "   display mode: TEXT (REFIND_TEXTONLY=1), no icons installed"
+elif [ -n "$REFIND_ICONS_SHOWN" ]; then
+  echo "   display mode: GRAPHICS, icons: $REFIND_ICONS_SHOWN"
+else
+  echo "   display mode: GRAPHICS requested but no icons/ next to the binary -"
+  echo "   rEFInd will fall back to text mode (run Tools/fetch-refind.sh)"
+fi
 
 if [ -n "${REFIND_DRIVERS:-}" ]; then
   exec sh "$SELF/mkesp.sh" -r "$REFIND_EFI" -R "$REFIND_DRIVERS" "$@"

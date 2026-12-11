@@ -23,6 +23,16 @@ command -v mdir >/dev/null 2>&1 || { echo "mtools missing (apt install mtools)" 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# Graphics mode is what the image does by default, and REFIND_TEXTONLY=1 is the
+# documented way back to text mode.  The build has to be checked against what
+# was asked for, otherwise this script would bless an image whose behaviour is
+# not the one the builder wanted - and on a phone with no serial console that
+# difference is "a menu" versus "a menu with icons".
+case "${REFIND_TEXTONLY:-0}" in
+  1|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]) TEXTONLY=1 ;;
+  *)                                        TEXTONLY=0 ;;
+esac
+
 fail=0
 ok()   { echo "  OK   $*"; }
 bad()  { fail=$((fail + 1)); echo "  FAIL $*"; }
@@ -106,6 +116,19 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
     grep -q '^default_selection' "$f" \
       && ok "  it has a default_selection" || bad "  no default_selection"
     if grep -q '@REFIND_' "$f"; then bad "  unsubstituted @REFIND_...@ placeholder left in it"; fi
+    # Display mode: graphics means NO "textonly" line, text mode means it is
+    # there.  "textonly 0" would also be graphics, but nothing here writes that.
+    if [ "$TEXTONLY" = "1" ]; then
+      grep -q '^textonly' "$f" \
+        && ok "  textonly is set (built with REFIND_TEXTONLY=1)" \
+        || bad "  REFIND_TEXTONLY=1 was requested but $p has no textonly line"
+    else
+      if grep -q '^textonly' "$f"; then
+        bad "  $p forces text mode (textonly), but graphics mode was requested"
+      else
+        ok "  no textonly line, so the mode is graphics"
+      fi
+    fi
   else
     bad "$p missing"
   fi
@@ -150,6 +173,52 @@ if [ "$ndrv" -ge 1 ]; then
     || bad "  no ext4_aa64.efi: refind.conf entry 1 (rootfs /boot/Image) cannot read ext4 and the default boot fails"
 else
   bad "no filesystem drivers in \\EFI\\BOOT\\drivers_aa64 (only FAT is readable)"
+fi
+
+# 6. icons: what actually selects graphics mode ---------------------------
+# Not decoration.  configfile.html (icons_dir): "if no icons directory is found
+# (either icons or one specified by icons_dir), rEFInd switches to text-only
+# mode, as if textonly had been specified."  So a missing or empty icons/ makes
+# this image silently behave like the old text-only one, which is exactly the
+# regression this section exists to catch.
+if [ "$TEXTONLY" = "1" ]; then
+  echo "  SKIP  icons: REFIND_TEXTONLY=1, a text-only image ships none on purpose"
+else
+  for d in /EFI/BOOT/icons /EFI/refind/icons; do
+    if mdir -i "$IMG" "::$d" >"$WORK/icons.lst" 2>/dev/null; then
+      n=$(grep -c '\.png' "$WORK/icons.lst" || true)
+      n=${n:-0}
+      # Informational only: the byte total is parsed out of mdir's listing, whose
+      # column layout depends on the mtools version, so a surprise there must not
+      # fail the build.
+      tot=$(awk '/\.png/ {s += $2} END {printf "%d", s + 0}' "$WORK/icons.lst" 2>/dev/null || true)
+      if [ "$n" -ge 10 ]; then
+        ok "$d has $n icons (~${tot:-?} bytes)"
+      else
+        bad "$d has only $n icon(s) - rEFInd will fall back to text mode"
+      fi
+    else
+      bad "$d missing - without an icons directory rEFInd runs in text mode"
+    fi
+  done
+  # One PNG in full: the FAT copy must still be a real PNG, not a truncated
+  # file or a 0-byte entry (mcopy into a nearly full image is the way that
+  # would happen, and it is the payload that grew last).
+  if get /EFI/BOOT/icons/os_linux.png "$WORK/icons_linux.png"; then
+    sig=$(od -An -tx1 -N8 "$WORK/icons_linux.png" | tr -d ' \n')
+    [ "$sig" = "89504e470d0a1a0a" ] \
+      && ok "  os_linux.png is a PNG ($(size_of "$WORK/icons_linux.png") bytes)" \
+      || bad "  os_linux.png is not a PNG (first bytes: '$sig')"
+  else
+    bad "/EFI/BOOT/icons/os_linux.png missing (Linux entries would show the default tag)"
+  fi
+  for i in os_unknown.png vol_internal.png func_shutdown.png; do
+    if get "/EFI/BOOT/icons/$i" "$WORK/icons_$i"; then
+      ok "  $i present ($(size_of "$WORK/icons_$i") bytes)"
+    else
+      bad "  $i missing from /EFI/BOOT/icons"
+    fi
+  done
 fi
 
 echo
