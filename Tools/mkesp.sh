@@ -857,14 +857,19 @@ REFINDCONF
   # the entry is several lines and a s||| replacement would have to escape them.
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
-menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
-    # No icon line here on purpose. rEFInd resolves "icon" against the volume the
-    # entry names, and this one names the card - which has no EFI/BOOT/icons. With
-    # the line present the entry failed with "Invalid loader file"; without it the
-    # same entry boots. The default icon is what this entry had when it last worked.
+menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+}
+
+# Same root filesystem, different kernel: the released image the ESP carries. This is
+# the pair that always works, because it reads nothing but the ESP.
+menuentry "4) Alpine: kernel from the ESP, root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
+    loader \a3-Image
+    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
 TFENTRY
     echo "   microSD entry: enabled, root=$REFIND_TF_VOLUME"
