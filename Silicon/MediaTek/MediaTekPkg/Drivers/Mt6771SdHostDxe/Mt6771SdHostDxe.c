@@ -1780,8 +1780,13 @@ SdPublishBlockIo (
   mSdBlkMedia.MediaPresent                 = TRUE;
   mSdBlkMedia.LogicalPartition             = FALSE;
   mSdBlkMedia.WriteCaching                 = FALSE;
+  //
+  // EDK2's EFI_BLOCK_IO_MEDIA has no WriteProtected member (the UEFI spec's
+  // BLOCK_IO_MEDIA does not have one either): write protection is expressed
+  // through ReadOnly, and A3SdBlkWriteBlocks() also returns
+  // EFI_WRITE_PROTECTED by itself for as long as the CSD says so.
+  //
   mSdBlkMedia.ReadOnly                     = mSd.WriteProtected;
-  mSdBlkMedia.WriteProtected               = mSd.WriteProtected;
   mSdBlkMedia.BlockSize                    = MT6771_SD_BLOCK_SIZE;
   mSdBlkMedia.IoAlign                      = 0;
   mSdBlkMedia.LastBlock                    = (EFI_LBA)(mSd.SectorCount - 1);
