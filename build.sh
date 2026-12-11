@@ -100,11 +100,12 @@ python3 Patches/apply_edk2_mtk_patches.py
 make -C Common/edk2/BaseTools
 
 # Main build
-# Extra defines go through to stuart, which hands them to the EDK2 build as -D.
+# stuart has no -D of its own, so PlatformBuild.py takes --define and turns each
+# pair into BLD_*_<name>, which the EDK2 build reads as -D <name>=<value>.
 # The ${X[@]+"${X[@]}"} form keeps bash from tripping over an empty array under set -u.
 DEF_ARGS=()
 for d in ${DEFINES[@]+"${DEFINES[@]}"}; do
-    DEF_ARGS+=("-D" "$d")
+    DEF_ARGS+=("--define" "$d")
     echo "define: $d"
 done
 python3 "$PLATFORM_SCRIPT" "TARGET=$TARGET" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"}
