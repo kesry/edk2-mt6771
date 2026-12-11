@@ -581,6 +581,20 @@ if [ -n "$REFIND" ]; then
 
 # Seconds before the default entry is booted.  Set 0 to stop and wait forever,
 # or a small number to make unattended boots reach the default faster.
+# Icons big enough to see, and no second row. rEFInd puts its tools - shell,
+# about, reboot, shutdown and friends - in a row under the operating systems
+# (refind.conf-sample calls it "the function icons in the second row"). On a screen
+# this narrow that row also competes for the same horizontal space, pushing the OS
+# entries onto a second line of their own. The sample documents the way out: a
+# showtools line with no options disables tool scanning entirely, so the menu is a
+# single row of operating systems and nothing else.
+showtools
+
+# 200 keeps four icons inside the 1088-pixel logical width with room for their
+# gaps; 256 would push them onto a second row, which is exactly what we are
+# avoiding. The two brand icons are 256x256 so they stay sharp when scaled.
+big_icon_size 200
+
 timeout @REFIND_TIMEOUT@
 
 # Which entry is preselected/hit on timeout: any unique substring of its title.
@@ -666,7 +680,7 @@ dont_scan_files + grubaa64.efi
 #    rebuilds because the partition table is fixed by docs/porting.md.
 # ---------------------------------------------------------------------------
 menuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
-    icon os_linux.png
+    icon os_fnos.png
     volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
@@ -710,7 +724,7 @@ REFINDCONF
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
 menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
-    icon os_unknown.png
+    icon os_alpine.png
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
@@ -811,6 +825,20 @@ TFENTRY
         || { echo "mcopy icons/$_b failed" >&2; exit 1; }
       mcopy -o -i "$OUT" "$_f" "::/EFI/refind/icons/$_b" \
         || { echo "mcopy icons/$_b failed" >&2; exit 1; }
+      REFIND_NINST=$((REFIND_NINST + 1))
+    done
+    # Our own branding for the two systems on this board. rEFInd has no Alpine
+    # icon and nothing resembling fnOS, so these are generated from each project's
+    # logo (fnOS: the horn mark with the Chinese wordmark cropped off; Alpine: the
+    # hexagon with the wordmark cropped off), 256x256 with a transparent
+    # background so they stay sharp at big_icon_size.
+    for _f in "$(dirname "$0")/assets/refind"/*.png; do
+      [ -f "$_f" ] || continue
+      _b=$(basename "$_f")
+      mcopy -o -i "$OUT" "$_f" "::/EFI/BOOT/icons/$_b" \
+        || { echo "mcopy brand icon $_b failed" >&2; exit 1; }
+      mcopy -o -i "$OUT" "$_f" "::/EFI/refind/icons/$_b" \
+        || { echo "mcopy brand icon $_b failed" >&2; exit 1; }
       REFIND_NINST=$((REFIND_NINST + 1))
     done
     if [ -d "$REFIND_ICONS/licenses" ]; then
