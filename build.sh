@@ -20,6 +20,10 @@ usage() {
     exit 1
 }
 
+# Build defines collected by -D. Declared before the parse loop: an assignment
+# after it would wipe what the loop just collected.
+DEFINES=()
+
 # Parse arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -70,7 +74,6 @@ if [[ -z "$VENDOR_PKG" ]]; then
 fi
 
 
-DEFINES=()
 PLATFORM_SCRIPT="Platform/${VENDOR_PKG}/PlatformBuild.py"
 
 # Setup
