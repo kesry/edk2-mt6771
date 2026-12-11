@@ -20,6 +20,9 @@ EFI/BOOT/BOOTAA64.EFI  =  rEFInd
    │           <内核所在卷>/boot/a3.dtb
    ├─→ ESP 的 /a3-Image + options "dtb=a3.dtb …"                          ← 回退路径
    │       └─→ 内核从 ESP 根读 /a3.dtb（只读 FAT，无驱动依赖）
+   ├─→ /EFI/tools/A3Reboot.efi  /  /EFI/tools/A3Shutdown.efi              ← 重启 / 关机，
+   │       └─→ 各自一次 ResetSystem(EfiResetCold/EfiResetShutdown)          作为普通条目
+   │           即 PSCI SYSTEM_RESET / SYSTEM_OFF（见 3.2）                  和系统条目同一排
    └─→ /EFI/grub/grubaa64.efi                                             ← 备用，原 GRUB 菜单
            └─→ A / A1 / B / C / D / E / F / G
 ```
@@ -46,6 +49,7 @@ EFI/BOOT/BOOTAA64.EFI  =  rEFInd
 | grub.cfg | ESP | `/boot/grub/grub.cfg`、`/EFI/debian/grub.cfg`、`/grub.cfg` | `mkesp.sh` 三份同一内容 |
 | **图标集**（图形模式）| ESP | **`/EFI/BOOT/icons/*.png`** + `/EFI/refind/icons/*.png`（各 76 个，含 `licenses/`）| `mkesp.sh`，源来自 `Tools/fetch-refind.sh` |
 | 文件系统驱动 | ESP | `/EFI/{BOOT,refind}/drivers_aa64/*.efi` | `mkesp.sh -R`，见第 4 节 |
+| **重启 / 关机应用** | ESP | **`/EFI/tools/A3Reboot.efi`**、**`/EFI/tools/A3Shutdown.efi`** | `mkesp.sh -r` + `A3_TOOLS_DIR`，见 3.2 |
 
 > ⚠️ 这张表是修正过的：`mkesp.sh` 只**建**了 `/boot` 目录放 `grub.cfg`，
 > 它从来**没有**往 ESP 上写过 `/boot/Image`。ESP 上的内核是 `/a3-Image`，
@@ -59,30 +63,49 @@ EFI/BOOT/BOOTAA64.EFI  =  rEFInd
 
 ```conf
 timeout 10                          # REFIND_TIMEOUT 可覆盖；两种模式下都生效
-default_selection "A3 fnOS"         # REFIND_DEFAULT 可覆盖；改 "GRUB" 可退成 GRUB 优先
+default_selection "1) fnOS"         # REFIND_DEFAULT 可覆盖
 use_nvram false                     # 不写 NVRAM
                                     # 默认图形模式：没有 textonly 行（见 3.1）
 #use_graphics_for +linux            # 注释掉的开关，见 3.1
+showtools                           # 不带参数 = 关掉第二排工具图标（见 3.2）
 scanfor manual,internal,external,optical
 scan_all_linux_kernels false        # 不把 ESP 上装机器 /Image 列进来
-dont_scan_files + grubaa64.efi      # GRUB 只由下面的显式条目提供，避免重复项
+dont_scan_files + grubaa64.efi      # GRUB 只由显式条目提供，避免重复项
 
 # 1) 主路径：rootfs 的 /boot/Image，等价于 GRUB 菜单 A
-menuentry "A3 fnOS: kernel from the rootfs /boot (same as GRUB entry A)" {
+menuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
+    icon /EFI/BOOT/icons/os_fnos.png
     volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD      # p44 的 GPT 分区 GUID
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-… …"
 }
 
 # 2) 回退：ESP 上的发布版内核，只读 FAT，最稳
-menuentry "A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)" {
+menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
+    icon /EFI/BOOT/icons/os_fnos_backup.png
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-… …"
 }
 
-# 3) 原来的 GRUB 菜单
-menuentry "GRUB: original menu (A/A1/B/C/D/E/F/G)" {
-    loader \EFI\grub\grubaa64.efi
+# 3) 已移除：GRUB 条目（GRUB 仍在 ESP 上，见 3.2 末尾与 mkesp.sh 里的注释）
+
+# 4) microSD 上的 root（只在 REFIND_TF_VOLUME 给出时是真条目，否则是注释模板）
+menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
+    volume 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
+    loader \boot\Image
+    options "…"
+}
+
+# 5) 6) 重启 / 关机 —— 普通条目，不是 rEFInd 的工具图标（见 3.2）
+menuentry "5) Reboot" {
+    icon /EFI/BOOT/icons/func_reset.png
+    loader \EFI\tools\A3Reboot.efi
+}
+
+menuentry "6) Shut down" {
+    icon /EFI/BOOT/icons/func_shutdown.png
+    loader \EFI\tools\A3Shutdown.efi
 }
 ```
 
@@ -195,7 +218,73 @@ rm -rf /mnt/esp/EFI/BOOT/icons /mnt/esp/EFI/refind/icons  # 第二道保险
 microSD 那条路（原来的 D 条目）仍然走 GRUB：rEFInd 的 `volume` 只能按
 文件系统标签 / 分区标签 / 分区 GUID 认卷，而 TF 卡的分区 GUID 要插上卡格式化
 之后才知道，无法在构建镜像时写死。`refind.conf` 里留了一个注释掉的模板，
-要手工填 `volume` 才能用。
+要手工填 `volume` 才能用。（CI 构建时用 `REFIND_TF_VOLUME` 给出 CI 自带卡的分区
+GUID，那种情况下它是真条目 —— 所以 `check-refind-conf.js` 数的是
+「4 个 `menuentry` + 1 个 microSD 占位符 = 5」。）
+
+### 3.2 重启 / 关机为什么是「独立 EFI 应用」，不是 rEFInd 的工具
+
+**问题**：rEFInd 自带的 `reboot` / `shutdown` 是**工具（tools）**，它画在菜单的
+**第二排**（`refind.conf-sample` 原话："the function icons in the second row"）。
+在排与排之间移动靠 `Up/Down`。这块板子只有三个键 —— 音量加、音量减、电源 ——
+而固件的键盘驱动把音量键映射成 **`Left/Right`**
+（`Silicon/MediaTek/MediaTekPkg/Library/KeypadDeviceImplLib`，经
+`GenericKeypadDeviceDxe` + `KeypadDxe` 提供 `SimpleTextIn`），`Left/Right` 只在
+**同一排内**移动。所以第二排工具行**根本走不到**，`reboot` / `shutdown` 也就点不到。
+`refind.conf` 里因此直接写了不带参数的 `showtools` —— 工具行整排关掉，而不是画一排
+谁也选不中的图标。
+
+**办法**：rEFInd 的 `menuentry` + `loader` 不只认内核，它 `LoadImage`+`StartImage`
+任何 EFI 程序。于是把两个操作各做成一个**独立的 EFI 应用**，它们就成了**普通条目**，
+和系统条目在**同一排**里 —— 音量键一路 `Left/Right` 就能走完全部选项，不需要任何
+「换行」的键。
+
+| 项 | 值 |
+|---|---|
+| 源码 | `Silicon/MediaTek/MediaTekPkg/Applications/A3Reboot/`、`.../A3Shutdown/`（各一个 `.c` + 一个 `MODULE_TYPE = UEFI_APPLICATION` 的 `.inf`） |
+| 做什么 | 各自**只有一次运行时服务调用**：`gRT->ResetSystem(EfiResetCold, …)` / `(EfiResetShutdown, …)` |
+| 背后是啥 | 本平台的 `ResetSystemLib` 是 `ArmSmcPsciResetSystemLib`（`MediaTekCommonDsc.inc`），即 PSCI `SYSTEM_RESET` / `SYSTEM_OFF` —— 和 GRUB 菜单 F) `reboot` / G) `halt` 走的是同一条路 |
+| 怎么被编译 | `Platform/OPPO/A3Pkg/a3.dsc` 的 `[Components.common]` 无条件列出两个 INF（普通 `./build.sh` 就会产出 `.efi`） |
+| 为什么不进固件 | **故意不写进 `a3.fdf` 的 FV**：固件里没有任何东西会启动它们，放进去只是白占 flash。因此 `.efi` 只存在于构建树里，由 CI 取出来 |
+| 怎么上 ESP | `Tools/mkesp.sh -r` 把它们拷到 `\EFI\tools\`，并在 `refind.conf` 末尾写 5) / 6) 两个条目。输入目录由环境变量 **`A3_TOOLS_DIR`** 给出；缺文件时 `mkesp.sh` **直接报错退出**，不会写出「指向不存在文件的条目」 |
+| 图标 | `func_reset.png`（rEFInd 的「重启」图标；**0.14.2 的图标集里没有 `func_reboot.png`**，`Tools/fetch-refind.sh` 的固定清单里只有 about/bootorder/csr_rotate/exit/firmware/hidden/install/**reset**/shutdown）和 `func_shutdown.png` |
+| 图标大小 | 它们是**第一排**条目，所以按 `big_icon_size`（默认 128×128）画；只有第二排工具才是 48×48（`configfile.html`）。不需要额外指定尺寸，写 `icon` 只是指定文件名 |
+
+为什么放在 `\EFI\tools\`：`scanfor` 里有 `internal`，rEFInd 会扫 ESP 上的 `.efi`
+当作可启动程序 —— 这两个文件若放在别处，就会**多出两个自动生成的重复条目**（名字还是
+通用的 "boot loader" 一类）。rEFInd 自己把 `EFI\tools` 排除在这个扫描之外：
+`refind/scan.c:1136` 遍历 `EFI` 目录时 `if (MyStriCmp(EfiDirEntry->FileName, L"tools") …) continue;`
+（注释：*doesn't contain boot loaders or is scanned later*）。"scanned later" 指的是
+`FindTool()`：它只在 `showtools` 点名要某个工具时才去这个目录找，而这里的 `showtools`
+**不带参数 = 一个工具都不要**。净效果：菜单里就只有 5) / 6) 这两个显式条目，没有重复项。
+
+**代价 / 风险**（如实写）：
+
+- 关机是否**真的断电**取决于厂商固件那半边（PSCI `SYSTEM_OFF` 的实现）。如果它只是
+  halt，屏幕会黑、机器还在通电，长按电源键收尾 —— 与 GRUB 的 G) 条目完全同样的行为，
+  不是这次改动带来的新风险。
+- ESP 镜像的构建从此**需要这两个 `.efi`**：CI 里 `esp` job 因此加了 `needs: build`
+  （只为了取这两个几 KiB 的文件；在 esp job 里重跑一遍 EDK2 构建要多花整套工具链的
+  时间）。本地构建 `esp-refind.img` 时同样要给 `A3_TOOLS_DIR`：
+
+  ```sh
+  ./build.sh -t RELEASE OPPO/A3Pkg
+  mkdir -p /tmp/a3-power
+  # 构建树里每个应用一个目录，最后一级字面上就是 DEBUG（RELEASE 构建也一样）
+  find Build/a3 -name 'A3Reboot.efi'   -exec cp -v {} /tmp/a3-power/ \;
+  find Build/a3 -name 'A3Shutdown.efi' -exec cp -v {} /tmp/a3-power/ \;
+  A3_TOOLS_DIR=/tmp/a3-power Tools/mkesp-refind.sh -g grubaa64.efi -k vmlinuz …
+  ```
+
+- **一个必须知道的副作用**：`esp` job 加上 `needs: build` 之后，固件构建失败时 ESP
+  镜像（`esp-dvd-*.img` / `esp-refind-*.img`）也不会再产出 —— 改动前这两条线是并行的。
+  这是为了这两个几 KiB 的文件付的代价；如果哪天不能接受，替代方案是单独开一个小 job
+  只编这两个应用（仍要装 stubs + BaseTools + clang 交叉工具链，省不了多少），或者在
+  esp job 里也跑一次 `./build.sh`（最慢）。三种方案都记在这里，方便以后重新评估。
+
+- `check-refind-conf.js`（静态）与 `check-refind-esp.sh`（读镜像）都盯着这两条：
+  条目标题、`loader` 指向、图标文件名、ESP 上文件存在且是 **aarch64 PE**
+  （用脚本里已有的 `machine_of`），以及镜像里 `menuentry` 数量 ≥ 4。
 
 ## 4. aarch64 文件系统驱动
 
@@ -319,9 +408,12 @@ rEFInd 自己的 `refind.conf-sample` 就写明：
 
 ```sh
 # 1) 刷 esp-refind.img 后开机，先看 rEFInd 菜单出不出来（出来了 = 二进制/路径正确）
-#    菜单应该是三条：A3 fnOS / A3 ESP kernel / GRUB original menu
-#    默认图形模式：顶部有 banner，三条各带图标（Linux 企鹅 / ESP 硬盘 / GRUB），
-#    下面一排工具图标。**看不到图标 = 退回了文本模式**，先查 ESP 上
+#    菜单应该是五条、并且在**同一排**：
+#      1) fnOS / 2) ESP rollback / 4) Alpine(microSD) / 5) Reboot / 6) Shut down
+#    音量加/减 = Left/Right，一路能走完全部五条 —— 这正是 3.2 的全部目的。
+#    第二排工具图标应该是**空的**（refind.conf 里 showtools 不带参数）。
+#    默认图形模式：顶部有 banner，每条各带大图标（企鹅 / 硬盘 / Alpine / 重启 / 关机）。
+#    **看不到图标 = 退回了文本模式**，先查 ESP 上
 #    /EFI/BOOT/icons 是否存在（Tools/check-refind-esp.sh 会检查）
 # 2) 串口或屏幕上确认 DTB 是内核从命令行拿的：
 #      应该出现   Using DTB from command line
@@ -330,8 +422,12 @@ rEFInd 自己的 `refind.conf-sample` 就写明：
 cat /proc/cmdline                       # 应含 dtb=boot/a3.dtb（rootfs 条目）
 ls -l /proc/device-tree/compatible      # 有内容 = DTB 真的生效了
 head -c 200 /proc/device-tree/compatible
-# 4) 重启，选 "GRUB: original menu" → 确认原菜单 A/A1/B/C/D/E/F/G 都在，A 能启动
-# 5) microSD 仍走 GRUB 的 D) 条目
+# 4) 试 5) Reboot：机器应立刻冷重启（等价于 GRUB 的 F) reboot）。
+#    试 6) Shut down：应断电（PSCI SYSTEM_OFF）。只黑屏不断电 = 厂商固件把它做成了
+#    halt，长按电源键收尾即可 —— 与 GRUB 的 G) 完全相同，见 3.2 的风险一节。
+#    两条都要在**不进任何系统**的情况下试，那才是它们存在的意义。
+# 5) microSD 条目（4)）需要 REFIND_TF_VOLUME 与卡上分区 GUID 一致；对不上时它会
+#    报 "Invalid loader file"，此时仍可以进系统用 GRUB 的 D) 条目启动 TF 卡。
 # 6) 显示模式回退演练（可选但建议做一次）：
 #      在 ESP 的 refind.conf 里加一行 textonly 重启 → 应该回到旧的纯文本菜单；
 #      去掉该行再重启 → 图标回来。确认回退路径真的能用，而不是相信自己记住了。

@@ -15,6 +15,10 @@
 #   /EFI/refind/refind.conf      identical copy, for people who expect it there
 #   /EFI/{BOOT,refind}/drivers_aa64/*.efi   optional filesystem drivers
 #   /EFI/{BOOT,refind}/icons/*              the icon set (graphics mode)
+#   /EFI/tools/A3Reboot.efi                 reboot, as an ordinary menu entry
+#   /EFI/tools/A3Shutdown.efi               power off, as an ordinary menu entry
+#                                          (both built from this tree, see
+#                                           A3_TOOLS_DIR below and docs/refind.md)
 # Everything else (grub.cfg in its three places, a3.dtb, a3-Image, a3-menu.cfg)
 # is byte-for-byte what the default mode writes: the GRUB menu is unchanged,
 # rEFInd is only a new menu in front of it.  See docs/boot-flow.md.
@@ -71,6 +75,20 @@ REFIND_ICONS=${REFIND_ICONS:-}
 # enumerates first as mmcblk0, the microSD one as mmcblk1); a PARTUUID would be
 # more durable but this card is partitioned msdos, so it has none worth using.
 REFIND_TF_VOLUME=${REFIND_TF_VOLUME:-}
+# Directory holding the two power applications, A3Reboot.efi and A3Shutdown.efi
+# (a flat directory, both file names spelled exactly like that).  They are
+# ordinary rEFInd menu entries - not the unreachable tool row, see the header -
+# and they are NOT in the firmware volume (a3.fdf), so this script is their only
+# route onto anything.  Build them, then point this at a directory containing
+# both files:
+#   ./build.sh -t RELEASE OPPO/A3Pkg
+#   # they land in the build tree, one per application:
+#   #   Build/a3/RELEASE_CLANG38/AARCH64/MediaTekPkg/Applications/A3Reboot/
+#   #     A3Reboot/DEBUG/A3Reboot.efi          (same shape for A3Shutdown)
+#   # and the CI takes them from there, see .github/workflows/build.yml.
+#   #   A3_TOOLS_DIR=/tmp/a3-power Tools/mkesp-refind.sh ...
+# Unused by the plain GRUB image (no -r), where nothing refers to them.
+A3_TOOLS_DIR=${A3_TOOLS_DIR:-}
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-A a3-Image] [-B a3.dtb] [-s sizeMB] [-r refind_aa64.efi [-R drivers_aa64_dir]]" >&2; exit 1; }
 while getopts "o:k:i:g:H:O:S:M:d:A:B:s:r:R:" opt; do
@@ -183,6 +201,32 @@ if [ -n "$REFIND" ]; then
       echo "   note: image budgeted for; both copies (EFI/BOOT/icons +" >&2
       echo "   note: EFI/refind/icons) cost twice that on the ESP" >&2
     fi
+  fi
+
+  # The two power applications.  Checked here, before a single byte is written,
+  # for the same reason the icons are: a menu entry whose loader does not exist
+  # is worse than a build failure.  rEFInd prints "Invalid loader file" for it
+  # and, on a phone whose only way out is a power cycle, the user then cannot even
+  # reboot from the menu - which is exactly what these two entries are for.
+  #
+  # They cannot be defaulted or found automatically: they are UEFI_APPLICATIONs
+  # built from this tree (a3.dsc [Components]) and deliberately kept OUT of the
+  # firmware volume (a3.fdf), so the only copies live in the build tree.  The
+  # error message therefore spells out where they come from instead of guessing.
+  _missing_tools=""
+  for _a in A3Reboot A3Shutdown; do
+    [ -f "$A3_TOOLS_DIR/$_a.efi" ] || _missing_tools="$_missing_tools $_a.efi"
+  done
+  if [ -n "$_missing_tools" ]; then
+    echo "ERROR: rEFInd menu entries 5/6 need$_missing_tools, not found in" >&2
+    echo "       '${A3_TOOLS_DIR:-<A3_TOOLS_DIR is unset>}'" >&2
+    echo "       Build them first - a3.dsc [Components] builds both, a3.fdf keeps" >&2
+    echo "       them out of the firmware volume:" >&2
+    echo "         ./build.sh -t RELEASE OPPO/A3Pkg" >&2
+    echo "       then set A3_TOOLS_DIR to a directory holding A3Reboot.efi and" >&2
+    echo "       A3Shutdown.efi (normally copied out of" >&2
+    echo "         Build/a3/RELEASE_CLANG38/AARCH64/MediaTekPkg/Applications/)" >&2
+    exit 1
   fi
 fi
 
@@ -551,6 +595,29 @@ if [ -n "$REFIND" ]; then
   echo "   /EFI/BOOT/BOOTAA64.EFI = rEFInd ($(wc -c <"$REFIND" | tr -d ' ') bytes)"
   echo "   /EFI/grub/grubaa64.efi = the original GRUB (chainloaded from rEFInd)"
 
+  # The restart / shut down applications, as loaders for menu entries 5 and 6.
+  #
+  # A directory of their own (EFI/tools) on purpose: "scanfor" has "internal", so
+  # rEFInd scans the ESP for bootable .efi files and would otherwise turn these
+  # two into *additional*, duplicate menu entries with generic names.  EFI/tools
+  # is exempt from that scan in rEFInd itself - refind/scan.c:1136, the loop over
+  # the EFI directory: "if (MyStriCmp(EfiDirEntry->FileName, L"tools") ||
+  # EfiDirEntry->FileName[0] == '.') continue; // skip this, doesn't contain boot
+  # loaders or is scanned later".  "Scanned later" means FindTool(), which looks
+  # there only for the tools that refind.conf asks for with "showtools" - and
+  # this file says a bare "showtools", i.e. no tools at all.  Net effect: exactly
+  # two entries, the two written at the end of refind.conf, and nothing else.
+  #
+  # -o because the FAT image is built once and every one of these mcopy calls is
+  # a second write into an existing file if the script is re-run against the same
+  # image; without it mcopy dies with no message (same trap as the kernel copy).
+  mmd -i "$OUT" ::/EFI/tools
+  for _a in A3Reboot A3Shutdown; do
+    mcopy -o -i "$OUT" "$A3_TOOLS_DIR/$_a.efi" "::/EFI/tools/$_a.efi" \
+      || { echo "mcopy $_a.efi failed" >&2; exit 1; }
+    echo "   /EFI/tools/$_a.efi ($(wc -c <"$A3_TOOLS_DIR/$_a.efi" | tr -d ' ') bytes)"
+  done
+
   # -------------------------------------------------------------------------
   # refind.conf.
   #
@@ -582,31 +649,40 @@ if [ -n "$REFIND" ]; then
 # This file only exists in the rEFInd image (esp-refind.img).  The plain
 # esp-dvd.img has GRUB at /EFI/BOOT/BOOTAA64.EFI and no rEFInd at all.
 #
-# GRUB's own menu is unchanged and reachable as the last entry below:
-# A / A1 / B / C / D / E / F / G, default = fallback = A.
+# GRUB's own menu is NOT an entry here (its vertical Up/Down list cannot be
+# driven by this board's Left/Right keys).  GRUB still sits on the ESP at
+# \EFI\grub\grubaa64.efi with the same A / A1 / B / C / D / E / F / G menu,
+# default = fallback = A, and the firmware's own boot manager can start it.
 #
+
+# No second row: rEFInd draws its tools - shell, about, reboot, shutdown and
+# friends - in a row under the operating systems (refind.conf-sample calls it
+# "the function icons in the second row"). Three reasons to turn it off, in
+# order of weight:
+#   1. it cannot be reached on this board at all - moving between rows is
+#      Up/Down, and the volume keys send Left/Right (entry 5/6 below);
+#   2. on a screen this narrow it competes for the same horizontal space,
+#      pushing the OS entries onto a second line of their own;
+#   3. an uncommented sentence after "showtools" is NOT a comment: rEFInd parses
+#      every word after the token as a tool name (config.c, the showtools
+#      branch) and prints " unknown showtools flag: 'line'" and one such line per
+#      word on the console at every boot. That is what this used to do - keep
+#      the prose on '#'-lines and the directive bare.
+showtools
+
+# The little drive-shaped badge rEFInd stamps on the corner of each big icon
+# says which volume that entry lives on, which is noise here: every entry is on
+# this machine's own eMMC or its card. "badges" is one of the hideui tokens.
+hideui badges
 
 # Seconds before the default entry is booted.  Set 0 to stop and wait forever,
 # or a small number to make unattended boots reach the default faster.
-# Icons big enough to see, and no second row. rEFInd puts its tools - shell,
-# about, reboot, shutdown and friends - in a row under the operating systems
-# (refind.conf-sample calls it "the function icons in the second row"). On a screen
-# this narrow that row also competes for the same horizontal space, pushing the OS
-# entries onto a second line of their own. The sample documents the way out: a
-# # The little drive-shaped badge rEFInd stamps on the corner of each big icon
-# says which volume that entry lives on, which is noise here: every entry is on this
-# machine's own eMMC or its card. "badges" is one of the hideui tokens.
-hideui badges
-
-showtools line with no options disables tool scanning entirely, so the menu is a
-# single row of operating systems and nothing else.
-showtools
-
 timeout @REFIND_TIMEOUT@
 
 # Which entry is preselected/hit on timeout: any unique substring of its title.
-# Change to "GRUB" to make the original GRUB menu the default instead, which
-# is the only entry that cannot fail to load (it needs nothing but the ESP).
+# Change to a substring of another entry's title to make that one the default -
+# it has to match exactly ONE entry (another system, or "Reboot"/"Shut down",
+# which are ordinary entries here).
 default_selection "@REFIND_DEFAULT@"
 
 # Never write rEFInd's own variables (PreviousBoot, HiddenTags, ...) to NVRAM.
@@ -724,6 +800,53 @@ menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
 
 # ---------------------------------------------------------------------------
 @REFIND_TF_ENTRY@
+
+# ---------------------------------------------------------------------------
+# 5) Restart and 6) shut down, as ORDINARY menu entries.
+#
+# Why they are EFI applications and not rEFInd's own "reboot"/"shutdown":
+# those two are *tools*, and rEFInd draws tools in the second row of the menu
+# (refind.conf-sample: "the function icons in the second row").  Moving between
+# rows needs Up/Down.  This board has three buttons - volume up, volume down and
+# power - and the firmware maps the volume keys to Left/Right
+# (MediaTekPkg/Library/KeypadDeviceImplLib, through GenericKeypadDeviceDxe and
+# KeypadDxe), which move within one row only.  The tool row is therefore
+# unreachable, and so were reboot and shutdown.  "showtools" above turns the row
+# off entirely rather than showing icons nobody can reach.
+#
+# A rEFInd "loader" can point at any EFI application, not just at a kernel, and
+# such an entry is a normal first-row entry.  So the two operations became two
+# tiny UEFI applications built from this tree
+# (Silicon/MediaTek/MediaTekPkg/Applications/A3Reboot and .../A3Shutdown, listed
+# in a3.dsc [Components]) and installed here as \EFI\tools\*.efi.  Menu entries
+# 5 and 6 are then reachable by walking Left/Right, exactly like the systems.
+# They are deliberately NOT in the firmware volume (a3.fdf): the firmware never
+# launches them.
+#
+# What they do is one runtime-services call each - ResetSystem(EfiResetCold) /
+# ResetSystem(EfiResetShutdown) - which this platform implements as PSCI
+# SYSTEM_RESET / SYSTEM_OFF (ResetSystemLib in MediaTekCommonDsc.inc is
+# ArmSmcPsciResetSystemLib).  That is the same mechanism GRUB entries F and G
+# use, including the caveat: if the vendor firmware turns SYSTEM_OFF into a halt,
+# the screen only goes dark and a long power-button press finishes the job.
+#
+# Icons: rEFInd 0.14.2 has no func_reboot.png.  The full function-icon set in
+# Tools/fetch-refind.sh is func_about / bootorder / csr_rotate / exit / firmware /
+# hidden / install / reset / shutdown - so "reset" is the reboot icon.  Naming an
+# icon here does not make it small: those two sizes are 128x128 for OS entries
+# and 48x48 for the second-row tools (configfile.html, big_icon_size /
+# small_icon_size), and these are first-row entries, so func_reset.png and
+# func_shutdown.png are drawn at the big size like every other menu icon.
+# ---------------------------------------------------------------------------
+menuentry "5) Reboot" {
+    icon /EFI/BOOT/icons/func_reset.png
+    loader \EFI\tools\A3Reboot.efi
+}
+
+menuentry "6) Shut down" {
+    icon /EFI/BOOT/icons/func_shutdown.png
+    loader \EFI\tools\A3Shutdown.efi
+}
 REFINDCONF
 
   # The two values are validated above; substitute them without touching the

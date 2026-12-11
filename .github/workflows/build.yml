@@ -367,6 +367,24 @@ jobs:
           cp -v Build/boot-uefi-otg.img out/
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
+          # The restart / shut down EFI applications. They are in a3.dsc
+          # [Components] but deliberately NOT in a3.fdf, so they exist only in the
+          # build tree and this is the only place they can be picked up from.
+          # Path shape: Build/<platform>/<target>_<toolchain>/<arch>/<pkg>/
+          # Applications/<App>/<App>/DEBUG/<App>.efi - but the trailing components
+          # are the build system's business (the last one is literally "DEBUG" even
+          # in a RELEASE build), so find them by name and fail loudly instead of
+          # guessing a path that would silently copy nothing. The esp job puts
+          # these into the ESP for the rEFInd menu; see docs/refind.md 3.2.
+          for app in A3Reboot A3Shutdown; do
+            efi=$(find Build/a3 -type f -name "$app.efi" | head -1)
+            if [ -z "$efi" ]; then
+              echo "::error::$app.efi was not built - is MediaTekPkg/Applications/$app/$app.inf still in a3.dsc [Components]?"
+              exit 1
+            fi
+            cp -v "$efi" "out/$app.efi"
+          done
+
 
       # ---------------------------------------------------------------------
       # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
@@ -424,6 +442,7 @@ jobs:
           name: mt6771-uefi-${{ github.run_number }}
           path: |
             out/*.fd
+            out/*.efi
             Build/**/*.map
           if-no-files-found: warn
           retention-days: 14
@@ -449,8 +468,19 @@ jobs:
   esp:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    # No dependency on the kernel job: the ESP carries the *released* kernel as its
-    # rollback entry, not the one this run builds, so the two run in parallel.
+    # No dependency on the *kernel* job: the ESP carries the *released* kernel as
+    # its rollback entry, not the one this run builds, so those two still run in
+    # parallel.
+    #
+    # It does need `build` now, and only for two ~4 KiB files: the restart and
+    # shut down EFI applications (Silicon/MediaTek/MediaTekPkg/Applications/
+    # A3Reboot|A3Shutdown). They are rEFInd menu entries - the volume keys cannot
+    # reach rEFInd's second-row tool icons, so reboot/power off only exist as
+    # ordinary entries - and they are built by a3.dsc but kept out of a3.fdf, so
+    # the *only* copy of each .efi is in that job's build tree. The alternative,
+    # re-running ./build.sh (stuart setup + BaseTools + clang cross toolchain) in
+    # this job just to produce two tiny applications, costs more than it saves.
+    needs: build
     env:
       # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
       # A repository variable is used instead of a dispatch input because inputs
@@ -468,6 +498,39 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      # The restart / shut down applications come from the build job: they are
+      # a3.dsc components that a3.fdf keeps out of the firmware volume, so they
+      # only exist as build output. Fetched first, before apt and the Debian ISO,
+      # so a missing artifact fails in seconds instead of after twenty minutes of
+      # downloads - this is the step that ties the two jobs together.
+      - name: Fetch the restart/shutdown EFI applications from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: mt6771-uefi-${{ github.run_number }}
+          path: uefi-build
+
+      - name: Stage the two power applications for mkesp.sh
+        id: power
+        run: |
+          set -euo pipefail
+          # The artifact holds out/*.efi at its top level; find them by name
+          # rather than assuming a layout, because the artifact also carries the
+          # firmware .fd and the linker .map tree.
+          mkdir -p power-efi
+          for app in A3Reboot A3Shutdown; do
+            src=$(find uefi-build -type f -name "$app.efi" | head -1)
+            if [ -z "$src" ]; then
+              echo "::error::$app.efi is not in the mt6771-uefi artifact - check the build job's 'Stash OTG artifacts' step"
+              exit 1
+            fi
+            cp -v "$src" "power-efi/$app.efi"
+          done
+          ls -l power-efi/
+          # Part of the ESP cache key below: the image embeds these exact bytes,
+          # so rebuilding them must produce a new key - otherwise the cache hands
+          # back an image built with the previous applications inside.
+          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Install ESP tools
         run: |
@@ -545,6 +608,9 @@ jobs:
       # The key also covers the rEFInd inputs: without them a cached
       # esp-refind.img from before the change would be restored and rEFInd
       # would silently not be in it (this project has been bitten twice).
+      # steps.power.outputs.sha covers the two EFI applications copied into
+      # \EFI\tools: they are build products of another job, so no source glob
+      # here can see them - their bytes have to be in the key themselves.
       - name: Restore built ESP cache
         id: espcache
         uses: actions/cache@v4
@@ -554,7 +620,7 @@ jobs:
             esp-dvd.simg
             esp-refind.img
             esp-refind.simg
-          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}
+          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
@@ -575,6 +641,11 @@ jobs:
           # Also produce esp-refind.img next to esp-dvd.img. Setting this does
           # not change esp-dvd.img: it is built by the same call as before.
           REFIND: '1'
+          # Where Tools/mkesp.sh finds A3Reboot.efi and A3Shutdown.efi (menu
+          # entries 5 and 6 of refind.conf). Required by the rEFInd variant -
+          # mkesp.sh refuses to write entries whose loader does not exist - and
+          # ignored by the plain esp-dvd.img build above.
+          A3_TOOLS_DIR: ${{ github.workspace }}/power-efi
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-refind.img"

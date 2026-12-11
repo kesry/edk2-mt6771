@@ -1,0 +1,36 @@
+## @file
+#  A3Shutdown - power the machine off, as a standalone `UEFI_APPLICATION`.
+#
+#  Built as part of the platform (Platform/OPPO/A3Pkg/a3.dsc [Components]) so a
+#  normal `./build.sh` produces A3Shutdown.efi next to the firmware volume, but
+#  deliberately not listed in a3.fdf: this binary ships on the ESP as
+#  \EFI\tools\A3Shutdown.efi and is launched by rEFInd from an ordinary
+#  menuentry (Tools/mkesp.sh), never by the firmware.  Packing it into the FV
+#  would only cost flash.
+#
+#  Same shape as A3Reboot.inf - the only difference is which EFI_RESET_TYPE the
+#  application passes to ResetSystem.
+#
+#  Copyright (c) 2026, kesry. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = A3Shutdown
+  FILE_GUID                      = 08D8CC77-F92B-4C32-8B84-21F2F36EFBE6
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMain
+
+[Sources]
+  A3Shutdown.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
