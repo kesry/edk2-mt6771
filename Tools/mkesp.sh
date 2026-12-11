@@ -45,7 +45,13 @@ SIZE_MB=400
 REFIND=""
 REFIND_DRIVERS=""
 REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
+REFIND_TIMEOUT=${REFIND_TIMEOUT:-10}
 REFIND_DEFAULT=${REFIND_DEFAULT:-A3 fnOS}
+# Optional: the filesystem label (or GPT partition name/GUID) of the microSD
+# partition that holds an Alpine root filesystem. rEFInd identifies a volume by
+# one of those, and the card is formatted by the user, so it cannot be guessed
+# here - leaving this empty keeps the entry as a commented template instead.
+REFIND_TF_VOLUME=${REFIND_TF_VOLUME:-}
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-A a3-Image] [-B a3.dtb] [-s sizeMB] [-r refind_aa64.efi [-R drivers_aa64_dir]]" >&2; exit 1; }
 while getopts "o:k:i:g:H:O:S:M:d:A:B:s:r:R:" opt; do
@@ -89,6 +95,13 @@ if [ -n "$REFIND" ]; then
   case "$REFIND_DEFAULT" in
     *[\"\\]*) echo "REFIND_DEFAULT must not contain quotes or backslashes: '$REFIND_DEFAULT'" >&2; exit 1 ;;
   esac
+  # The volume goes into refind.conf unquoted, so the same rule applies, plus it
+  # must stay a single token.
+  if [ -n "$REFIND_TF_VOLUME" ]; then
+    case "$REFIND_TF_VOLUME" in
+      *[\"\\]*|*" "*) echo "REFIND_TF_VOLUME must be one token without quotes, backslashes or spaces: '$REFIND_TF_VOLUME'" >&2; exit 1 ;;
+    esac
+  fi
   if [ -n "$REFIND_DRIVERS" ]; then
     [ -d "$REFIND_DRIVERS" ] || { echo "refind driver dir not found: $REFIND_DRIVERS" >&2; exit 1; }
   fi
@@ -570,27 +583,49 @@ menuentry "GRUB: original menu (A/A1/B/C/D/E/F/G)" {
 }
 
 # ---------------------------------------------------------------------------
-# Template only, disabled: boot the root filesystem on the microSD card, the
-# equivalent of GRUB entry D.  rEFInd's "volume" identifies a filesystem by
-# label, partition label or partition GUID, and the card's GUID only exists
-# after the card has been formatted, so it cannot be baked into this image.
-# To use it: mount the card in Linux, get its label or GUID
-#   sudo blkid /dev/mmcblk1p1            (filesystem label)
-#   sudo gdisk -l /dev/mmcblk1 | grep p1 (partition GUID)
-# put that value on a volume line, then delete the leading "#".
-# Reminder: with a volume line, "dtb=" is resolved on THAT volume, so
-# dtb=boot/a3.dtb assumes the card's rootfs has /boot/a3.dtb too.
-#
-# menuentry "A3 microSD root (same as GRUB entry D)" {
-#     volume TFcard-label-or-GPT-GUID
-#     loader \boot\Image
-#     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-# }
+@REFIND_TF_ENTRY@
 REFINDCONF
 
   # The two values are validated above; substitute them without touching the
   # backslashes and quotes of the stanzas.
-  sed -e "s/@REFIND_TIMEOUT@/$REFIND_TIMEOUT/" \
+  # The microSD entry is only real when REFIND_TF_VOLUME was supplied; otherwise
+  # @REFIND_TF_ENTRY@ expands to a commented template the user can fill in on the
+  # ESP without rebuilding. Written to a file and spliced with sed's r/d because
+  # the entry is several lines and a s||| replacement would have to escape them.
+  if [ -n "$REFIND_TF_VOLUME" ]; then
+    cat > "$WORK/tf_entry.txt" <<TFENTRY
+menuentry "Alpine (microSD, root on TF)" {
+    volume $REFIND_TF_VOLUME
+    loader /boot/Image
+    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+}
+TFENTRY
+    echo "   microSD entry: enabled, volume '$REFIND_TF_VOLUME'"
+  else
+    cat > "$WORK/tf_entry.txt" <<'TFENTRY'
+# Template only, disabled: boot the root filesystem on the microSD card, the
+# equivalent of GRUB entry D. rEFInd identifies a volume by filesystem label,
+# partition name or partition GUID, and the card is formatted by the user, so it
+# cannot be baked in here. To enable it either rebuild with
+#   REFIND_TF_VOLUME=<label> Tools/mkesp-refind.sh
+# or edit refind.conf on the ESP: get the label with
+#   blkid -s LABEL -o value /dev/mmcblk1p1
+# put it on a volume line and delete the leading "#".
+# Note that with a volume line, "dtb=" resolves on THAT volume, so
+# dtb=boot/a3.dtb assumes the card's rootfs carries /boot/a3.dtb as well.
+#
+# menuentry "Alpine (microSD, root on TF)" {
+#     volume a3-alpine
+#     loader /boot/Image
+#     options "dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+# }
+TFENTRY
+    echo "   microSD entry: template only (set REFIND_TF_VOLUME to enable)"
+  fi
+
+  sed -e "/@REFIND_TF_ENTRY@/r $WORK/tf_entry.txt" \
+      -e "/@REFIND_TF_ENTRY@/d" \
+      -e "s/@REFIND_TIMEOUT@/$REFIND_TIMEOUT/" \
       -e "s|@REFIND_DEFAULT@|$REFIND_DEFAULT|" \
       "$WORK/refind.conf.in" > "$WORK/refind.conf"
 
