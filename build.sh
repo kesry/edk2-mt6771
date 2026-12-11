@@ -14,6 +14,7 @@ usage() {
     echo "  -c, --clean           Clean build environment"
     echo "  -s, --setup           Setup and update environment"
     echo "  -t, --target TARGET   Set build target (default: DEBUG)"
+    echo "  -D, --define KEY=VAL  Pass a build define (repeatable), e.g. -D A3_ENABLE_ACPI=TRUE"
     echo "Example:"
     echo "  $0 -s -t RELEASE Vendor/devicePkg"
     exit 1
@@ -39,6 +40,15 @@ while [[ $# -gt 0 ]]; do
                 usage
             fi
             ;;
+        -D|--define)
+            if [[ -n "$2" ]]; then
+                DEFINES+=("$2")
+                shift 2
+            else
+                echo "Error: --define requires an argument"
+                usage
+            fi
+            ;;
         -h|--help)
             usage
             ;;
@@ -60,6 +70,7 @@ if [[ -z "$VENDOR_PKG" ]]; then
 fi
 
 
+DEFINES=()
 PLATFORM_SCRIPT="Platform/${VENDOR_PKG}/PlatformBuild.py"
 
 # Setup
@@ -86,4 +97,11 @@ python3 Patches/apply_edk2_mtk_patches.py
 make -C Common/edk2/BaseTools
 
 # Main build
-python3 "$PLATFORM_SCRIPT" "TARGET=$TARGET"
+# Extra defines go through to stuart, which hands them to the EDK2 build as -D.
+# The ${X[@]+"${X[@]}"} form keeps bash from tripping over an empty array under set -u.
+DEF_ARGS=()
+for d in ${DEFINES[@]+"${DEFINES[@]}"}; do
+    DEF_ARGS+=("-D" "$d")
+    echo "define: $d"
+done
+python3 "$PLATFORM_SCRIPT" "TARGET=$TARGET" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"}
