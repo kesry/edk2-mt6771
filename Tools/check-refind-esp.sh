@@ -27,6 +27,14 @@ fail=0
 ok()   { echo "  OK   $*"; }
 bad()  { fail=$((fail + 1)); echo "  FAIL $*"; }
 size_of() { wc -c < "$1" | tr -d ' '; }
+# get <esp-path> <local-file>: pull one file out of the FAT image. Everything
+# below reads the image this way, so it has to exist before the first caller -
+# the first version of this script forgot to define it, every "if get ..." then
+# evaluated false and the run reported ten bogus "missing" failures instead of
+# the real layout.
+get() {
+  mcopy -o -i "$IMG" "::${1}" "$2" 2>/dev/null
+}
 # PE machine type at pe+4, printed as a 16-bit word in host byte order: on the
 # x86_64 runners an aarch64 image reads back as "aa64".
 machine_of() {
