@@ -98,6 +98,71 @@ TryGpt (
   return EFI_SUCCESS;
 }
 
+/**
+  Dump the MBR (or protective MBR) of a whole-disk block device.
+
+  Added for the microSD bring-up: the card is MBR-partitioned with an ext4
+  partition, so the firmware's FAT driver will never mount anything on it and
+  the GPT dump above stays silent. Printing type/start/size of the four primary
+  entries proves that the controller really reads the card's partition table,
+  which is the difference between "a BlockIo appeared" and "the card's data is
+  reachable". See docs/sdcard.md (UEFI section).
+**/
+STATIC
+EFI_STATUS
+TryMbr (
+  IN EFI_BLOCK_IO_PROTOCOL  *Blk
+  )
+{
+  UINT8       *Buf;
+  EFI_STATUS   Status;
+  UINTN        BlockSize;
+  UINTN        i;
+  UINT32       DiskSignature;
+  UINT8        Type;
+  UINT32       StartLba;
+  UINT32       Sectors;
+
+  if ((Blk == NULL) || (Blk->Media == NULL)) return EFI_INVALID_PARAMETER;
+  if (Blk->Media->LogicalPartition) return EFI_UNSUPPORTED; // partitions have no MBR
+  BlockSize = Blk->Media->BlockSize;
+  if ((BlockSize < 512) || (BlockSize > 4096)) return EFI_UNSUPPORTED;
+
+  Buf = AllocatePool (BlockSize);
+  if (Buf == NULL) return EFI_OUT_OF_RESOURCES;
+
+  Status = Blk->ReadBlocks (Blk, Blk->Media->MediaId, 0, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    Print (L"  MBR: read LBA0 failed %r\n", Status);
+    FreePool (Buf);
+    return Status;
+  }
+  if ((Buf[510] != 0x55) || (Buf[511] != 0xAA)) {
+    Print (L"  MBR: no 55AA signature at LBA0\n");
+    FreePool (Buf);
+    return EFI_NOT_FOUND;
+  }
+
+  DiskSignature = (UINT32)Buf[440] | ((UINT32)Buf[441] << 8) |
+                  ((UINT32)Buf[442] << 16) | ((UINT32)Buf[443] << 24);
+  Print (L"  MBR: disk signature %08x, primary entries:\n", DiskSignature);
+
+  for (i = 0; i < 4; i++) {
+    UINT8 *E = Buf + 446 + i * 16;
+    Type = E[4];
+    StartLba = (UINT32)E[8] | ((UINT32)E[9] << 8) |
+               ((UINT32)E[10] << 16) | ((UINT32)E[11] << 24);
+    Sectors  = (UINT32)E[12] | ((UINT32)E[13] << 8) |
+               ((UINT32)E[14] << 16) | ((UINT32)E[15] << 24);
+    if ((Type == 0) || (Sectors == 0)) continue;
+    Print (L"    [%u] type=%02x start=%u sectors=%u\n",
+           i + 1, Type, StartLba, Sectors);
+  }
+
+  FreePool (Buf);
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS
 EFIAPI
 A3EmmcInfoMain (
@@ -127,6 +192,7 @@ A3EmmcInfoMain (
     Print (L"[%u]\n", i);
     DumpBlockIo (Handles[i], Blk);
     TryGpt (Blk);
+    TryMbr (Blk);
   }
 
   if (Handles != NULL) FreePool (Handles);
