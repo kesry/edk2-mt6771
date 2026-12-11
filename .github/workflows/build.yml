@@ -480,6 +480,9 @@ jobs:
           echo "sha=$(sha256sum kernel-bundle/boot/Image | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # scripts that build it change. On a hit the image is reused as-is.
+      # The key also covers the rEFInd inputs: without them a cached
+      # esp-refind.img from before the change would be restored and rEFInd
+      # would silently not be in it (this project has been bitten twice).
       - name: Restore built ESP cache
         id: espcache
         uses: actions/cache@v4
@@ -487,22 +490,55 @@ jobs:
           path: |
             esp-dvd.img
             esp-dvd.simg
-          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}
+            esp-refind.img
+            esp-refind.simg
+          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}
+
+      # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
+      # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
+      # the script. 258 KB + 174 KB of drivers, one request each.
+      - name: Fetch aarch64 rEFInd for the esp-refind.img variant
+        run: REFIND_FETCH_DRIVERS=1 sh Tools/fetch-refind.sh
+
+      - name: Check the rEFInd config (static)
+        run: node Tools/check-refind-conf.js Tools/mkesp.sh
 
       - name: Build ESP image from Debian DVD ISO
         if: steps.espcache.outputs.cache-hit != 'true'
         env:
           A3KERNEL: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/Image', github.workspace) || '' }}
           A3DTB: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/a3.dtb', github.workspace) || '' }}
+          # Also produce esp-refind.img next to esp-dvd.img. Setting this does
+          # not change esp-dvd.img: it is built by the same call as before.
+          REFIND: '1'
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
-          ls -lh "$GITHUB_WORKSPACE/esp-dvd.img"
+          ls -lh "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-refind.img"
           # Convert to Android sparse so fastboot does not print
           # "Invalid sparse file format at header magic" and so the upload is
           # much smaller (the FAT image is mostly zeros).
           if command -v img2simg >/dev/null 2>&1; then
             img2simg "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-dvd.simg"
             ls -lh "$GITHUB_WORKSPACE/esp-dvd.simg"
+          else
+            echo "img2simg missing, uploading the raw image only"
+          fi
+
+      # Run on cache hits too: this is what proves the restored image still has
+      # rEFInd at \EFI\BOOT\BOOTAA64.EFI, GRUB at \EFI\grub\grubaa64.efi and the
+      # original grub.cfg in its three places.
+      - name: Check the rEFInd ESP layout
+        run: sh Tools/check-refind-esp.sh "$GITHUB_WORKSPACE/esp-refind.img"
+
+      - name: Convert the rEFInd ESP to Android sparse
+        run: |
+          if [ ! -f "$GITHUB_WORKSPACE/esp-refind.img" ]; then
+            echo "::error::esp-refind.img was not produced"
+            exit 1
+          fi
+          if command -v img2simg >/dev/null 2>&1; then
+            img2simg "$GITHUB_WORKSPACE/esp-refind.img" "$GITHUB_WORKSPACE/esp-refind.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp-refind.simg"
           else
             echo "img2simg missing, uploading the raw image only"
           fi
@@ -514,6 +550,18 @@ jobs:
           path: |
             esp-dvd.img
             esp-dvd.simg
+
+      # Separate artifact on purpose: the two images are alternatives, and
+      # flashing the wrong one is the mistake this split has to prevent.
+      - name: Upload rEFInd ESP image
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp-refind-${{ github.run_number }}
+          path: |
+            esp-refind.img
+            esp-refind.simg
+            Tools/prebuilt/refind/refind_aa64.efi
+            Tools/prebuilt/refind/drivers_aa64/*.efi
 
   # ---------------------------------------------------------------------
   # Userspace WiFi installer.

@@ -26,6 +26,10 @@ __pycache__/
 *.img
 !Platform/*/*/Blob/ramdisk
 
+# rEFInd aarch64 binaries, downloaded by Tools/fetch-refind.sh (256 KB binary
+# blob; pinned by SHA-256 in that script so it is fetched, not committed).
+Tools/prebuilt/refind/
+
 # Editors / patches
 *.swp
 *.rej
