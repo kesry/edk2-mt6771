@@ -13,6 +13,12 @@
  *      binary.  The graphics knobs that are deliberately left at their
  *      upstream defaults (banner, resolution, icons_dir) must stay unset.
  *   2. every menuentry in it has a loader and a unique title
+ *   2b. the five entries are the five we mean: rootfs kernel, ESP rollback
+ *      kernel, microSD template, and the two power applications (reboot /
+ *      shutdown).  The last two are EFI applications, not rEFInd's second-row
+ *      tools, because the volume keys only send Left/Right and the tool row can
+ *      only be reached with Up/Down - so if they ever move back to the tools the
+ *      menu silently loses the only way to reboot or power off from it.
  *   3. the kernel command lines are verbatim copies of the GRUB ones in the
  *      same script (they must not drift: A and A1 already share this rule)
  *   4. dtb= paths are consistent with the volume the kernel is loaded from
@@ -161,13 +167,66 @@ ck("every menuentry closes", cur === null, cur ? `'${cur.title}' line ${cur.line
 // The rEFInd menu is one main entry with submenu entries: this board has no
 // Left/Right keys and the stock menu is a horizontal row you move along with
 // them. The boot choices therefore live in the submenu, so count both.
+// The microSD stanza counts too: mkesp.sh splices it in from @REFIND_TF_ENTRY@,
+// so the heredoc only carries a placeholder for it.
 const subChoices = (refind.match(/^submenuentry\s+"/gm) || []).length;
-ck("at least three boot choices (rootfs / ESP / microSD)",
-   entries.length + subChoices + (refind.includes("@REFIND_TF_ENTRY@") ? 1 : 0) >= 3,
+const tfEntry = refind.includes("@REFIND_TF_ENTRY@") ? 1 : 0;
+ck("five menu choices: rootfs / rollback / microSD / reboot / shutdown",
+   entries.length + subChoices + tfEntry === 5,
    `${entries.length} menuentry + ${subChoices} submenuentry + microSD`);
 const titles = new Set(entries.map((e) => e.title));
 ck("menuentry titles unique", titles.size === entries.length);
 for (const e of entries) ck(`loader in '${e.title.slice(0, 34)}'`, /^\s*loader\s+\S+/m.test(e.body));
+
+// ------------------------------------------------------- 2b. power entries
+// rEFInd's reboot/shutdown are *tools* (second row, reached with Up/Down); this
+// board's volume keys only send Left/Right, so a tool is unreachable.  The two
+// operations are therefore ordinary entries whose loader is a tiny EFI
+// application built from this tree.  Checked by title, by loader path and by
+// icon, because a rename in one place and not the other is exactly how the menu
+// loses them without anyone noticing.
+const powerEntries = [
+  ["5) Reboot", "A3Reboot.efi", "func_reset.png"],
+  ["6) Shut down", "A3Shutdown.efi", "func_shutdown.png"],
+];
+for (const [title, efi, icon] of powerEntries) {
+  const e = entries.find((x) => x.title === title);
+  ck(`entry '${title}' exists`, !!e);
+  if (!e) continue;
+  ck(`  it loads \\EFI\\tools\\${efi}`,
+    new RegExp(`^\\s*loader\\s+\\\\EFI\\\\tools\\\\${efi.replace(/\./g, "\\.")}\\s*$`, "m").test(e.body),
+    (e.body.match(/^\s*loader\s+\S+/m) || ["no loader"])[0].trim());
+  ck(`  it names /EFI/BOOT/icons/${icon}`, e.body.includes(`/EFI/BOOT/icons/${icon}`));
+  // No "options" line: these are not kernels, so an options line would be a
+  // leftover copy-paste that rEFInd passes to the application as argv.
+  ck("  it has no options line", !/^\s*options\s+\S/m.test(e.body));
+}
+// The tools row stays off: with it on, rEFInd adds a second row that cannot be
+// reached and whose icons compete for the same screen width.
+ck("showtools with no options (the tool row stays off)", /^showtools[ \t]*$/m.test(refind));
+// ...and it must be the bare token.  Everything after "showtools" is parsed as a
+// tool name (rEFInd config.c, showtools branch: each unrecognised word prints
+// " unknown showtools flag: '<word>'" on the console), so an uncommented sentence
+// on that line is a boot-time log storm.  The template genuinely had one.
+ck("nothing is written after the showtools token",
+  !/^showtools[ \t]+\S/m.test(refind),
+  (refind.match(/^showtools[ \t]+\S.*$/m) || [""])[0].slice(0, 60));
+
+// The two icons must be in the set Tools/fetch-refind.sh actually downloads,
+// otherwise the entry silently falls back to rEFInd's generic "func" tag.
+const shDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+const fetchScript = `${shDir}/fetch-refind.sh`;
+if (fs.existsSync(fetchScript)) {
+  const icons = fs.readFileSync(fetchScript, "utf8");
+  for (const [, , icon] of powerEntries) {
+    ck(`${icon} is in the pinned icon manifest`, new RegExp(`\\b${icon.replace(".", "\\.")}$`, "m").test(icons));
+  }
+  // rEFInd 0.14.2 ships no func_reboot.png; "reset" is its reboot icon.
+  ck("func_reboot.png is not expected to exist (rEFInd has no such icon)",
+    !/func_reboot\.png/.test(icons));
+} else {
+  console.log(`  SKIP  ${fetchScript} not found, cannot cross-check the icons`);
+}
 
 // GRUB must be reachable from the rEFInd menu: that is the whole safety net.
 const grubEntry = entries.find((e) => /\\EFI\\grub\\grubaa64\.efi|\/EFI\/grub\/grubaa64\.efi/i.test(e.body));
@@ -265,8 +324,20 @@ const layout = [
   ["drivers copied to EFI/refind/drivers_aa64", /::\/EFI\/refind\/drivers_aa64\//],
   ["icons copied to EFI/BOOT/icons", /::\/EFI\/BOOT\/icons\//],
   ["icons copied to EFI/refind/icons", /::\/EFI\/refind\/icons\//],
+  ["the power applications are copied to ::/EFI/tools", /::\/EFI\/tools\/\$_a\.efi/],
+  ["::/EFI/tools is created before they are copied", /mmd -i "\$OUT" ::\/EFI\/tools/],
 ];
 for (const [what, re] of layout) ck(what, re.test(sh));
+
+// A3_TOOLS_DIR: the two .efi files are build products and are NOT in the
+// firmware volume, so mkesp.sh has to refuse to build an image whose two new
+// entries would point at files that do not exist.  Checked as "the validation
+// exists, names both applications, and runs before the copy".
+ck("A3_TOOLS_DIR is an input of the script", /^A3_TOOLS_DIR=\$\{A3_TOOLS_DIR:-\}$/m.test(sh));
+ck("both power applications are required up front",
+  /_missing_tools=""/.test(sh) && /for _a in A3Reboot A3Shutdown; do\s*\n\s*\[ -f "\$A3_TOOLS_DIR\/\$_a\.efi" \]/.test(sh));
+ck("a missing power application is a hard error, not a warning",
+  /ERROR: rEFInd menu entries 5\/6 need/.test(sh) && /exit 1/.test(sh));
 
 // grub.cfg must still be written to its three places (the GRUB menu is not touched)
 const cfgCopies = (sh.match(/mcopy -i "\$OUT" "\$WORK\/grub\.cfg"\s+::\S+/g) || []).length;

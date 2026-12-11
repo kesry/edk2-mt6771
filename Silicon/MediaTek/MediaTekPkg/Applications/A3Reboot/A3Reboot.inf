@@ -1,0 +1,37 @@
+## @file
+#  A3Reboot - reboot the machine, as a standalone `UEFI_APPLICATION`.
+#
+#  Built as part of the platform (Platform/OPPO/A3Pkg/a3.dsc [Components]) so a
+#  normal `./build.sh` produces A3Reboot.efi next to the firmware volume, but
+#  deliberately not listed in a3.fdf: this binary ships on the ESP as
+#  \EFI\tools\A3Reboot.efi and is launched by rEFInd from an ordinary menuentry
+#  (Tools/mkesp.sh), never by the firmware.  Packing it into the FV would only
+#  cost flash.
+#
+#  Like every UEFI application it needs no driver entry point and no protocols:
+#  UefiApplicationEntryPoint supplies the _ModuleEntryPoint wrapper, the reset
+#  itself comes from the runtime services table.
+#
+#  Copyright (c) 2026, kesry. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = A3Reboot
+  FILE_GUID                      = BBABD0DC-87C8-47B7-BD81-07DEDD1E6532
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMain
+
+[Sources]
+  A3Reboot.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib

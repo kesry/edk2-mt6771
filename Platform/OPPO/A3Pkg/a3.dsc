@@ -96,6 +96,30 @@
   MediaTekPkg/Drivers/A3UsbKbDxe/A3UsbKbDxe.inf
   MediaTekPkg/Drivers/A3KeysDxe/A3KeysDxe.inf
   MediaTekPkg/Applications/A3EmmcInfo/A3EmmcInfo.inf
+  #
+  # Restart / power off as standalone EFI applications.
+  #
+  # They exist because rEFInd's own reboot/shutdown are *tools*, drawn in the
+  # second row of its menu, and this board cannot reach that row: it has three
+  # buttons and the volume keys send Left/Right, which stay in the first row
+  # (docs/refind.md 3.2).  As ordinary rEFInd "menuentry"/"loader" targets they
+  # become normal entries in the first row, reachable by walking Left/Right.
+  #
+  # Listed here so that they are BUILT - and deliberately not listed in a3.fdf,
+  # because they are not firmware: they ship on the ESP as
+  # \EFI\tools\A3Reboot.efi and \EFI\tools\A3Shutdown.efi (Tools/mkesp.sh) and
+  # nothing in the firmware volume launches them.  Putting them in the FV would
+  # only spend flash on two binaries the firmware never touches, and it would
+  # make the firmware image differ for a reason that has nothing to do with the
+  # firmware.
+  #
+  # Consequence for the build: because they are not in the FV, the .efi files
+  # exist only in the build tree
+  # (Build/a3/<TARGET>_CLANG38/AARCH64/MediaTekPkg/Applications/<App>/...),
+  # and that is where .github/workflows/build.yml picks them up from.
+  #
+  MediaTekPkg/Applications/A3Reboot/A3Reboot.inf
+  MediaTekPkg/Applications/A3Shutdown/A3Shutdown.inf
   EmbeddedPkg/Universal/MmcDxe/MmcDxe.inf
 
 !if $(A3_ENABLE_ACPI) == TRUE

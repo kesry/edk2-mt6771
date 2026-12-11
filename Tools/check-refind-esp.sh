@@ -111,6 +111,25 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
       && ok "  it names the GRUB entry" || bad "  no GRUB menuentry in it"
     grep -q 'dtb=boot/a3.dtb' "$f" \
       && ok "  rootfs entry passes dtb=boot/a3.dtb" || bad "  rootfs entry has no dtb= (would boot without a device tree)"
+    # The two power entries.  On this board they are the ONLY way to reboot or
+    # power off from the menu: rEFInd's own reboot/shutdown are second-row tools
+    # and the volume keys only send Left/Right, so the tool row is unreachable
+    # (that is why Tools/mkesp.sh writes a bare "showtools").  Losing these two
+    # lines costs the user "hold the power button" as the only shutdown, and
+    # looks like nothing at all on screen - hence a hard check.
+    for a in A3Reboot A3Shutdown; do
+      grep -q "\\\\EFI\\\\tools\\\\$a.efi" "$f" \
+        && ok "  it loads \\EFI\\tools\\$a.efi" \
+        || bad "  no menuentry with loader \\EFI\\tools\\$a.efi (reboot/shutdown becomes unreachable)"
+    done
+    # 1) rootfs + 2) rollback + 5) reboot + 6) shut down, plus 4) the microSD
+    # stanza when the image was built with REFIND_TF_VOLUME set (the CI sets it).
+    mentries=$(grep -c '^menuentry' "$f" || true)
+    if [ "${mentries:-0}" -ge 4 ]; then
+      ok "  $mentries menu entries"
+    else
+      bad "  only ${mentries:-0} menu entries, expected at least 4 (rootfs, rollback, reboot, shut down)"
+    fi
     grep -q '^timeout [0-9]' "$f" \
       && ok "  it has a timeout" || bad "  no timeout - an unattended boot would sit in the menu"
     grep -q '^default_selection' "$f" \
@@ -157,6 +176,34 @@ else
   echo "  WARN no /a3-Image: refind.conf entry 2 (ESP rollback kernel) will fail"
   echo "       build with ESP_EMBED_KERNEL=1 to get it"
 fi
+
+# 4b. the two power applications ------------------------------------------
+# They are ordinary menu entries (not rEFInd tools) because the volume keys only
+# move Left/Right and the tool row needs Up/Down - see docs/refind.md 3.2.  They
+# are built from Silicon/MediaTek/MediaTekPkg/Applications (a3.dsc), kept out of
+# the firmware volume (a3.fdf) and installed here by Tools/mkesp.sh.  "Exists" is
+# not enough: rEFInd loads whatever is at that path, so the file has to be a real
+# aarch64 PE image - a truncated or wrong-arch copy is a blank screen at the
+# moment the user asked to reboot.
+for a in A3Reboot A3Shutdown; do
+  if get "/EFI/tools/$a.efi" "$WORK/$a.efi"; then
+    asz=$(size_of "$WORK/$a.efi")
+    ok "\\EFI\\tools\\$a.efi exists ($asz bytes)"
+    m=$(machine_of "$WORK/$a.efi" || true)
+    [ "$m" = "aa64" ] && ok "  it is an aarch64 PE image" \
+                      || bad "  machine type '$m', expected aa64"
+    # A ResetSystem application is a few KiB; the linker's PE headers alone are
+    # already ~1 KiB.  Anything under a kilobyte is a stub or a truncation, and
+    # anything over 200 KiB is not the application we wrote.
+    if [ "$asz" -gt 1024 ] && [ "$asz" -lt 204800 ]; then
+      ok "  size is plausible for a small UEFI application"
+    else
+      bad "  $asz bytes is not a plausible size for $a.efi"
+    fi
+  else
+    bad "\\EFI\\tools\\$a.efi missing - menu entries 5/6 would fail with 'Invalid loader file'"
+  fi
+done
 
 # 5. drivers --------------------------------------------------------------
 ndrv=0
@@ -212,7 +259,7 @@ else
   else
     bad "/EFI/BOOT/icons/os_linux.png missing (Linux entries would show the default tag)"
   fi
-  for i in os_unknown.png vol_internal.png func_shutdown.png; do
+  for i in os_unknown.png vol_internal.png func_shutdown.png func_reset.png; do
     if get "/EFI/BOOT/icons/$i" "$WORK/icons_$i"; then
       ok "  $i present ($(size_of "$WORK/icons_$i") bytes)"
     else
