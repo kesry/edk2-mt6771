@@ -566,7 +566,7 @@ jobs:
           # carries a working Alpine entry instead of a commented template. It
           # comes from Tools/build-rootfs-alpine.sh, which labels the image
           # "a3-alpine", so a card written from that artifact matches by default.
-          REFIND_TF_VOLUME: a3-alpine
+          REFIND_TF_ROOT: /dev/mmcblk1p1
         run: |
           sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
           ls -lh "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-refind.img"
