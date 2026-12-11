@@ -352,11 +352,20 @@ KeypadDeviceImplConstructor(VOID)
 
 EFI_STATUS EFIAPI KeypadDeviceImplReset(KEYPAD_DEVICE_PROTOCOL *This)
 {
+  //
+  // Right and Left, not Down and Up. rEFInd draws its operating systems as a
+  // horizontal row and only moves along it with Left/Right; Down/Up walk the tool
+  // row underneath, so with them nothing past the first OS was reachable. The
+  // volume keys are the only keys this board has.
+  // This lives here and not in A3KeysDxe because that driver is not in the
+  // firmware volume any more (a3.fdf:151) - KeypadDxe with this library is what
+  // publishes the console input, so this is the only mapping that has any effect.
+  //
   LibKeyInitializeKeyContext(&KeyContextVolumeDown.EfiKeyContext);
-  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
+  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.ScanCode = SCAN_RIGHT;
 
   LibKeyInitializeKeyContext(&KeyContextVolumeUp.EfiKeyContext);
-  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.ScanCode = SCAN_UP;
+  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.ScanCode = SCAN_LEFT;
 
   LibKeyInitializeKeyContext(&KeyContextPower.EfiKeyContext);
   KeyContextPower.EfiKeyContext.KeyData.Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
