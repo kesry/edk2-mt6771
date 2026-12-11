@@ -465,7 +465,6 @@ jobs:
       # and power - submenu entries stay hidden behind a key it does not have. The
       # text menu is a vertical list where Up/Down changes the selection directly,
       # so every entry is reachable. Set to 0 once touch works.
-      REFIND_TEXTONLY: '1'
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
