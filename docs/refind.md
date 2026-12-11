@@ -15,9 +15,12 @@ rEFInd 在 arm64 上**能直接引导我们的内核**（不需要 GRUB 中转�
 EDK2 固件
    ↓
 EFI/BOOT/BOOTAA64.EFI  =  rEFInd
-   ├─→ /boot/Image + options "dtb=/a3.dtb root=..."   ← 主路径，直接引导
-   │       └─→ 内核 EFI stub 自己从 ESP 读 /a3.dtb
-   └─→ /EFI/grub/grubaa64.efi                          ← 备用，原 GRUB 菜单
+   ├─→ rootfs(p44 ext4) 的 /boot/Image + options "dtb=boot/a3.dtb root=…"  ← 主路径，
+   │       └─→ 内核 EFI stub 自己用 EFI SimpleFileSystem 打开
+   │           <内核所在卷>/boot/a3.dtb
+   ├─→ ESP 的 /a3-Image + options "dtb=a3.dtb …"                          ← 回退路径
+   │       └─→ 内核从 ESP 根读 /a3.dtb（只读 FAT，无驱动依赖）
+   └─→ /EFI/grub/grubaa64.efi                                             ← 备用，原 GRUB 菜单
            └─→ A / A1 / B / C / D / E / F / G
 ```
 
@@ -33,43 +36,74 @@ EFI/BOOT/BOOTAA64.EFI  =  rEFInd
 
 ## 2. ESP 上的路径（由 `Tools/mkesp.sh` 决定）
 
-| 文件 | ESP 路径 | 出处 |
-|---|---|---|
-| 设备树 | **`/a3.dtb`**（根目录）| `mkesp.sh:347`、`:387` |
-| 内核 | **`/boot/Image`** | `mkesp.sh:312` 建目录 + A3KERNEL |
-| GRUB（rEFInd 版里）| `/EFI/grub/grubaa64.efi` | 新增 |
-| grub.cfg | `/boot/grub/grub.cfg`、`/EFI/debian/grub.cfg`、`/grub.cfg` | `mkesp.sh:343` 等 |
+| 文件 | 在哪个分区 | 路径 | 出处 |
+|---|---|---|---|
+| 设备树 | **ESP（FAT32, p43）** | **`/a3.dtb`**（根目录）| `mkesp.sh` 的 `mcopy ... ::/a3.dtb` |
+| 回退内核（发布版）| **ESP（FAT32, p43）** | **`/a3-Image`**（根目录）| `mkesp.sh -A` → `::/a3-Image` |
+| 装机器内核 | ESP | `/Image` + `/initrd.gz` | `mkesp.sh -k/-i` |
+| **主内核** | **rootfs（ext4, p44）** | **`/boot/Image`** + `/boot/a3.dtb` | 内核包 `install.sh` 写进去的 |
+| GRUB（rEFInd 版里）| ESP | `/EFI/grub/grubaa64.efi` | 新增 |
+| grub.cfg | ESP | `/boot/grub/grub.cfg`、`/EFI/debian/grub.cfg`、`/grub.cfg` | `mkesp.sh` 三份同一内容 |
+
+> ⚠️ 这张表是修正过的：`mkesp.sh` 只**建**了 `/boot` 目录放 `grub.cfg`，
+> 它从来**没有**往 ESP 上写过 `/boot/Image`。ESP 上的内核是 `/a3-Image`，
+> 主内核 `/boot/Image` 在 **p44 的 ext4** 上 —— 这直接决定了
+> 「要不要 ext4 驱动」和「`dtb=` 写什么」（见第 3 节）。
 
 ## 3. `refind.conf` 结构
 
+实际文件由 `Tools/mkesp.sh -r` 生成（模板在该脚本里，落到 ESP 的
+`/EFI/BOOT/refind.conf` 和 `/EFI/refind/refind.conf` 两份），结构是：
+
 ```conf
-timeout 10
-default_selection "fnOS"
+timeout 10                          # REFIND_TIMEOUT 可覆盖
+default_selection "A3 fnOS"         # REFIND_DEFAULT 可覆盖；改 "GRUB" 可退成 GRUB 优先
+use_nvram false                     # 不写 NVRAM
+textonly                            # 上游 ARM64 图形路径没在真机测过，只走文本控制台
+scanfor manual,internal,external,optical
+scan_all_linux_kernels false        # 不把 ESP 上装机器 /Image 列进来
+dont_scan_files + grubaa64.efi      # GRUB 只由下面的显式条目提供，避免重复项
 
-# 触摸屏不可用（见第 5 节），键盘/按键导航
-#enable_touch
-# USB 鼠标可用（UsbMouseDxe 已在固件里）
-#enable_mouse
-
-scanfor internal,external,optical,manual
-
-menuentry "fnOS (eMMC)" {
-    loader /boot/Image
-    options "dtb=/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+# 1) 主路径：rootfs 的 /boot/Image，等价于 GRUB 菜单 A
+menuentry "A3 fnOS: kernel from the rootfs /boot (same as GRUB entry A)" {
+    volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD      # p44 的 GPT 分区 GUID
+    loader \boot\Image
+    options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-… …"
 }
 
-menuentry "Alpine (microSD)" {
-    loader /boot/Image
-    options "dtb=/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+# 2) 回退：ESP 上的发布版内核，只读 FAT，最稳
+menuentry "A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)" {
+    loader \a3-Image
+    options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-… …"
 }
 
-menuentry "GRUB (backup menu)" {
-    loader /EFI/grub/grubaa64.efi
+# 3) 原来的 GRUB 菜单
+menuentry "GRUB: original menu (A/A1/B/C/D/E/F/G)" {
+    loader \EFI\grub\grubaa64.efi
 }
 ```
 
-**每条 `loader` 的 `options` 里必须有 `dtb=/a3.dtb`**，否则内核拿不到设备树，
-启动会在 earlycon 之后停住。
+**`dtb=` 到底写什么（已查实，见第 9 节）**：`dtb=` 的路径由**内核 EFI stub** 解析，
+相对的是**内核文件所在的那个卷**，不是 ESP、也不是 rEFInd 所在目录。
+所以同一个 `dtb=/a3.dtb` 不可能同时对两个内核成立：
+
+| 内核 | 内核在哪个卷 | 正确写法 | 写成 `dtb=/a3.dtb` 会怎样 |
+|---|---|---|---|
+| `\boot\Image`（+ `volume`） | p44 ext4 | `dtb=boot/a3.dtb` | 去 **ext4 根目录**找 `/a3.dtb` → 找不到，`Failed to load device tree!` |
+| `\a3-Image`（ESP 根） | ESP FAT32 | `dtb=a3.dtb`（前导 `/` 会被去掉，写 `dtb=/a3.dtb` 也行） | 正确 |
+
+不写 `dtb=` 的最坏情况不是"用错 DTB"，而是**根本没有 DTB**：固件没有在 EFI
+configuration table 里放 device tree（`Platform/`、`Silicon/` 下没有任何
+`InstallConfigurationTable` + FDT GUID 的代码），内核会打印
+`Generating empty DTB`，然后在 earlycon 之后停住。
+
+> 触摸屏不可用（见第 5 节），导航只能靠按键 / USB 键盘；`textonly` 下也没有
+> 可点的图标，所以 `enable_mouse` 不放。
+
+microSD 那条路（原来的 D 条目）仍然走 GRUB：rEFInd 的 `volume` 只能按
+文件系统标签 / 分区标签 / 分区 GUID 认卷，而 TF 卡的分区 GUID 要插上卡格式化
+之后才知道，无法在构建镜像时写死。`refind.conf` 里留了一个注释掉的模板，
+要手工填 `volume` 才能用。
 
 ## 4. aarch64 文件系统驱动
 
@@ -96,12 +130,22 @@ rEFInd 的驱动放在 `EFI/refind/drivers_aa64/`，**启动时自动加载**，
 | 场景 | 能扫？ |
 |---|---|
 | ESP（FAT32）| ✅ 固件原生 |
-| ext4 分区上的 Linux | ✅ 需 `ext4_aa64.efi` |
+| ext4 分区上的 Linux（**我们的 rootfs /boot/Image**）| ✅ 需 `ext4_aa64.efi` |
 | Btrfs 分区 | ✅ 需 `btrfs_aa64.efi` |
 | XFS / JFS / ZFS | ❌ rEFInd 无驱动 |
 | NTFS | ⚠️ 0.14.2 无 aa64 驱动 |
 
-我们的 `/boot/Image` 和 `/a3.dtb` 都在 **FAT32 的 ESP 上**，所以**不需要任何额外驱动**。
+**驱动放哪 / 会不会自动加载**：会。`drivers.html` 的原文是「把驱动复制到
+`drivers` 或 `drivers_arch` 子目录 —— 也就是 rEFInd **主安装目录**下」，重启后
+「rEFInd 会自动发现并使用你装的驱动」。主安装目录就是**二进制所在目录**，在
+`esp-refind.img` 里是 `EFI/BOOT`，所以正确位置是 `EFI/BOOT/drivers_aa64/`；
+`configfile.html` 也直接给出了 `/boot/EFI/BOOT/refind.conf` 这种路径。
+为了不赌 rEFInd 认哪个目录，镜像里 **`EFI/BOOT/drivers_aa64/` 和
+`EFI/refind/drivers_aa64/` 各放一份**（同一批文件，多 0.34 MiB）。
+
+**所以 `esp-refind.img` 必须带驱动**：主条目要读 **p44 ext4** 上的
+`/boot/Image`，没有 `ext4_aa64.efi` 这条就废了。`Tools/fetch-refind.sh`
+默认只下二进制，CI 里用的是 `REFIND_FETCH_DRIVERS=1`。
 
 ## 5. 输入设备（重要）
 
@@ -152,44 +196,58 @@ rEFInd 自己的 `refind.conf-sample` 就写明：
 
 ## 7. 应急：rEFInd 起不来怎么办
 
+先看清楚固件会做什么（`PlatformBm.c` 的 `PlatformTryEspLoader`）：它对每个 FAT 卷
+尝试 `LoadImage`+`StartImage` `\EFI\BOOT\BOOTAA64.EFI`，**失败就试下一个卷**，
+全都失败就落到固件内置的 **UEFI Shell**（`a3.fdf:229`）。
+唯一救不了的情况是 rEFInd 启动成功但自己卡死（固件没有看门狗超时）。
+
 按可靠性排序：
 
-1. **等 `timeout 10` 超时** → 自动进 `default_selection` 指向的系统
-2. **固件 Boot Manager**：开机按厂商键进 EDK2 的 Boot Manager，手选
-   `EFI/grub/grubaa64.efi`
-3. **UEFI Shell**：选 GRUB 菜单里原有的 `E) UEFI Shell`（如果能进 GRUB），或从
-   固件 Boot Manager 启动 Shell，然后：
-   ```
-   FS0:
-   \EFI\grub\grubaa64.efi
-   ```
-4. **刷回 `esp-dvd.img`**（GRUB 版）—— 最彻底
+1. **等 `timeout 10` 超时** → 自动启动 `default_selection` 指向的条目（默认是
+   rootfs 内核）。菜单出来了但默认条目报错时：按 `↓` 选
+   `A3 ESP kernel`（只读 FAT）或 `GRUB: original menu`，回车。
+2. **连菜单都没出来**：断电重启让固件落到内置 Shell（rEFInd 返回错误时固件自己会
+   落下去），在 Shell 里 `map -r` → `fs0:` → `\EFI\grub\grubaa64.efi`，等于原来的机器。
+   需要 **USB 键盘**（触摸屏在固件阶段不能用，见第 5 节）。
+3. **还能进 Linux**：把 GRUB 复制回原位，rEFInd 立刻失效：
+   `cp /mnt/esp/EFI/grub/grubaa64.efi /mnt/esp/EFI/BOOT/BOOTAA64.EFI`
+   （ESP 是 `/dev/mmcblk0p43`）。或者只改 `/mnt/esp/EFI/BOOT/refind.conf`：
+   `default_selection "GRUB"`、`timeout 3`。
+4. **刷回 `esp-dvd.img`（GRUB 版）** —— 最彻底，不依赖设备里任何东西，只要
+   LK/fastboot 还能进。
 
-**刷 rEFInd 版之前，确保手上有 `esp-dvd.img` 可以回退。**
+**刷 rEFInd 版之前，确保手上有 `esp-dvd.img` 可以回退；第一次刷请守着键盘看菜单。**
 
 ## 8. 上机验证顺序
 
 ```sh
-# 1) 刷 esp-refind.img 后开机，先看 rEFInd 界面出不出来
-#    出来了 = 二进制正确
-# 2) 选 "fnOS (eMMC)" → 确认能进系统
-cat /proc/cmdline | grep -o "dtb=[^ ]*"    # 应看到 dtb=/a3.dtb
-# 3) 重启，选 "GRUB (backup menu)" → 确认原菜单 A/A1/B/C/D/E/F/G 都在
-# 4) 选 "Alpine (microSD)" → 确认能从 TF 卡启动
+# 1) 刷 esp-refind.img 后开机，先看 rEFInd 菜单出不出来（出来了 = 二进制/路径正确）
+#    菜单应该是三条：A3 fnOS / A3 ESP kernel / GRUB original menu
+# 2) 串口或屏幕上确认 DTB 是内核从命令行拿的：
+#      应该出现   Using DTB from command line
+#      不该出现   Ignoring DTB from command line. / Generating empty DTB
+# 3) 进系统后核对命令行与设备树：
+cat /proc/cmdline                       # 应含 dtb=boot/a3.dtb（rootfs 条目）
+ls -l /proc/device-tree/compatible      # 有内容 = DTB 真的生效了
+head -c 200 /proc/device-tree/compatible
+# 4) 重启，选 "GRUB: original menu" → 确认原菜单 A/A1/B/C/D/E/F/G 都在，A 能启动
+# 5) microSD 仍走 GRUB 的 D) 条目
 ```
 
-**任何一步失败都重启回第 1 步，rEFInd 界面还在就能重选。**
+**任何一步失败都重启回第 1 步，rEFInd 菜单还在就能重选。**
 
-## 待确认（上机才能验证）
+## 9. 已查实的实现细节（原来的"待确认"）
 
-1. **`dtb=` 的路径语义**：是相对 ESP 根（那 `/a3.dtb` 正确）还是相对 loader 目录。
-   需要看内核 `drivers/firmware/efi/libstub/` 的实现确认；若不对，试 `dtb=a3.dtb`
-   或 `dtb=/boot/a3.dtb`。
-2. rEFInd 是否真的能正确把 `options` 里的 `dtb=` 传给 EFI stub（字符串透传，理论上可以）。
-3. `default_selection` 的匹配方式（按标题子串还是全等）。
+| 原待确认项 | 结论 | 依据 |
+|---|---|---|
+| `dtb=` 是相对 ESP 根还是相对 loader 目录 | **相对内核文件所在卷的根目录**，不是 ESP，也不是 loader 目录；路径前导 `/`、`\` 会被去掉 | `drivers/firmware/efi/libstub/efistub.h:1099`（`efi_load_dtb` → `handle_cmdline_files(image, L"dtb=", …)`）、`file.c:190` `handle_cmdline_files()`、`file.c:110` `find_file_option()` 去前导斜杠、`file.c:82` `efi_open_volume(image)` 用**内核 image 的 device_handle** 开卷 |
+| `dtb=` 会不会被安全启动吞掉 | **Secure Boot 开着时会被静默忽略**（打印 `Ignoring DTB from command line.`）。本板固件没有任何 SecureBoot 支持 → `SecureBoot` 变量不存在 → `EFI_NOT_FOUND` → disabled，所以生效 | `fdt.c:249-252`；`include/linux/efi.h:1146`；`Platform/`、`Silicon/` 全仓搜不到 SecureBoot |
+| rEFInd 能不能把 `options` 里的 `dtb=` 传给 EFI stub | 能：`options` 就是 `LoadImage` 的 LoadOptions 字符串，efi stub 从 `image->load_options` 里解析 `dtb=` | `file.c:194` `efi_table_attr(image, load_options)`；rEFInd `configfile.html` 的 options 条目 |
+| `default_selection` 是按标题子串还是全等 | **子串匹配**（单字符串还按首字符匹配），支持逗号分隔多个、`+` 意思是最上次启动的 | `configfile.html` 的 default_selection 一节原文："Any string, which is matched against boot descriptions… rEFInd matches substrings"；`refind.conf-sample:549-554` |
+| rEFInd 自动加载 ESP 上的 `drivers_aa64` | 会，位置是**二进制的目录**下 | `drivers.html`（"main rEFInd installation directory" / 自动检测）|
 
 ## 相关文档
 
-- `docs/boot-flow.md` —— 现有 GRUB 引导链（两套并存）
+- `docs/boot-flow.md` 第 10 节 —— 实现细节：布局、体积、构建命令、文件系统矩阵
 - `docs/sdcard.md` —— microSD 移植（D) 条目依赖它）
 - `docs/pmic-mt6358.md` —— PMIC 型号修正

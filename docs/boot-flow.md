@@ -8,7 +8,7 @@
 | p43 | cache | FAT32 | **ESP**：GRUB、设备树、安装器内核 |
 | p44 | userdata (fnos-root) | ext4 | **rootfs**：内核与模块在 `/boot`、`/lib/modules` |
 
-ESP 上的内容：
+ESP 上的内容（`esp-dvd.img`，一直以来的产物，**没有改动**）：
 
 ```
 /EFI/BOOT/BOOTAA64.EFI   GRUB（来自 Debian ISO）
@@ -20,6 +20,10 @@ ESP 上的内容：
 /initrd.gz               安装器 initrd（可选）
 ```
 
+> 另有一个**独立的可选产物** `esp-refind.img`：同样的内容，但
+> `/EFI/BOOT/BOOTAA64.EFI` 换成 rEFInd、GRUB 退到 `/EFI/grub/grubaa64.efi`。
+> 两个文件互不影响，见本文档第 10 节。
+
 ## 2. 启动链
 
 ```
@@ -28,6 +32,17 @@ LK → boot.img（伪内核 BootShim）→ EDK2
   → GRUB 读菜单
   → 菜单 A：devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=…
   → 内核挂载 p44 → systemd
+```
+
+刷 `esp-refind.img` 时前半段不变、中间多一层（详见第 10 节）：
+
+```
+LK → BootShim → EDK2
+  → PlatformTryEspLoader 找到 \EFI\BOOT\BOOTAA64.EFI   （现在是 rEFInd）
+  → rEFInd 菜单
+      ├─ 默认条目：loader \boot\Image + dtb=boot/a3.dtb → 内核（不经 GRUB）
+      └─ 末条："GRUB: original menu" → \EFI\grub\grubaa64.efi
+                                       → 原来的 A/A1/B/C/D/E/F/G 菜单
 ```
 
 ## 3. GRUB 菜单
@@ -377,3 +392,217 @@ mcopy -o -i esp.img a3-menu.cfg ::/a3-menu.cfg
 
 `a3-menu.cfg` 里写的是普通 grub.cfg 片段（`menuentry { ... }`），支持启动 ESP 上的其它内核、
 loopback 挂 ISO、或 `chainloader` 其它 EFI 程序。
+
+---
+
+## 10. 第二个 ESP 产物：rEFInd（`esp-refind.img`）
+
+**一句话**：`esp-dvd.img` 一个字节都没改，还是 GRUB 在 `EFI/BOOT`；rEFInd 只存在于
+另一个**并列**的产物 `esp-refind.img` 里。想用 rEFInd 就刷它，想回退就刷回
+`esp-dvd.img`，两个文件互不依赖。
+
+### 10.1 两个产物对照
+
+| 文件 | 谁生成 | `\EFI\BOOT\BOOTAA64.EFI` | GRUB 在哪 | CI artifact |
+|---|---|---|---|---|
+| `esp-dvd.img` | `Tools/fetch-debian-dvd-esp.sh`（默认） | GRUB | `EFI/BOOT/BOOTAA64.EFI`（原位） | `esp-dvd-<n>` |
+| `esp-refind.img` | 同上，加 `REFIND=1` | **rEFInd** | `EFI/grub/grubaa64.efi` | `esp-refind-<n>` |
+
+两者内容除下面 6 个文件外完全相同（同一份 `grub.cfg`、同一个 `a3.dtb`、同一个
+`a3-Image`，来自同一次构建）。ESP 大小仍是 `-s` 的 400 MiB，只多约 0.6 MiB（见 10.6）。
+
+### 10.2 `esp-refind.img` 里的布局
+
+```
+/EFI/BOOT/BOOTAA64.EFI            rEFInd 0.14.2 (aarch64, 258,280 B)
+/EFI/BOOT/refind.conf             rEFInd 实际读的配置（它自己的目录）
+/EFI/BOOT/drivers_aa64/*.efi      文件系统驱动（见 10.5）
+/EFI/refind/refind.conf           同一份配置的副本（人们习惯的位置）
+/EFI/refind/drivers_aa64/*.efi     同一组驱动的副本
+/EFI/grub/grubaa64.efi            原来的 GRUB（208 KB～几 MB，和 esp-dvd.img 里那个同一份二进制）
+/boot/grub/grub.cfg               三份 grub.cfg 照旧：/boot/grub、/EFI/debian、/grub.cfg
+/a3.dtb  /a3-Image  /Image  /initrd.gz  /a3-menu.cfg.example   照旧
+```
+
+为什么 GRUB 要挪位置：固件只认一个路径，`PlatformTryEspLoader()`
+（`Silicon/MediaTek/MediaTekPkg/Library/PlatformBootManagerLib/PlatformBm.c:744`）
+对每个 FAT 卷尝试打开 `\EFI\BOOT\BOOTAA64.EFI` 并 `LoadImage`+`StartImage`。
+自动启动 rEFInd 只有这一个位置，所以 GRUB 必须让位。
+
+### 10.3 rEFInd 菜单（三条，全部手写，不依赖自动发现）
+
+| # | 菜单标题 | 内核 | 设备树 | 依赖 |
+|---|---|---|---|---|
+| 1 | `A3 fnOS: kernel from the rootfs /boot (same as GRUB entry A)` | rootfs 的 `/boot/Image`（`volume <p44 GUID>`） | `dtb=boot/a3.dtb` | ext4 驱动 |
+| 2 | `A3 ESP kernel: released rollback image (/a3-Image + /a3.dtb)` | ESP 的 `/a3-Image` | `dtb=a3.dtb` | 只读 FAT，最稳 |
+| 3 | `GRUB: original menu (A/A1/B/C/D/E/F/G)` | 不引导内核，`loader \EFI\grub\grubaa64.efi` | GRUB 自己用 `devicetree` | 只读 FAT |
+
+- `default_selection "A3 fnOS"` → 超时后进 1（等价于现在 GRUB 的 `default=A`）
+- `timeout 10`：无人按键 10 s 后自动启动默认条目；**按任意键能停在菜单**
+- `textonly`：不走 rEFInd 的图形代码（上游 ARM64 移植的图形路径自己承认没在真机上测过）
+- `use_nvram false`：不往 NVRAM 写 rEFInd 自己的变量
+- `scan_all_linux_kernels false` + `dont_scan_files + grubaa64.efi`：菜单里只有上面三条，
+  不会出现 ESP 上那个装机器 `/Image`（没有 `root=`/`dtb=`，点了也起不来）
+
+条目 1 的命令行和 GRUB 菜单 A 的那一行**逐字相同**（多了 `dtb=`），条目 2 和 GRUB
+菜单 B / A 的回退分支相同。`Tools/check-refind-conf.js` 会解析 `mkesp.sh` 里的两段
+配置并断言这一点，防止两边漂移。
+
+### 10.4 aarch64 上 DTB 怎么传（这一节是本次集成的关键）
+
+**rEFInd 不能传 DTB。** 0.14.2 的配置文件里没有任何 `dtb`/`devicetree`/FDT 相关的
+token（`refind-bin-0.14.2/refind/refind.conf-sample` 与 `docs/refind/configfile.html`
+全文检索 `dtb`/`FDT`/`device tree` 均为 0 命中），它能给的只有 `loader`/`initrd`/`options`。
+
+**但我们的内核自己会加载 DTB**：
+
+```
+kernel/6.18/config.fragment:101   CONFIG_EFI_ARMSTUB_DTB_LOADER=y
+work/linux-6.18.58/.config:1777   CONFIG_EFI_ARMSTUB_DTB_LOADER=y
+work/linux-6.18.58/.config:574    CONFIG_EFI_STUB=y
+```
+
+`dtb=` 的实现链（内核源码，`work/linux-6.18.58/`）：
+
+```
+drivers/firmware/efi/libstub/fdt.c:254     efi_load_dtb(image, ...)     ← allocate_new_fdt_and_exit_boot()
+drivers/firmware/efi/libstub/efistub.h:1099 handle_cmdline_files(image, L"dtb=", ...)
+drivers/firmware/efi/libstub/file.c:190     handle_cmdline_files()
+drivers/firmware/efi/libstub/file.c:110     find_file_option()  → 去掉前导 '/' 和 '\'
+drivers/firmware/efi/libstub/file.c:82      efi_open_volume(image) → 打开【内核自己所在那个卷】
+```
+
+所以 `dtb=` 的路径语义是：**相对内核文件所在的那个卷的根目录**，不是相对 ESP，
+也不是相对 rEFInd 所在目录。于是：
+
+| rEFInd 条目里的内核 | 正确写法 | 实际打开的文件 |
+|---|---|---|
+| `\boot\Image`（rootfs，配 `volume <p44 GUID>`） | `dtb=boot/a3.dtb` | rootfs 的 `/boot/a3.dtb` |
+| `\a3-Image`（ESP 根目录） | `dtb=a3.dtb` | ESP 的 `/a3.dtb` |
+
+> ⚠️ **给 rootfs 内核写 `dtb=/a3.dtb` 是错的**：它会在 rootfs 根目录找 `/a3.dtb`，
+> 而不是 ESP 上的那份，结果是 "Failed to load device tree!"，直接起不来。
+> 两者写法上的区别只有一个 `boot/`，`refind.conf` 里已经按上表写死，
+> `Tools/check-refind-conf.js` 也会检查（带 `volume` 的条目必须 `boot/a3.dtb`）。
+
+另一个前提是 **Secure Boot 必须是关的**：`fdt.c:249` 里如果
+`efi_get_secureboot() != efi_secureboot_mode_disabled`，`dtb=` 会被**静默忽略**并打印
+`Ignoring DTB from command line.`。这块板子的固件里没有任何 SecureBoot 支持
+（`Platform/`、`Silicon/` 下搜不到 `SecureBoot`/`SetupMode`），
+`efi_get_secureboot_mode()` 读 `SecureBoot` 变量得到 `EFI_NOT_FOUND` →
+`efi_secureboot_mode_disabled`（`include/linux/efi.h:1146`），所以 `dtb=` 生效。
+
+**上机怎么确认**：启动时串口/屏幕上应出现
+
+```
+Using DTB from command line
+```
+
+而不是 `Using DTB from configuration table` / `Generating empty DTB` /
+`Ignoring DTB from command line.`。前两者说明 `dtb=` 没被采用。
+
+### 10.5 arm64 文件系统支持矩阵
+
+依据：fork 的仓库树（GitHub trees API 全量列出 768 个 blob）、fork 内 0.14.2 自带的
+`docs/refind/drivers.html`、`docs/refind/configfile.html`、`NEWS.txt`。
+
+| 文件系统 | aarch64 驱动 | 大小 | `drivers_aa64/` 里 | 加载后 rEFInd 能扫 | 依据 |
+|---|---|---|---|---|---|
+| **FAT16/32（ESP）** | 不需要，用**固件自己的** FAT 驱动 | — | — | ✅ 一定能扫（rEFInd 靠固件的 SimpleFileSystem） | `a3.fdf` 里有 `FatPkg`；`drivers.html`："EFI systems normally boot from ... FAT"、"all EFI implementations can read FAT" |
+| **ext2 / ext3** | `ext2_aa64.efi` | 21,928 B | ✅ 已放 | ✅ | 同一文档："it's called an ext2fs driver, it also works with ext3fs" |
+| **ext4** | `ext4_aa64.efi` | 22,472 B | ✅ 已放 | ✅（默认条目靠它） | 同一文档的 Ext4fs 一节 |
+| **Btrfs** | `btrfs_aa64.efi` | 60,904 B | ✅ 已放 | ✅ | 同一文档的 Btrfs 一节 |
+| **ISO-9660** | `iso9660_aa64.efi` | 21,128 B | ✅ 已放 | ✅（能列 ISO 里的文件） | 同一文档的 ISO-9660 一节（注意：从 El Torito 内存盘启动时该驱动会拒绝访问光盘本身） |
+| **HFS+** | `hfs_aa64.efi` | 23,112 B | ✅ 已放 | ✅ | 同一文档的 HFS+ 一节 |
+| **ReiserFS** | `reiserfs_aa64.efi` | 24,360 B | ✅ 已放 | ✅ | 同一文档；上游已计划随内核移除该文件系统 |
+| **NTFS** | ❌ **0.14.2 没有** | — | — | ❌ 不加驱动读不到，也就扫不到 | fork 的 `drivers_aa64/`、`drivers_x64/`、`drivers_ia32/` 三个目录在 0.14.2 里都**没有** ntfs；同一个 fork 的 `refind-bin-0.11.4/refind/drivers_aa64/ntfs_aa64.efi`（27,488 B）还有 |
+| exFAT / XFS / JFS / ZFS / UDF … | ❌ 没有 | — | — | ❌ | `drivers.html`：这些要另找驱动（Pete Batard 的 efifs 项目等），rEFInd 只带上面几种 |
+
+**"驱动放到 ESP 上会被自动加载吗？"——会。** 依据 `drivers.html`：
+
+> "To install a driver, you must copy it ... to the `drivers` or `drivers_arch`
+> subdirectory of the **main rEFInd installation directory**" …
+> "When you reboot after installing drivers, rEFInd should **automatically detect
+> and use the drivers** you install."
+
+"主目录"就是 rEFInd 二进制所在的目录。rEFInd 在这块板子上位于 `EFI/BOOT`，
+所以驱动正确位置是 **`EFI/BOOT/drivers_aa64/`**；同一份 `drivers.html` 也明确说
+主目录"通常就是 `EFI/refind` 或 `EFI/BOOT`"，而 `configfile.html` 给出的配置文件
+示例里就有 `/boot/EFI/BOOT/refind.conf`。为了不赌 rEFInd 到底认哪个目录，脚本把
+**配置和驱动在两个目录里各放一份**（多 0.34 MiB，见 10.6），两处内容由脚本同一段
+heredoc 生成，不会不一致。
+
+**没有 ext4 驱动会怎样**：rEFInd 打不开 p44 这个卷，条目 1 报 `not found`，
+默认启动失败（见 10.8 怎么救）。所以驱动是必需项，`REFIND_FETCH_DRIVERS=1`
+在 CI 里是写死的。
+
+### 10.6 体积增量（相对 `esp-dvd.img`）
+
+| 项目 | 单个 | 份数 | 小计 |
+|---|---|---|---|
+| `refind_aa64.efi` | 258,280 B | 1（`EFI/BOOT/BOOTAA64.EFI`） | 258,280 B |
+| `refind.conf` | 5,858 B | 2（`EFI/BOOT` + `EFI/refind`） | 11,716 B |
+| aa64 文件系统驱动 6 个 | 173,904 B | 2（两个 `drivers_aa64/`） | 347,808 B |
+| **合计** | | | **617,804 B ≈ 603 KiB ≈ 0.59 MiB** |
+
+占 400 MiB ESP 的 **0.15 %**；`-s` 不需要改。GRUB 不占额外空间（它只是从
+`EFI/BOOT` 挪到 `EFI/grub`）。`Themes/` 一个字节都没放：菜单是 `textonly`，
+图标用不上（fork 的 `Themes/` 是 2.2 MB，`refind-bin-0.14.2/refind/icons/` 也接近 1 MB）。
+
+### 10.7 怎么构建、怎么刷、怎么回退
+
+构建（本机或 CI 都行，**不需要 EDK2**，只需要 mtools / dosfstools）：
+
+```sh
+REFIND_FETCH_DRIVERS=1 Tools/fetch-refind.sh        # 一次，256 KB + 170 KB，带 SHA-256 校验
+REFIND=1 Tools/fetch-debian-dvd-esp.sh -o esp-dvd.img -c iso-cache
+#   → esp-dvd.img（没变） + esp-refind.img
+# 只画 rEFInd 版、不要 GRUB 版时：
+# Tools/mkesp-refind.sh -g grubaa64.efi -A kernel-bundle/boot/Image -B kernel-bundle/boot/a3.dtb
+```
+
+刷机：和 `esp-dvd.img` 完全一样，写到 **cache 分区（p43，FAT32，上限
+452,984,832 B）**，用 `.img` 或 `esp-refind.simg` 都行，分区名以你平时用的刷机脚本为准。
+
+回退：刷回 `esp-dvd.img` 即可，不需要进系统、不需要拆机（见 10.8 路径 D）。
+
+想换默认条目 / 超时（不用改脚本，构建时给环境变量）：
+
+```sh
+REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3 REFIND=1 Tools/fetch-debian-dvd-esp.sh ...
+```
+
+也可以事后在设备上改 ESP 上的 `/EFI/BOOT/refind.conf`（`default_selection` 换成
+`"GRUB"`、`timeout` 改成 3），或直接用 `TextEdit`/`edit` 在固件 Shell 里改。
+
+### 10.8 应急：rEFInd 起不来怎么办（远程刷机必读）
+
+先看固件的兜底行为（`PlatformBm.c` 的 `PlatformTryEspLoader`）：它逐个卷尝试
+`LoadImage`+`StartImage` `\EFI\BOOT\BOOTAA64.EFI`；**`LoadImage` 失败（文件损坏/非 PE）
+或 `StartImage` 返回错误时会继续试下一个卷，全都不行就落到固件内置的 UEFI Shell**
+（`a3.fdf:229` 有 `ShellPkg/Application/Shell/Shell.inf`，`a3.fdf:244` 有 `UiApp`）。
+注意：rEFInd **能启动但卡住/黑屏**（自己死循环）时，固件没有超时机制，只能断电重启。
+
+按严重程度，四条路：
+
+| 情况 | 现象 | 怎么做 |
+|---|---|---|
+| **A. 菜单出来了，默认条目报错** | rEFInd 列出三条，超时后条目 1 显示 `not found` / 加载失败 | 用 **USB 键盘**（`docs/otg.md`：OTG 线 ID 接地 + USB 键盘可用）按 `↓` 选到 `A3 ESP kernel` 或 `GRUB: original menu`，回车。理由：条目 2/3 只读 ESP 上的 FAT，没有额外依赖 |
+| **B. rEFInd 完全起不来** | 黑屏 / 一行报错后停住 / 自己重启 | 断电重启，让固件走到内置 Shell（也会在 rEFInd 直接返回错误时自动落下）。在 Shell 里：`map -r` 找到 ESP，`fs0:` 进入，然后 `\EFI\grub\grubaa64.efi` —— 直接起 GRUB，等于原来的机器 |
+| **C. 还能进 Linux** | 系统正常，只是 rEFInd 不听话 | 把 GRUB 复制回 `EFI/BOOT`，rEFInd 立即失效：`cp /mnt/esp/EFI/grub/grubaa64.efi /mnt/esp/EFI/BOOT/BOOTAA64.EFI`（cache 分区是 `/dev/mmcblk0p43`）。或者只改 `/mnt/esp/EFI/BOOT/refind.conf`：`default_selection "GRUB"`、`timeout 3` |
+| **D. 彻底进不去** | 停电重启循环 / 什么都不显示 | 从 PC 用 fastboot 把 `esp-dvd.img`（或 `.simg`）刷回 cache 分区。这条不依赖设备里任何东西，只要 LK/fastboot 还能进 |
+
+> **推荐的上机顺序**：第一次刷 `esp-refind.img` 时**手放在键盘上**（或先串口/OTG 准备
+> 好），看到菜单再走开；确认能进系统后，再让 `timeout 10` 自己跑。
+> 第一次开机就无人值守地刷 rEFInd 版，是最容易把自己关在门外的做法。
+
+### 10.9 已知风险（如实列出）
+
+| 风险 | 说明 / 缓解 |
+|---|---|
+| **rEFInd 图形在 ARM64 上没被测过** | 上游 `NEWS.txt`（ARM64 移植条目）："…I used QEMU … I couldn't get QEMU to create a video card, so I used a serial terminal, which means **the graphics features are untested**" —— 所以本项目用 `textonly`，只走和 GRUB 同一套固件文本控制台。想试图形就删掉那一行 |
+| **默认条目依赖 ext4 驱动读 rootfs** | rEFInd 的 ext4 驱动文档自己写 "may not work with all ext4 filesystems"；`mke2fs` 新版本会默认开 `orphan_file` 等 incompat 特性，驱动可能拒绝该卷 → 默认条目失败。先查 `dumpe2fs -h /dev/mmcblk0p44 \| grep features`；真撞上就临时把默认改成 `GRUB`（条目 3 一定能起），或用 `tune2fs -O ^orphan_file`（需卸载） |
+| **无人值守时默认条目失败 = 停在菜单** | rEFInd 没有"失败自动换下一条"的机制（`default_selection` 只是选谁高亮，不是回退链）。要最大安全就把默认换成 GRUB：`REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3` |
+| **多 5～10 s 开机时间** | rEFInd 超时 10 s + 扫描盘。按任意键立即停，回车立即启动默认条目；也可以把 `REFIND_TIMEOUT` 调小 |
+| **不影响 `esp-dvd.img`** | `mkesp.sh` 里每一行 rEFInd 相关代码都在 `if [ -n "$REFIND" ]` 里（`Tools/check-refind-conf.js` 会断言），默认模式不新建目录、不新增文件；CI 缓存键已把 `Tools/fetch-refind.sh`、`Tools/mkesp-refind.sh` 纳入，不会命中旧缓存 |
+| **不写盘** | rEFInd 用 `use_nvram false`；板上 eMMC 的 EDK2 块写本来就是空壳（`A3BlkWriteBlocks` 返回 `EFI_WRITE_PROTECTED`），见本文档"为什么放弃了标志位 + GRUB 自动回退" |

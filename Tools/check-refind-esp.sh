@@ -1,0 +1,150 @@
+#!/bin/sh
+# Verify the layout of an rEFInd-variant ESP image (esp-refind.img).
+#
+# This is the check that would have caught every mistake that makes the phone
+# show nothing: rEFInd not at /EFI/BOOT/BOOTAA64.EFI, GRUB not where
+# refind.conf says it is, a missing refind.conf, a GRUB binary replaced by
+# something that is not aarch64, a grub.cfg copy lost.
+#
+# It reads the image with mtools and needs no privileges and no loop device,
+# so it runs on the CI runner right after Tools/fetch-debian-dvd-esp.sh.
+#
+# Usage: Tools/check-refind-esp.sh esp-refind.img [refind_aa64.efi]
+set -eu
+
+IMG=${1:?usage: $0 <esp-refind.img> [refind_aa64.efi]}
+shift
+SELF=$(cd "$(dirname "$0")" && pwd)
+REFIND_EFI=${1:-${REFIND_EFI:-$SELF/prebuilt/refind/refind_aa64.efi}}
+
+[ -f "$IMG" ] || { echo "image not found: $IMG" >&2; exit 1; }
+command -v mdir >/dev/null 2>&1 || { echo "mtools missing (apt install mtools)" >&2; exit 1; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+fail=0
+ok()   { echo "  OK   $*"; }
+bad()  { fail=$((fail + 1)); echo "  FAIL $*"; }
+size_of() { wc -c < "$1" | tr -d ' '; }
+# PE machine type at pe+4, printed as a 16-bit word in host byte order: on the
+# x86_64 runners an aarch64 image reads back as "aa64".
+machine_of() {
+  pe=$(od -An -tu4 -j 60 -N4 "$1" | tr -d ' \n')
+  [ -n "$pe" ] || return 1
+  od -An -tx2 -j $((pe + 4)) -N2 "$1" | tr -d ' \n'
+}
+
+echo "== checking $IMG =="
+echo "   $(ls -l "$IMG" | awk '{print $5}') bytes"
+
+# 1. the two loaders -------------------------------------------------------
+if get /EFI/BOOT/BOOTAA64.EFI "$WORK/bootaa64.efi"; then
+  ok "\\EFI\\BOOT\\BOOTAA64.EFI exists ($(size_of "$WORK/bootaa64.efi") bytes)"
+  m=$(machine_of "$WORK/bootaa64.efi" || true)
+  [ "$m" = "aa64" ] && ok "  it is an aarch64 PE image" || bad "  machine type '$m', expected aa64"
+  if [ -f "$REFIND_EFI" ]; then
+    if [ "$(sha256sum "$WORK/bootaa64.efi" | cut -d' ' -f1)" = \
+         "$(sha256sum "$REFIND_EFI" | cut -d' ' -f1)" ]; then
+      ok "  it is byte-identical to $REFIND_EFI (rEFInd)"
+    else
+      bad "  it does not match $REFIND_EFI - is rEFInd really installed here?"
+    fi
+  else
+    echo "  SKIP  no $REFIND_EFI to compare against"
+  fi
+else
+  bad "\\EFI\\BOOT\\BOOTAA64.EFI missing (the firmware looks for exactly this path)"
+fi
+
+if get /EFI/grub/grubaa64.efi "$WORK/grubaa64.efi"; then
+  gsize=$(size_of "$WORK/grubaa64.efi")
+  ok "\\EFI\\grub\\grubaa64.efi exists ($gsize bytes)"
+  m=$(machine_of "$WORK/grubaa64.efi" || true)
+  [ "$m" = "aa64" ] && ok "  it is an aarch64 PE image" || bad "  machine type '$m', expected aa64"
+  # GRUB arm64 standalone with our modules is well over 100 KiB; anything
+  # smaller means the wrong file was copied (or a truncated one).
+  [ "$gsize" -gt 100000 ] && ok "  size looks like GRUB ($gsize > 100000)" \
+    || bad "  only $gsize bytes - that is not a GRUB arm64 standalone"
+  if [ -f "$WORK/bootaa64.efi" ] && [ "$gsize" = "$(size_of "$WORK/bootaa64.efi")" ]; then
+    bad "  EFI/grub/grubaa64.efi has the same size as rEFInd - GRUB was not moved"
+  fi
+  # The embedded GRUB config must still carry our menu, i.e. the binary that
+  # was moved is the one built with -g/grub-mkstandalone in this run, and the
+  # files on the ESP are the three copies of the same menu.
+  if grep -qa "A) A3 kernel from rootfs /boot" "$WORK/grubaa64.efi"; then
+    ok "  it has our menu embedded (A) A3 kernel ...)"
+  else
+    bad "  no 'A) A3 kernel from rootfs /boot' string inside GRUB - wrong binary?"
+  fi
+else
+  bad "\\EFI\\grub\\grubaa64.efi missing (refind.conf points at it)"
+fi
+
+# 2. both config files -----------------------------------------------------
+for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
+  if get "$p" "$WORK/$(echo "$p" | tr '/' '_')"; then
+    f=$WORK/$(echo "$p" | tr '/' '_')
+    ok "$p exists ($(size_of "$f") bytes)"
+    grep -q '\\EFI\\grub\\grubaa64.efi' "$f" \
+      && ok "  it names the GRUB entry" || bad "  no GRUB menuentry in it"
+    grep -q 'dtb=boot/a3.dtb' "$f" \
+      && ok "  rootfs entry passes dtb=boot/a3.dtb" || bad "  rootfs entry has no dtb= (would boot without a device tree)"
+    grep -q '^timeout [0-9]' "$f" \
+      && ok "  it has a timeout" || bad "  no timeout - an unattended boot would sit in the menu"
+    grep -q '^default_selection' "$f" \
+      && ok "  it has a default_selection" || bad "  no default_selection"
+    if grep -q '@REFIND_' "$f"; then bad "  unsubstituted @REFIND_...@ placeholder left in it"; fi
+  else
+    bad "$p missing"
+  fi
+done
+
+# 3. the GRUB side is untouched -------------------------------------------
+for p in /boot/grub/grub.cfg /EFI/debian/grub.cfg /grub.cfg; do
+  if get "$p" "$WORK/gc$(echo "$p" | tr '/' '_')"; then
+    grep -q '^set default="A) A3 kernel from rootfs /boot' "$WORK/gc$(echo "$p" | tr '/' '_')" \
+      && ok "$p keeps default = A" || bad "$p: default is not entry A"
+  else
+    bad "$p missing"
+  fi
+done
+
+gets=$(ls -l "$WORK"/gc_* 2>/dev/null | awk '{print $5}' | sort -u | wc -l | tr -d ' ')
+[ "$gets" = "1" ] && ok "all grub.cfg copies are identical" \
+  || bad "the grub.cfg copies differ ($gets different sizes)"
+
+# 4. ESP payload the rEFInd entries refer to ------------------------------
+get /a3.dtb "$WORK/a3.dtb" && ok "/a3.dtb present ($(size_of "$WORK/a3.dtb") bytes)" \
+  || bad "/a3.dtb missing (the ESP-kernel entry and GRUB both use it)"
+if get /a3-Image "$WORK/a3-Image"; then
+  ok "/a3-Image present ($(size_of "$WORK/a3-Image") bytes)"
+else
+  echo "  WARN no /a3-Image: refind.conf entry 2 (ESP rollback kernel) will fail"
+  echo "       build with ESP_EMBED_KERNEL=1 to get it"
+fi
+
+# 5. drivers --------------------------------------------------------------
+ndrv=0
+for f in ext2 ext4 btrfs iso9660 hfs reiserfs; do
+  if get "/EFI/BOOT/drivers_aa64/${f}_aa64.efi" "$WORK/${f}.efi"; then
+    m=$(machine_of "$WORK/${f}.efi" || true)
+    if [ "$m" = "aa64" ]; then ndrv=$((ndrv + 1)); else bad "drivers_aa64/${f}_aa64.efi is not aarch64 ('$m')"; fi
+  fi
+done
+if [ "$ndrv" -ge 1 ]; then
+  ok "filesystem drivers on the ESP: $ndrv"
+  get /EFI/BOOT/drivers_aa64/ext4_aa64.efi "$WORK/e4" >/dev/null 2>&1 \
+    && ok "  ext4_aa64.efi present (the default entry needs it)" \
+    || bad "  no ext4_aa64.efi: refind.conf entry 1 (rootfs /boot/Image) cannot read ext4 and the default boot fails"
+else
+  bad "no filesystem drivers in \\EFI\\BOOT\\drivers_aa64 (only FAT is readable)"
+fi
+
+echo
+if [ "$fail" -eq 0 ]; then
+  echo "rEFInd ESP IMAGE OK"
+else
+  echo "$fail PROBLEM(S) in $IMG"
+fi
+exit "$([ "$fail" -eq 0 ] && echo 0 || echo 1)"

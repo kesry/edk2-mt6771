@@ -15,8 +15,33 @@
 # image must not exceed that or fastboot rejects it with
 # "sparse image size span overflow". The default here is 400 MiB.
 #
+# Two independent images can be produced:
+#
+#   $OUT                  (default esp-dvd.img)  GRUB at /EFI/BOOT/BOOTAA64.EFI.
+#                                               This is the image that has always
+#                                               been flashed and it is byte-for-byte
+#                                               what this script produced before.
+#   esp-refind.img        (only with REFIND=1)  rEFInd at /EFI/BOOT/BOOTAA64.EFI,
+#                                               the same GRUB moved to
+#                                               /EFI/grub/grubaa64.efi plus a
+#                                               refind.conf.  See
+#                                               docs/boot-flow.md, section
+#                                               "两个 ESP 产物".
+#
+# The rEFInd binary itself is NOT downloaded here (this script's job is the
+# Debian ISO); run Tools/fetch-refind.sh first.
+#
 # Usage:
 #   Tools/fetch-debian-dvd-esp.sh [-o esp-dvd.img] [-c iso-cache] [-s sizeMB]
+#   REFIND=1 Tools/fetch-debian-dvd-esp.sh ...      # + esp-refind.img
+#
+# Environment:
+#   A3KERNEL / A3DTB   released kernel + dtb to embed on the ESP (rollback)
+#   REFIND=1           also build esp-refind.img
+#   REFIND_OUT         where to put it (default: <dir of $OUT>/esp-refind.img)
+#   REFIND_EFI         rEFInd binary (default Tools/prebuilt/refind/refind_aa64.efi)
+#   REFIND_DRIVERS     dir of drivers_aa64 files (default the fetched ones)
+#   REFIND_DEFAULT, REFIND_TIMEOUT   see Tools/mkesp.sh
 set -eu
 
 OUT=esp-dvd.img
@@ -195,14 +220,62 @@ if command -v dtc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f 
   fi
 fi
 echo "== building ESP =="
-if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
-  if [ -n "$HOSTDTB" ]; then
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -M "$RAMOOPSDTB" -k "$VMLINUZ" -i "$INITRD" ${A3KERNEL:+-A "$A3KERNEL"} ${A3DTB:+-B "$A3DTB"} -s "$SIZE_MB"
+MKESP="$(dirname "$0")/mkesp.sh"
+
+# build_esp <output> <grub|refind>
+#
+# One function so that the rEFInd variant reuses the exact same payload and
+# option set as the normal image instead of growing a second copy of this call
+# that could drift.  The option list per branch is the one this script has
+# always used (including the fact that -M is only passed together with -H);
+# "refind" merely appends -r/-R for Tools/mkesp.sh.
+build_esp() {
+  _esp_out=$1
+  _esp_mode=$2
+  set -- -o "$_esp_out"
+  if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
+    if [ -n "$HOSTDTB" ]; then
+      set -- "$@" -g "$GRUBEFI" -H "$HOSTDTB" -O "$OTGDTB" -S "$SLOWDTB" -M "$RAMOOPSDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    else
+      set -- "$@" -g "$GRUBEFI" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+    fi
   else
-    sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -g "$GRUBEFI" -O "$OTGDTB" -S "$SLOWDTB" -k "$VMLINUZ" -i "$INITRD" ${A3KERNEL:+-A "$A3KERNEL"} ${A3DTB:+-B "$A3DTB"} -s "$SIZE_MB"
+    set -- "$@" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
   fi
-else
-  sh "$(dirname "$0")/mkesp.sh" -o "$OUT" -k "$VMLINUZ" -i "$INITRD" -s "$SIZE_MB"
+  if [ -n "$GRUBEFI" ] && [ -f "$GRUBEFI" ]; then
+    if [ -n "${A3KERNEL:-}" ]; then set -- "$@" -A "$A3KERNEL"; fi
+    if [ -n "${A3DTB:-}" ]; then set -- "$@" -B "$A3DTB"; fi
+  fi
+  if [ "$_esp_mode" = "refind" ]; then
+    set -- "$@" -r "$REFIND_EFI"
+    if [ -n "${REFIND_DRIVERS:-}" ]; then set -- "$@" -R "$REFIND_DRIVERS"; fi
+  fi
+  sh "$MKESP" "$@"
+}
+
+build_esp "$OUT" grub
+
+# ---------------------------------------------------------------------------
+# The rEFInd variant.  Opt-in: nothing below runs unless REFIND=1, so the
+# esp-dvd.img this script has always produced is built by exactly the same
+# call as before and nothing is added to it.
+# ---------------------------------------------------------------------------
+if [ "${REFIND:-0}" = "1" ]; then
+  REFIND_EFI=${REFIND_EFI:-$SELF_ROOT/Tools/prebuilt/refind/refind_aa64.efi}
+  if [ ! -f "$REFIND_EFI" ]; then
+    echo "rEFInd binary not found: $REFIND_EFI" >&2
+    echo "run (REFIND_FETCH_DRIVERS=1) Tools/fetch-refind.sh first" >&2
+    exit 1
+  fi
+  if [ -z "${REFIND_DRIVERS:-}" ] && [ -d "$SELF_ROOT/Tools/prebuilt/refind/drivers_aa64" ]; then
+    REFIND_DRIVERS=$SELF_ROOT/Tools/prebuilt/refind/drivers_aa64
+  fi
+  REFIND_OUT=${REFIND_OUT:-$(dirname "$OUT")/esp-refind.img}
+  echo
+  echo "== building the rEFInd variant: $REFIND_OUT =="
+  build_esp "$REFIND_OUT" refind
+  echo "   rEFInd image: $REFIND_OUT"
+  echo "   GRUB image is untouched: $OUT"
 fi
 
 echo
