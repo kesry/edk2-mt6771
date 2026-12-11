@@ -494,8 +494,8 @@ PCI 则 MCFG，无 `console=` 参数则 SPCR，需要描述 SMMU/ITS 则 IORT，
 |---|---|---|---|---|---|
 | 1 | GICv3（`MADT`，不建 DSDT 设备） | — | GICD `0x0c000000`+0x40000；GICR `0x0c100000`+0x200000 | `drivers/irqchip/irq-gic-v3.c` | 无（`gic_acpi_init` 已支持） |
 | 2 | Generic timer（`GTDT`） | — | GSIV 29/30/27/26 | `drivers/clocksource/arm_arch_timer.c` | 无 |
-| 3 | `\_SB.UART0` | `PNP0501`（方案 A，**需实测**）或 `PRP0001`+`mediatek,mt6577-uart` | Mem `0x11002000`+0x1000；`Interrupt(Level,ActiveHigh) {123}` | `8250_mtk.c`（OF-only） | **要加 `acpi_match_table`**；`devm_clk_get_enabled("baud"/"bus")` 在 ACPI 下拿不到时钟 |
-| 4 | `\_SB.UART1/2` | 同上 | `0x11003000`（SPI 92→GSIV 124）、`0x11004000`（SPI 93→GSIV 125） | 同上 | 同上（本板未引出，可延后） |
+| 3 | `\_SB.UAR0` | `PNP0501`（方案 A，**需实测**）或 `PRP0001`+`mediatek,mt6577-uart` | Mem `0x11002000`+0x1000；`Interrupt(Level,ActiveHigh) {123}` | `8250_mtk.c`（OF-only） | **要加 `acpi_match_table`**；`devm_clk_get_enabled("baud"/"bus")` 在 ACPI 下拿不到时钟 |
+| 4 | `\_SB.UAR1/2` | 同上 | `0x11003000`（SPI 92→GSIV 124）、`0x11004000`（SPI 93→GSIV 125） | 同上 | 同上（本板未引出，可延后） |
 | 5 | `\_SB.I2C0..11`（12 个） | `PRP0001`+`mediatek,mt8183-i2c` | 见 3.3 表（每口两段内存 + 一个 GSIV） | `i2c-mt65xx.c` | **`:1397` `of_device_get_match_data()`**、`:1398` `adap.dev.of_node`、`:1414` `mtk_i2c_parse_dt(of_node,…)` |
 | 6 | `\_SB.SPI0..5`（6 个） | `PRP0001`+`mediatek,mt6765-spi` | 见 3.3（`0x1100a000` 起，SPI 120/124/129/130/134/135） | `spi-mt65xx.c` | 需查/补 ACPI 路径（同类问题） |
 | 7 | `\_SB.MMC0`（eMMC） | `PRP0001`+`mediatek,mt6771-mmc` | Mem1 `0x11230000`+0x10000；**Mem2 `0x11f50000`+0x1000（top）**；`Interrupt {109}`（SPI 77） | `mtk-sd.c` | **`:3510-3512` "No DT found"**；`:3456-3487` 按名字取 `source`/`hclk` 时钟；需 `acpi_match_table` 选到 `mt6771_compat`（`needs_top_base=true`） |
@@ -532,7 +532,7 @@ ITS: 无（MT6771 的 GICv3 不带 ITS；DT 里无 ITS 节点）
 > `compatible="mediatek,mt6771-sysirq"`），它把 EINT 聚合成一个 SPI。ACPI **没有标准载体**表达它
 > —— 这一块只能靠驱动自己找（或固件预先配置好，让 Linux 只看到普通 SPI）。
 
-#### 3.3.2 UART（`\_SB.UART0/1/2`）
+#### 3.3.2 UART（`\_SB.UAR0/1/2`）
 
 | 项 | UART0 | UART1 | UART2 |
 |---|---|---|---|
@@ -1282,7 +1282,7 @@ grub> acpi
 | `Madt.aslc` | `APIC`（MADT） | GICD `0x0C000000`+`0x40000`（v3）、GICR `0x0C100000`+`0x200000`、8×GICC（MPIDR `0x0..0x3` / `0x100..0x103`）、无 ITS、PMU GSIV 23、VGIC maintenance GSIV 25 | DTS `:539-549`（GIC）、`:66-144`（cpu reg=MPIDR）、`:260-264`（PMU）；交叉核对 `MT8183.dsc:32-33,38-39` |
 | `Gtdt.aslc` | `GTDT` | GSIV 29/30/27/26、四个 timer flags = 0（电平/高有效）、`PlatformTimerCount = 0`、两个 counter 物理地址 0（纯系统寄存器定时器） | DTS `:571-576`；交叉核对 `MT8183.dsc:27-31` |
 | `Spcr.aslc` | `SPCR` | UART0 `0x11002000`、GSIV 123（SPI 91）、**Revision 4 + `PreciseBaudrate = 921600`**、26 MHz、8N1 无流控、接口类型 `0x12`（16550 with GAS）、字节访问 | DTS `:2171-2177`、`:596-601`；波特率 `Tools/mkesp.sh:103,107,112,150,186` |
-| `Dbg2.aslc` | `DBG2` | 同一 UART，子类型 `0x0012`，namespace 字符串 `\_SB.UART0`（与 DSDT 的 `Device (UART0)` 对应） | 同 SPCR + 本包 DSDT |
+| `Dbg2.aslc` | `DBG2` | 同一 UART，子类型 `0x0012`，namespace 字符串 `\_SB.UAR0`（与 DSDT 的 `Device (UAR0)` 对应） | 同 SPCR + 本包 DSDT |
 | `Pptt.aslc` | `PPTT` | 1 package → 2 cluster → 8 core，全为 20 字节节点、`Parent` 用 `OFFSET_OF` 计算、core 节点带 `AcpiProcessorIdValid` + UID 0..7、**无 cache 结构**（TODO 待实测容量） | DTS `:66-144`、`:146-185`（cpu-map）；`MT8183.dsc:38-39` |
 | `Dsdt.asl` | `DSDT` | 30 个设备（见 13.2），`DefinitionBlock` revision 6 | 每个设备头部注释写清 DTS 行号 |
 | `AcpiTables.inf` | — | `USER_DEFINED` 聚合模块，`FILE_GUID = 7E374E25-8E01-4FEE-87F2-390C23C606CD`（= `PcdAcpiTableStorageFile` 默认值） | `MdeModulePkg.dec:1172` |
