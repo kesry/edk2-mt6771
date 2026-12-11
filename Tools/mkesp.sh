@@ -682,7 +682,7 @@ dont_scan_files + grubaa64.efi
 #    rebuilds because the partition table is fixed by docs/porting.md.
 # ---------------------------------------------------------------------------
 menuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
-    icon os_fnos.png
+    icon /EFI/BOOT/icons/os_fnos.png
     volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
@@ -697,7 +697,7 @@ menuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
 #    this entry is for getting a broken rootfs kernel out of the way.
 # ---------------------------------------------------------------------------
 menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
-    icon boot_linux.png
+    icon /EFI/BOOT/icons/boot_linux.png
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
@@ -709,7 +709,7 @@ menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
 #    "exit" inside GRUB returns here, to the rEFInd menu.
 # ---------------------------------------------------------------------------
 menuentry "3) GRUB: original menu (A/A1/B/C/D/E/F/G)" {
-    icon os_uefi.png
+    icon /EFI/BOOT/icons/os_uefi.png
     loader \EFI\grub\grubaa64.efi
 }
 
@@ -726,7 +726,7 @@ REFINDCONF
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
 menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
-    icon os_alpine.png
+    icon /EFI/BOOT/icons/os_alpine.png
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
