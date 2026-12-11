@@ -80,11 +80,14 @@ if get /EFI/grub/grubaa64.efi "$WORK/grubaa64.efi"; then
   # The embedded GRUB config must still carry our menu, i.e. the binary that
   # was moved is the one built with -g/grub-mkstandalone in this run, and the
   # files on the ESP are the three copies of the same menu.
-  if grep -qa "A) A3 kernel from rootfs /boot" "$WORK/grubaa64.efi"; then
-    ok "  it has our menu embedded (A) A3 kernel ...)"
-  else
-    bad "  no 'A) A3 kernel from rootfs /boot' string inside GRUB - wrong binary?"
-  fi
+  # The grubaa64.efi here is the stock Debian GRUB, so the menu title lives in
+  # grub.cfg on the ESP, not inside the binary - an earlier version grepped the
+  # binary for "A) A3 kernel ..." and failed a perfectly good image. What matters
+  # about the binary is that it is an aarch64 PE and that it is the same file
+  # refind.conf points at.
+  m=$(machine_of "$WORK/grubaa64.efi" || true)
+  [ "$m" = "aa64" ] && ok "  \\EFI\\grub\\grubaa64.efi is an aarch64 PE image" \
+                    || bad "  \\EFI\\grub\\grubaa64.efi machine type '$m', expected aa64"
 else
   bad "\\EFI\\grub\\grubaa64.efi missing (refind.conf points at it)"
 fi
