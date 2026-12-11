@@ -186,8 +186,8 @@ for (const e of entries) ck(`loader in '${e.title.slice(0, 34)}'`, /^\s*loader\s
 // icon, because a rename in one place and not the other is exactly how the menu
 // loses them without anyone noticing.
 const powerEntries = [
-  ["4) Reboot", "A3Reboot.efi", "func_reset.png"],
-  ["5) Shut down", "A3Shutdown.efi", "func_shutdown.png"],
+  ["5) Reboot", "A3Reboot.efi", "func_reset.png"],
+  ["6) Shut down", "A3Shutdown.efi", "func_shutdown.png"],
 ];
 for (const [title, efi, icon] of powerEntries) {
   const e = entries.find((x) => x.title === title);

@@ -838,12 +838,12 @@ menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
 # small_icon_size), and these are first-row entries, so func_reset.png and
 # func_shutdown.png are drawn at the big size like every other menu icon.
 # ---------------------------------------------------------------------------
-menuentry "4) Reboot" {
+menuentry "5) Reboot" {
     icon /EFI/BOOT/icons/func_reset.png
     loader \EFI\tools\A3Reboot.efi
 }
 
-menuentry "5) Shut down" {
+menuentry "6) Shut down" {
     icon /EFI/BOOT/icons/func_shutdown.png
     loader \EFI\tools\A3Shutdown.efi
 }
@@ -869,7 +869,18 @@ REFINDCONF
 
 # Same root filesystem, different kernel: the released image the ESP carries. This is
 # the pair that always works, because it reads nothing but the ESP.
-menuentry "3) Alpine: kernel from the ESP, root filesystem on the microSD card" {
+# Kept even though it cannot work on the current card: with an SD host driver in the
+# firmware this becomes the self-contained path - kernel, device tree and root all on
+# the card. Until then rEFInd cannot resolve the volume and reports "Not found while
+# loading Image"; entry 4 is the one that boots.
+menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
+    volume $REFIND_TF_VOLUME
+    loader \boot\Image
+    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+}
+
+menuentry "4) Alpine: kernel from the ESP, root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
