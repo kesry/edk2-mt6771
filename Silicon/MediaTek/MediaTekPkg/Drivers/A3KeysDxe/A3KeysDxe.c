@@ -580,16 +580,19 @@ A3KeyToInputKey (
   switch (Key) {
     case A3_KEY_VOLUP:
       //
-      // Right, not Up. rEFInd draws its operating systems as a horizontal row
+      // Left for volume-up, Right for volume-down. The entries are a horizontal row
+      // 1-2-3-4, and the natural reading of "volume down" is "next one", which is
+      // Right; sending Left made the first press wrap backwards from 1 to 4.
+      // rEFInd draws its operating systems as a horizontal row
       // that you move along with Left/Right, and this board has no other way to
       // reach them - Up/Down only walk the tool row beneath. GRUB's menu is
       // vertical, but GRUB is the fallback and a USB keyboard reaches it; the
       // graphics menu is the one that has to work from the volume keys.
       //
-      InputKey->ScanCode = SCAN_RIGHT;
+      InputKey->ScanCode = SCAN_LEFT;
       break;
     case A3_KEY_VOLDN:
-      InputKey->ScanCode = SCAN_LEFT;
+      InputKey->ScanCode = SCAN_RIGHT;
       break;
     case A3_KEY_POWER:
       //

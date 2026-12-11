@@ -597,11 +597,6 @@ if [ -n "$REFIND" ]; then
 # single row of operating systems and nothing else.
 showtools
 
-# 200 keeps four icons inside the 1088-pixel logical width with room for their
-# gaps; 256 would push them onto a second row, which is exactly what we are
-# avoiding. The two brand icons are 256x256 so they stay sharp when scaled.
-big_icon_size 200
-
 timeout @REFIND_TIMEOUT@
 
 # Which entry is preselected/hit on timeout: any unique substring of its title.
@@ -838,7 +833,7 @@ TFENTRY
     # icon and nothing resembling fnOS, so these are generated from each project's
     # logo (fnOS: the horn mark with the Chinese wordmark cropped off; Alpine: the
     # hexagon with the wordmark cropped off), 256x256 with a transparent
-    # background so they stay sharp at big_icon_size.
+    # background so they stay sharp at any icon size rEFInd picks.
     for _f in "$(dirname "$0")/assets/refind"/*.png; do
       [ -f "$_f" ] || continue
       _b=$(basename "$_f")
