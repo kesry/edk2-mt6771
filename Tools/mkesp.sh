@@ -672,6 +672,7 @@ dont_scan_files + grubaa64.efi
 # highlighted one.
 menuentry "A3 boot menu - up/down to choose, power to boot" {
 submenuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)" {
+    icon os_linux.png
     volume 6FCE83A6-5273-4748-1145-C205EBB4B8AD
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
@@ -686,6 +687,7 @@ submenuentry "1) fnOS: kernel from the eMMC rootfs /boot (same as GRUB entry A)"
 #    this entry is for getting a broken rootfs kernel out of the way.
 # ---------------------------------------------------------------------------
 submenuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
+    icon boot_linux.png
     loader \a3-Image
     options "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
@@ -697,6 +699,7 @@ submenuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
 #    "exit" inside GRUB returns here, to the rEFInd menu.
 # ---------------------------------------------------------------------------
 submenuentry "3) GRUB: original menu (A/A1/B/C/D/E/F/G)" {
+    icon os_uefi.png
     loader \EFI\grub\grubaa64.efi
 }
 
@@ -714,6 +717,7 @@ REFINDCONF
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
 submenuentry "4) Alpine: kernel and root filesystem on the microSD card" {
+    icon os_unknown.png
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
