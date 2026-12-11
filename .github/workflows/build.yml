@@ -448,10 +448,6 @@ jobs:
 
   esp:
     runs-on: ubuntu-24.04
-    env:
-      # Part of the image, so it belongs in the cache key below - changing only
-      # the value used to hit the cache and silently ship the previous entry.
-      REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
     timeout-minutes: 90
     # No dependency on the kernel job: the ESP carries the *released* kernel as its
     # rollback entry, not the one this run builds, so the two run in parallel.
@@ -460,6 +456,10 @@ jobs:
       # A repository variable is used instead of a dispatch input because inputs
       # do not exist on push runs, which is how this kept defaulting to off.
       ESP_EMBED: ${{ vars.ESP_EMBED_KERNEL || '1' }}
+      # Which partition the microSD entry points at. It is part of the image, so
+      # it is repeated in the ESP cache key below - changing only this value used
+      # to hit the cache and silently ship the previous entry.
+      REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
