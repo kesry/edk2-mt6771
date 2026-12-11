@@ -460,6 +460,12 @@ jobs:
       # it is repeated in the ESP cache key below - changing only this value used
       # to hit the cache and silently ship the previous entry.
       REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
+      # Text mode on purpose: rEFInd's graphical menu is a horizontal row that you
+      # move along with Left/Right, and this board has only volume-up, volume-down
+      # and power - submenu entries stay hidden behind a key it does not have. The
+      # text menu is a vertical list where Up/Down changes the selection directly,
+      # so every entry is reachable. Set to 0 once touch works.
+      REFIND_TEXTONLY: '1'
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -549,7 +555,7 @@ jobs:
             esp-dvd.simg
             esp-refind.img
             esp-refind.simg
-          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}
+          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
