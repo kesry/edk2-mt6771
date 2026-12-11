@@ -1427,6 +1427,17 @@ Mt6771MmcInitCardAndInstallBlockIo (
   mBlkMedia.LastBlock        = (EFI_LBA)SectorCount - 1;
   mBlkMedia.IoAlign          = 0;
   mBlkMedia.LogicalBlocksPerPhysicalBlock = 1;
+  // This volume is genuinely read-only: A3BlkWriteBlocks() below returns
+  // EFI_WRITE_PROTECTED unconditionally, and LK additionally marks these
+  // partitions write-protected at the eMMC level.  Leaving ReadOnly at the
+  // ZeroMem default of 0 told every consumer the media was writable, so they
+  // tried a write, failed, and surfaced the failure - GRUB does this silently,
+  // while rEFInd stops at "Write Protected while scanning the \ directory" and
+  // waits for a keypress, because it creates its own vars/ directory at startup.
+  // Announcing the truth lets a well-behaved consumer skip the attempt instead.
+  // Purely descriptive: reads are unaffected, and nothing in this firmware writes
+  // to the eMMC (the variable store lives in the FV, not here).
+  mBlkMedia.ReadOnly         = TRUE;
 
   mBlkIo.Revision    = EFI_BLOCK_IO_PROTOCOL_REVISION;
   mBlkIo.Media       = &mBlkMedia;
