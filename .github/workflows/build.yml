@@ -489,7 +489,7 @@ jobs:
       # Which partition the microSD entry points at. It is part of the image, so
       # it is repeated in the ESP cache key below - changing only this value used
       # to hit the cache and silently ship the previous entry.
-      REFIND_TF_VOLUME: 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
+      REFIND_TF_VOLUME: 7b910df3-01
       # Text mode on purpose: rEFInd's graphical menu is a horizontal row that you
       # move along with Left/Right, and this board has only volume-up, volume-down
       # and power - submenu entries stay hidden behind a key it does not have. The
