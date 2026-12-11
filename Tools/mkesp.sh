@@ -169,8 +169,15 @@ if [ -n "$REFIND" ]; then
         "") echo "   warning: no icons directory (Tools/fetch-refind.sh puts one next to the binary)" >&2 ;;
         *)  echo "   warning: icons directory $REFIND_ICONS is empty" >&2 ;;
       esac
-      echo "   warning: without icons rEFInd falls back to TEXT mode by itself" >&2
-      echo "   warning: (configfile.html: no icons directory -> as if textonly)" >&2
+      # Fail, do not warn. A graphics image without icons boots into text with a
+      # "directory doesn't exist; setting textonly" message on screen, which looks
+      # like a broken build and is indistinguishable from one for whoever flashed
+      # it. If graphics is wanted, icons are not optional.
+      case "$REFIND_ICONS" in
+        "") echo "ERROR: graphics mode requested but no icons directory; run Tools/fetch-refind.sh first, or build with REFIND_TEXTONLY=1" >&2 ;;
+        *)  echo "ERROR: graphics mode requested but $REFIND_ICONS is empty; run Tools/fetch-refind.sh first, or build with REFIND_TEXTONLY=1" >&2 ;;
+      esac
+      exit 1
     elif [ "$REFIND_ICON_BYTES" -gt 5242880 ]; then
       echo "   note: icons total $REFIND_ICON_BYTES bytes, more than the 5 MiB this" >&2
       echo "   note: image budgeted for; both copies (EFI/BOOT/icons +" >&2
