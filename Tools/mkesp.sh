@@ -858,7 +858,10 @@ REFINDCONF
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
 menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
-    icon /EFI/BOOT/icons/os_alpine.png
+    # No icon line here on purpose. rEFInd resolves "icon" against the volume the
+    # entry names, and this one names the card - which has no EFI/BOOT/icons. With
+    # the line present the entry failed with "Invalid loader file"; without it the
+    # same entry boots. The default icon is what this entry had when it last worked.
     volume $REFIND_TF_VOLUME
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
