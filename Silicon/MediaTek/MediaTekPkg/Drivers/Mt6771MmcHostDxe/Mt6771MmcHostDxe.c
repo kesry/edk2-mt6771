@@ -22,6 +22,7 @@
 
 #include "Mt6771MmcHostDxe.h"
 
+#include <Library/BaseMemoryLib.h>
 #include <Library/PrintLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Protocol/BlockIo.h>
@@ -156,6 +157,7 @@ STATIC UINTN  mReadTraceCount;
 STATIC BOOLEAN mSectorDumped;
 STATIC BOOLEAN mTraceQuiet;
 STATIC UINTN   mPostReads;
+STATIC UINTN   mWriteTraceCount;
 STATIC MT6771_MMC_HOST_DATA  mHost;
 STATIC EFI_HANDLE             mHostHandle;
 
@@ -1286,6 +1288,19 @@ A3BlkReadBlocks (
   return EFI_SUCCESS;
 }
 
+//
+// Read every block back after writing it and fail with EFI_DEVICE_ERROR on a
+// mismatch. XFER_COMPL from the controller only means the data left the FIFO
+// and the card answered with a good CRC; it does not prove the card programmed
+// the block. The read-back costs one extra CMD17 per block (about 160 us at
+// 26 MHz 1-bit) and turns a silent ESP corruption into a visible error, which
+// matters because whatever rEFInd writes here is the only copy of its state.
+// Set to 0 if the extra reads ever turn out to dominate a workload.
+// Numeric on purpose: EDK2 defines TRUE as ((BOOLEAN)(1==1)), which is not a
+// valid #if expression.
+//
+#define A3_VERIFY_WRITES  1
+
 STATIC
 EFI_STATUS
 EFIAPI
@@ -1297,7 +1312,115 @@ A3BlkWriteBlocks (
   IN VOID                   *Buffer
   )
 {
-  return EFI_WRITE_PROTECTED;
+  UINT8       *In;
+  EFI_STATUS   Status;
+  UINT64       Blocks;
+#if A3_VERIFY_WRITES
+  UINT8        Verify[MT6771_MSDC_BLOCK_SIZE];
+#endif
+
+  //
+  // The media is not removable, so a stale MediaId means the caller cached a
+  // handle from a previous enumeration: refuse rather than write to a device
+  // the caller no longer owns.
+  //
+  if (MediaId != mBlkMedia.MediaId) {
+    return EFI_MEDIA_CHANGED;
+  }
+  if (Buffer == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if ((BufferSize % MT6771_MSDC_BLOCK_SIZE) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  //
+  // Validate the WHOLE range before the first block goes out. A read that hits
+  // the end of the media halfway can simply fail, but a write cannot: aborting
+  // after three blocks would leave a half-applied filesystem update behind.
+  // A zero-length request is legal and does nothing.
+  //
+  Blocks = (UINT64)(BufferSize / MT6771_MSDC_BLOCK_SIZE);
+  if (Blocks == 0) {
+    return EFI_SUCCESS;
+  }
+  if ((Lba > mBlkMedia.LastBlock) ||
+      (Blocks > ((UINT64)mBlkMedia.LastBlock - (UINT64)Lba + 1))) {
+    if (mWriteTraceCount < 16) {
+      mWriteTraceCount++;
+      MmcTrace (L"MMC: blk write past end lba=%u blocks=%u\r\n",
+                (UINT32)Lba, (UINT32)Blocks);
+    }
+    return EFI_INVALID_PARAMETER;
+  }
+
+  //
+  // Log the first write requests, mirroring the read trace: enough to see what
+  // rEFInd/GRUB asked for, not enough to flood ConOut.
+  //
+  if (mWriteTraceCount < 16) {
+    mWriteTraceCount++;
+    MmcTrace (L"MMC: blk write lba=%u size=%u\r\n", (UINT32)Lba, BufferSize);
+  }
+
+  In = (UINT8 *)Buffer;
+  while (BufferSize > 0) {
+    //
+    // CMD24 (WRITE_BLOCK) and the 512-byte data block are single-block
+    // transfers; SendCommand programs SDC_CMD with SDC_CMD_RW + SINGLE_BLK,
+    // so the controller starts the data phase and WriteBlockData can push the
+    // payload into the TX FIFO.
+    //
+    Status = mOwnHost->SendCommand (mOwnHost, MMC_CMD24, (UINT32)Lba);
+    if (EFI_ERROR (Status)) {
+      MmcTrace (L"MMC: CMD24 lba=%u failed %r\r\n", (UINT32)Lba, Status);
+      return Status;
+    }
+
+    Status = mOwnHost->WriteBlockData (mOwnHost, Lba, MT6771_MSDC_BLOCK_SIZE,
+                                       (UINT32 *)In);
+    if (EFI_ERROR (Status)) {
+      MmcTrace (L"MMC: write data lba=%u failed %r\r\n", (UINT32)Lba, Status);
+      //
+      // A failed data phase can leave the controller's data state machine
+      // mid-transfer with an empty FIFO, in which case the next SendCommand's
+      // "FIFO not empty" check would not reset it either and the following
+      // command would just time out. MsdcPioRead resets for exactly this
+      // reason after a short read; do the same here.
+      //
+      MsdcResetHardware ();
+      return Status;
+    }
+
+#if A3_VERIFY_WRITES
+    //
+    // The CMD17 below is issued through SendCommand, which waits for SDCBUSY
+    // (DAT0) to drop. That is the card's programming window, so a successful
+    // read-back also proves the block was actually programmed, not just
+    // accepted.
+    //
+    Status = mOwnHost->SendCommand (mOwnHost, MMC_CMD17, (UINT32)Lba);
+    if (!EFI_ERROR (Status)) {
+      Status = mOwnHost->ReadBlockData (mOwnHost, Lba, MT6771_MSDC_BLOCK_SIZE,
+                                        (UINT32 *)Verify);
+    }
+    if (EFI_ERROR (Status)) {
+      MmcTrace (L"MMC: write verify read lba=%u failed %r\r\n",
+                (UINT32)Lba, Status);
+      return Status;
+    }
+    if (CompareMem (Verify, In, MT6771_MSDC_BLOCK_SIZE) != 0) {
+      MmcTrace (L"MMC: write verify MISMATCH lba=%u\r\n", (UINT32)Lba);
+      return EFI_DEVICE_ERROR;
+    }
+#endif
+
+    In         += MT6771_MSDC_BLOCK_SIZE;
+    BufferSize -= MT6771_MSDC_BLOCK_SIZE;
+    Lba++;
+  }
+
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -1307,6 +1430,18 @@ A3BlkFlushBlocks (
   IN EFI_BLOCK_IO_PROTOCOL  *This
   )
 {
+  //
+  // Every write in this driver is already synchronous, so there is nothing
+  // left to flush here: A3BlkWriteBlocks() waits for XFER_COMPL inside
+  // MsdcPioWrite(), and then issues a CMD17 for its read-back, whose
+  // SendCommand waits for SDCBUSY (DAT0) to drop - i.e. the card's programming
+  // window - before returning. By the time a caller reaches FlushBlocks the
+  // data is on the eMMC and no write is in flight.
+  //
+  // This would need real work only if A3_VERIFY_WRITES were turned off and an
+  // asynchronous/multi-block write path were added later; in that case poll
+  // CMD13 (SEND_STATUS, argument RCA << 16) until READY_FOR_DATA is set.
+  //
   return EFI_SUCCESS;
 }
 
@@ -1427,17 +1562,14 @@ Mt6771MmcInitCardAndInstallBlockIo (
   mBlkMedia.LastBlock        = (EFI_LBA)SectorCount - 1;
   mBlkMedia.IoAlign          = 0;
   mBlkMedia.LogicalBlocksPerPhysicalBlock = 1;
-  // This volume is genuinely read-only: A3BlkWriteBlocks() below returns
-  // EFI_WRITE_PROTECTED unconditionally, and LK additionally marks these
-  // partitions write-protected at the eMMC level.  Leaving ReadOnly at the
-  // ZeroMem default of 0 told every consumer the media was writable, so they
-  // tried a write, failed, and surfaced the failure - GRUB does this silently,
-  // while rEFInd stops at "Write Protected while scanning the \ directory" and
-  // waits for a keypress, because it creates its own vars/ directory at startup.
-  // Announcing the truth lets a well-behaved consumer skip the attempt instead.
-  // Purely descriptive: reads are unaffected, and nothing in this firmware writes
-  // to the eMMC (the variable store lives in the FV, not here).
-  mBlkMedia.ReadOnly         = TRUE;
+  //
+  // The media really is writable now: A3BlkWriteBlocks() drives CMD24 through
+  // the MSDC PIO write path and verifies each block by reading it back.
+  // ReadOnly must stay FALSE so consumers that legitimately write - rEFInd
+  // creates EFI/BOOT/vars/ at startup - are not told to skip the attempt.
+  // (The variable store still lives in the FV; nothing here depends on it.)
+  //
+  mBlkMedia.ReadOnly         = FALSE;
 
   mBlkIo.Revision    = EFI_BLOCK_IO_PROTOCOL_REVISION;
   mBlkIo.Media       = &mBlkMedia;
