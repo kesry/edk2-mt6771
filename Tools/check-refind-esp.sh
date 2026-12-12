@@ -107,10 +107,21 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
   if get "$p" "$WORK/$(echo "$p" | tr '/' '_')"; then
     f=$WORK/$(echo "$p" | tr '/' '_')
     ok "$p exists ($(size_of "$f") bytes)"
-    grep -qx 'scanfor manual' "$f" \
-      && ok "  scanfor manual (no automatic scanning)" || bad "  scanfor is not 'manual': rEFInd would add option-less entries"
-    grep -qx 'log_level 3' "$f" \
-      && ok "  log_level 3 (refind.log is written)" || bad "  log_level 3 missing: no refind.log to debug with"
+    # internal must stay: a manual-only menu can end up empty (the microSD entry
+    # cannot resolve its volume on MBR), and rEFInd then returns to the firmware,
+    # which drops the user into the UEFI Shell. Seen on hardware with #1186.
+    grep -q '^scanfor .*internal' "$f" \
+      && ok "  scanfor keeps internal (the menu can never end up empty)" \
+      || bad "  scanfor without 'internal': an empty menu makes rEFInd exit to the Shell"
+    # This, not the scan classes, is what keeps auto-discovered kernels out.
+    grep -q '^scan_all_linux_kernels false' "$f" \
+      && ok "  scan_all_linux_kernels false (no option-less kernel entries)" \
+      || bad "  scan_all_linux_kernels is not false: kernels would be auto-discovered without a command line"
+    # log_level cannot work on a fresh ESP (RotateLogFile fails, StartLogging
+    # then skips opening the file), so its presence is a mistake, not a feature.
+    grep -q '^log_level' "$f" \
+      && bad "  log_level present: it cannot create refind.log on a fresh ESP" \
+      || ok "  no log_level (dead option on this firmware)"
     grep -q 'menuentry ' "$f" \
       && ok "  hand-written menuentries present" || bad "  no menuentry at all - the menu would be empty"
     grep -q 'dtb=boot/a3.dtb' "$f" \
