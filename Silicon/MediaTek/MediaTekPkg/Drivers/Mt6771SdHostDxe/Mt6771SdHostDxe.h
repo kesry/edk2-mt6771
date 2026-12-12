@@ -182,6 +182,23 @@
 #define MT6771_INFRA_AO_BASE    0x10001000u
 #define INFRA1_CG_SET           0x0088u
 #define INFRA1_CG_STA           0x0094u
+//
+// INFRA3 is a third group in the same block, and MSDC1 has a gate there too:
+// clk-mt6771.c:1199-1203 (INFRA3 group, infra3_cg_regs at :987-991 -> set/clr/sta
+// = 0xc0/0xc4/0xc8)
+//
+//   GATE_INFRA3(INFRACFG_AO_MSDC0_SELF_CG, "infra_msdc0_self", "msdc50_0_sel", 0)
+//   GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG, "infra_msdc1_self", "msdc50_0_sel", 1)
+//
+// "SELF" is the block's own root clock. The eMMC driver only opens INFRA1 bits 2
+// and 6 and works, which means MSDC0's self gate is already open - LK needs it,
+// it boots from eMMC. Nothing in the boot chain needs MSDC1, so its self gate is
+// very likely still closed, and a controller without its root clock answers
+// nothing: MSDC_CFG.RST never clears. Hence bit 1 is opened here as well, and
+// both status registers are reported so the next screen says which one was shut.
+//
+#define INFRA3_CG_SET           0x00c0u
+#define INFRA3_CG_STA           0x00c8u
 
 //
 // TOPCKGEN: the source mux of the MSDC1 card clock. Read-only here - this driver
@@ -207,6 +224,7 @@
 #define TOPCK_UPDATE_MSDC30_1    BIT18
 #define INFRA1_MSDC1_CG_BIT     BIT4
 #define INFRA1_MSDC1_SCK_BIT    BIT16
+#define INFRA3_MSDC1_SELF_BIT   BIT1
 
 //
 // MT6358 PMIC registers behind the pwrap. Reached through

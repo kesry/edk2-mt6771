@@ -223,7 +223,8 @@ STATIC BOOLEAN        mA3SdClockNames  = FALSE;
 // Values the reprint reports when the clock path fails. Cleared at the start of
 // every bring-up; nothing here is read from a register the driver does not own.
 //
-STATIC UINT32         mA3SdDiagCgSta   = 0;   // INFRA_AO + 0x94, gate status
+STATIC UINT32         mA3SdDiagCgSta   = 0;   // INFRA_AO + 0x94, INFRA1 gate status
+STATIC UINT32         mA3SdDiagCgSta3  = 0;   // INFRA_AO + 0xc8, INFRA3 gate status
 STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
 STATIC UINT32         mA3SdDiagTop4    = 0;   // topckgen CK_CFG_4, MSDC30_1 mux
 STATIC UINT32         mA3SdDiagTopUpd  = 0;   // topckgen CK_CFG_UPDATE
@@ -708,9 +709,10 @@ SdSetClock (
       A3SdFailAtDetail (
         L"clock-stable",
         Status,
-        L"CFG=0x%08x CGSTA1=0x%08x TOP4=0x%08x",
+        L"CFG=0x%08x CGSTA1=0x%08x CGSTA3=0x%08x TOP4=0x%08x",
         mA3SdDiagCfg,
         mA3SdDiagCgSta,
+        mA3SdDiagCgSta3,
         mA3SdDiagTop4
         );
     }
@@ -2338,39 +2340,54 @@ SdHostInit (
   //
   // ---- clock-gate -------------------------------------------------------
   //
-  // Open the MSDC1 gates: INFRA1 bit4 (MSDC1_CG, the bus clock) and bit16
-  // (MSDC1_SCK_CG, the card clock). Both come from the vendor clock driver's
-  // table, not from a guess - kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113:
+  // Three gates, all from the vendor clock driver's own table:
   //
-  //   GATE_INFRA1(INFRACFG_AO_MSDC0_CG,     "infra_msdc0",     ...,  2)
-  //   GATE_INFRA1(INFRACFG_AO_MSDC1_CG,     "infra_msdc1",     ...,  4)
-  //   GATE_INFRA1(INFRACFG_AO_MSDC0_SCK_CG, "infra_msdc0_sck", ...,  6)
-  //   GATE_INFRA1(INFRACFG_AO_MSDC1_SCK_CG, "infra_msdc1_sck", ..., 16)
+  //   kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113 (INFRA1, set/clr/sta =
+  //   0x88/0x8c/0x94, :975-979):
+  //     GATE_INFRA1(INFRACFG_AO_MSDC0_CG,     "infra_msdc0",     ...,  2)
+  //     GATE_INFRA1(INFRACFG_AO_MSDC1_CG,     "infra_msdc1",     ...,  4)
+  //     GATE_INFRA1(INFRACFG_AO_MSDC0_SCK_CG, "infra_msdc0_sck", ...,  6)
+  //     GATE_INFRA1(INFRACFG_AO_MSDC1_SCK_CG, "infra_msdc1_sck", ..., 16)
+  //   kernel/.../clk-mt6771.c:1199-1203 (INFRA3, set/clr/sta = 0xc0/0xc4/0xc8,
+  //   :987-991):
+  //     GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG, "infra_msdc1_self", ..., 1)
   //
-  // and infra1_cg_regs (clk-mt6771.c:975-979) puts set/clear/status at
-  // 0x88/0x8c/0x94 of the INFRA_AO block, which is what the eMMC driver uses
-  // for MSDC0 too. If the status bits do not come up, nothing downstream can
-  // work, so this is checked instead of assumed.
+  // SELF is the block's root clock. The eMMC driver opens only INFRA1 bits 2|6
+  // and works, i.e. MSDC0's self gate is already open (LK boots from eMMC).
+  // Nothing in the boot chain needs MSDC1, so its self gate is very likely still
+  // closed - and a controller without its root clock answers nothing, so the
+  // reset below never completes. All three are opened, and BOTH status
+  // registers are reported, so the screen says which one was shut.
   //
   A3SdPassedStage (L"clock-gate");
   MmioWrite32 (
     MT6771_INFRA_AO_BASE + INFRA1_CG_SET,
     (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
     );
+  MmioWrite32 (
+    MT6771_INFRA_AO_BASE + INFRA3_CG_SET,
+    (UINT32)INFRA3_MSDC1_SELF_BIT
+    );
   MicroSecondDelay (1000);
-  mA3SdDiagCgSta = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA);
-  A3SdLog (L"A3 SD: clock-gate CGSTA1=0x%08x want 0x%08x\r\n",
+  mA3SdDiagCgSta  = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA);
+  mA3SdDiagCgSta3 = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA3_CG_STA);
+  A3SdLog (L"A3 SD: clock-gate CGSTA1=0x%08x CGSTA3=0x%08x want 0x%08x/0x%08x\r\n",
            mA3SdDiagCgSta,
-           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT));
-  if ((mA3SdDiagCgSta & (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) !=
-      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT))
+           mA3SdDiagCgSta3,
+           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT),
+           (UINT32)INFRA3_MSDC1_SELF_BIT);
+  if (((mA3SdDiagCgSta & (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) !=
+       (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) ||
+      ((mA3SdDiagCgSta3 & (UINT32)INFRA3_MSDC1_SELF_BIT) != (UINT32)INFRA3_MSDC1_SELF_BIT))
   {
     A3SdFailAtDetail (
       L"clock-gate",
       EFI_DEVICE_ERROR,
-      L"CGSTA1=0x%08x want=0x%08x",
+      L"CGSTA1=0x%08x/0x%08x CGSTA3=0x%08x/0x%08x",
       mA3SdDiagCgSta,
-      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
+      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT),
+      mA3SdDiagCgSta3,
+      (UINT32)INFRA3_MSDC1_SELF_BIT
       );
     return EFI_DEVICE_ERROR;
   }
@@ -2415,9 +2432,10 @@ SdHostInit (
     A3SdFailAtDetail (
       L"clock-reset",
       Status,
-      L"CFG=0x%08x (RST bit2 never cleared) CGSTA1=0x%08x",
+      L"CFG=0x%08x (RST bit2 never cleared) CGSTA1=0x%08x CGSTA3=0x%08x",
       mA3SdDiagCfg,
-      mA3SdDiagCgSta
+      mA3SdDiagCgSta,
+      mA3SdDiagCgSta3
       );
     return Status;
   }

@@ -440,7 +440,8 @@ A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo
 
 - `pmic-gate` —— MT6358 VMCH 门控（失败即跳过 MSDC1，不碰控制器）
 - 时钟线索拆成六个子阶段，因为"clock 超时"这一个词没法排查：
-  `clock-gate`（写 INFRA1 `0x88` bit4|bit16 后**回读** `0x94`）/
+  `clock-gate`（写 INFRA1 `0x88` bit4|bit16 **和** INFRA3 `0xc0` bit1（MSDC1_SELF_CG），
+  然后**回读** `0x94` 与 `0xc8` 两个状态寄存器）/
   `clock-source`（只读 topckgen `CK_CFG_4` 的 msdc30_1 mux + `CK_CFG_UPDATE`）/
   `clock-reset`（`MSDC_CFG.RST` 自清）/ `clock-div`（写分频后**回读**比对）/
   `clock-stable`（等 `MSDC_CFG` bit7 CKSTB）/ `clock-top`（只读 `0x11e10000`）
@@ -459,11 +460,18 @@ A3 SD [3/6]: FAIL at clock-stable (Timeout) CFG=0x00000082 CGSTA1=0x00010010 TOP
 `CFG` / `want_div` / `got_div` / `TOP4`）。要完整的 BlockIo 句柄列表时，去
 Shell 里跑 `A3EmmcInfo`（它本来就会自动跑一次），驱动不再重复打印那份列表。
 
-**INFRA1 门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
+****门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
 `kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113` 的 `GATE_INFRA1` 表给的是
 MSDC0_CG=2、**MSDC1_CG=4**、MSDC0_SCK_CG=6、**MSDC1_SCK_CG=16**；`:975-979` 的
 `infra1_cg_regs` 给的是 set/clr/sta = `0x88/0x8c/0x94`。也就是说驱动用的
 bit4|bit16 + `0x88/0x94` 与 vendor 完全一致，**不是猜的**。
+
+**还有第三个门**：`:1199-1203` 的 `GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG,
+"infra_msdc1_self", ..., 1)` —— INFRA3 组（set/sta = `0xc0/0xc8`，`:987-991`）。
+SELF 是该模块的根时钟：eMMC 驱动只开 INFRA1 bit2|6 就能用，说明 MSDC0 的 self 门
+LK 早就开着（它要从 eMMC 启动）；而启动链没人需要 MSDC1，它的 self 门很可能一直
+关着 —— 控制器没有根时钟时**任何寄存器都答不了**，`MSDC_CFG.RST` 永远不自清。
+所以现在 INFRA1 bit4|16 和 INFRA3 bit1 一起开，并且两个状态寄存器都回读上报。
 MSDC1 的卡时钟源是 topckgen 的 `TOP_MUX_MSDC30_1`（`:808-810`，`CK_CFG_4`
 位 16..18，update 位 18）；topckgen 基址 `0x10000000` 见
 `kernel/6.18/patches/0005-a3-mainline-dts.patch:998-1000`。驱动只读不写它。
