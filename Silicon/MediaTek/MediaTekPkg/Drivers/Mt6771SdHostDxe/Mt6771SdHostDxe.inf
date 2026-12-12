@@ -52,13 +52,21 @@
 
 [Depex]
   #
-  # The console must exist for the one-line status output, and PmicWrapperDxe
-  # must have published its pwrap interface: clearing the MT6358 VMCH card
-  # detect gate (0x1d70) is what actually powers the slot, so running before it
-  # would guarantee a dead card. PmicWrapperDxe itself depexes on TRUE, so this
-  # cannot deadlock - unlike a dependency on the MT6358 driver, which is not
-  # needed because this module talks to the PMIC through the pwrap interface
-  # directly (the register is a slot property, not a regulator property).
+  # Console only. ConOut must exist before this driver runs, because the screen
+  # is the one channel that survives on a RELEASE build with no wired debug port
+  # (DEBUG() is compiled out, and A3SdLog() is the only diagnostics this module
+  # has).
   #
-  gEfiSimpleTextOutProtocolGuid AND
-  gMediaTekPmicWrapperProtocolGuid
+  # Deliberately NOT gated on gMediaTekPmicWrapperProtocolGuid any more. The PMIC
+  # is how the VMCH card-detect gate gets cleared, so it used to look like a
+  # legitimate dependency - but it is a fatal kind of dependency: if
+  # PmicWrapperDxe ever fails to install its protocol (its Initialize() only
+  # installs after reading PWRAP_INIT_DONE2), this driver would never dispatch at
+  # all and the screen would stay completely empty, which looks exactly like "the
+  # module is not in the FV" and costs a flash cycle to tell apart. The protocol is
+  # now looked up at run time instead, a miss is printed on screen, and the
+  # identification sequence still runs - a card that answers anyway is a card that
+  # did not need the fix, and a card that does not is reported as "card detect = 0"
+  # with the reason right above it.
+  #
+  gEfiSimpleTextOutProtocolGuid

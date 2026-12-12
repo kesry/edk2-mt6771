@@ -982,9 +982,11 @@ SdPmicUpdateBits (
 /**
   Ungate VMCH (0x1d70 bit0 = 0) and make sure both SD rails are enabled.
 
-  Returns EFI_SUCCESS when the gate is known to be clear, an error when the
-  pwrap protocol is missing (then the caller keeps going without power
-  debugging data, but the card will not answer).
+  Returns EFI_SUCCESS both when the gate is known to be clear and when the pwrap
+  protocol is simply not there yet: a missing PMIC is reported on screen but does
+  not stop the caller, because a driver that refuses to continue turns one
+  missing protocol into a completely blank screen. A real pwrap access failure is
+  still returned as an error, since that means the slot is in an unknown state.
 **/
 STATIC
 EFI_STATUS
@@ -1006,8 +1008,16 @@ SdPmicUngateVmch (
                   );
   if (EFI_ERROR (Status) || (Pwrap == NULL)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: PMIC wrapper not available %r\n", Status));
-    A3SdLog (L"A3 SD: PMIC wrapper missing (%r) - VMCH gate left closed\r\n", Status);
-    return Status;
+    A3SdLog (L"A3 SD: PMIC wrapper protocol NOT available (%r)\r\n", Status);
+    A3SdLog (L"A3 SD: VMCH gate NOT cleared - the card may be unpowered\r\n");
+    //
+    // Not fatal, and deliberately not an error return any more: the whole point
+    // of this build is to find out whether the card can talk to MSDC1, so the
+    // identification sequence has to run even when the slot was left gated. A
+    // card that answers anyway did not need the fix; one that does not shows up
+    // as "card detect = 0" one line further down, with the reason right above it.
+    //
+    return EFI_SUCCESS;
   }
 
   Status = SdPmicUpdateBits (
