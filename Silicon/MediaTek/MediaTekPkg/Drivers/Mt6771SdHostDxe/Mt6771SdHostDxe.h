@@ -253,8 +253,37 @@
 // Control PLLs, same PLL() table (clk-mt6771.c:1925-1936): mainpll CON0 0x220
 // PWR 0x22C, univ2pll CON0 0x230 PWR 0x23C. Both must be up for the SoC to run.
 //
+//
+// Control PLL registers, same PLL() table (clk-mt6771.c:1925-1936). Using a
+// PLL that is known to run as the reference for the same read path is the only
+// way to say whether a value means what it looks like.
+//   mainpll  CON0 0x220  CON1 0x224  PWR 0x22C
+//   univ2pll CON0 0x230  CON1 0x234  PWR 0x23C
+// CON1 layout for this PLL family: PCW in bits 0..21, PD (power down) bit 24,
+// and for the PLLs mainline waits on, the PLL_STB lock indication is bit 31 of
+// CON1 (drivers/clk/mediatek/clk-mtk.c: mtk_clk_pll_wait_ready reads the
+// pcw_reg and tests BIT(31)).
+//
+#define APMIXED_MAINPLL_CON0     0x0220u
+#define APMIXED_MAINPLL_CON1     0x0224u
 #define APMIXED_MAINPLL_PWR      0x022cu
+#define APMIXED_UNIV2PLL_CON0    0x0230u
+#define APMIXED_UNIV2PLL_CON1    0x0234u
 #define APMIXED_UNIV2PLL_PWR     0x023cu
+#define APMIXED_PLL_CON1_PD      BIT24
+#define APMIXED_PLL_CON1_STB     BIT31
+
+//
+// Read-only controls for the two MSDC windows: MSDC0 (eMMC) is the one that
+// works, MSDC1 (microSD) is the one that answers 0. The MSDC1 top block is the
+// vendor's separate "mediatek,msdc1_top" register file at 0x11e10000 (LK DTB:
+// reg = <0x11240000 0x10000>, <0x11e10000 0x1000>); the kernel patch
+// kernel/6.18/patches/0004-a3-msdc1-skip-emmc-top.patch measured
+// 0x11e10000 = 0x0000A000 and 0x11e10004 = 0x00000800 on the device, which is
+// the reference for "is this window answering at all".
+//
+#define MT6771_MSDC0_BASE        0x11230000u
+#define MT6771_MSDC1_TOP_BASE    0x11e10000u
 //
 // PWR_CON0 bits, from MTK.clk.s own PLL sequence (clk-mtk-v1.h): PWR_ON bit0,
 // ISO_EN bit1, PLL_EN bit4. The vendor table.s enable mask for MSDCPLL is

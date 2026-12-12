@@ -2425,6 +2425,7 @@ SdHostInit (
     UINT32  Pwr;
     UINT32  PwrWant;
     UINT32  PwrBack;
+    UINT32  PllCon1;
     UINTN   Wait;
 
     Pwr     = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
@@ -2434,9 +2435,34 @@ SdHostInit (
     MmioWrite32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR, PwrWant);
 
     //
-    // Bounded settle: the PLL is analog and the vendor table carries no lock
-    // bit for MSDCPLL (flags = 0, no rst_bar), so poll the enable bit for up to
-    // 100 ms and then give it another 20 ms. Never more than that.
+    // PWR_ON alone does not start the VCO: this PLL also has a power-down bit
+    // in CON1. The vendor table names it -
+    //   PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, 0, 0, 22,
+    //       0x0254, 24, 0x0, 0x0254, 0)
+    // i.e. _pd_reg = 0x0254, _pd_shift = 24 - and mainline's
+    // mtk_clk_pll_prepare() clears exactly this bit right after setting PWR_ON.
+    // #1177 read CON1 = 0x031D89DB, PD = 1: the divider was programmed but the
+    // PLL was still held in power-down, which is consistent with the VCO never
+    // running and with MSDCPLL's PWR reading bit31 that the working PLLs do not
+    // have.
+    //
+    PllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
+    if ((PllCon1 & APMIXED_PLL_CON1_PD) != 0) {
+      A3SdLog (L"A3 SD: clock-pll CON1=0x%08x PD set, clearing it now\r\n", PllCon1);
+      MmioWrite32 (
+        MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1,
+        PllCon1 & ~(UINT32)APMIXED_PLL_CON1_PD
+        );
+      A3SdLog (L"A3 SD: clock-pll CON1 after 0x%08x\r\n",
+               MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1));
+    } else {
+      A3SdLog (L"A3 SD: clock-pll CON1=0x%08x PD already clear\r\n", PllCon1);
+    }
+
+    //
+    // Bounded settle: the vendor table carries no lock bit for MSDCPLL
+    // (flags = 0, no rst_bar), so poll PWR_ON for up to 100 ms and then give it
+    // another 20 ms. Never more than that.
     //
     PwrBack = 0;
     for (Wait = 0; Wait < 100; Wait++) {
@@ -3021,8 +3047,66 @@ A3SdReprint (
     PllPwr  = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
     A3SdLog (L"A3 SD: peek MSDCPLL CON0=0x%08x CON1=0x%08x\r\n",
              PllCon0, PllCon1);
-    A3SdLog (L"A3 SD: peek MSDCPLL PWR=0x%08x pwron=%u (pwron must be 1 for msdcpll_d2 = 200 MHz)\r\n",
-             PllPwr, (PllPwr & APMIXED_PLL_PWR_ON) ? 1u : 0u);
+    //
+    // Full decode, one bit per line where it matters. PWR_CON0 bits are the
+    // MTK PLL sequence bits (clk-mtk.h: PLL_PWR_ON bit0, PLL_ISO_EN bit1,
+    // PLL_EN bit4). Anything above that is PLL specific and is printed raw
+    // rather than named, because this tree has no header that defines it -
+    // calling it "ready" would be a guess.
+    //
+    A3SdLog (L"A3 SD: peek MSDCPLL PWR=0x%08x pwron=%u iso=%u en4=%u high=0x%08x\r\n",
+             PllPwr,
+             (PllPwr & APMIXED_PLL_PWR_ON) ? 1u : 0u,
+             (PllPwr & APMIXED_PLL_ISO_EN) ? 1u : 0u,
+             (PllPwr & APMIXED_PLL_EN) ? 1u : 0u,
+             PllPwr & 0xFFFF0000u);
+    A3SdLog (L"A3 SD: peek MSDCPLL CON1 pd=%u stb31=%u\r\n",
+             (PllCon1 & APMIXED_PLL_CON1_PD) ? 1u : 0u,
+             (PllCon1 & APMIXED_PLL_CON1_STB) ? 1u : 0u);
+    A3SdLog (L"A3 SD: peek control mainpll PWR=0x%08x CON1=0x%08x pd=%u stb31=%u\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_PWR),
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_CON1),
+             (MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_CON1) & APMIXED_PLL_CON1_PD) ? 1u : 0u,
+             (MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_CON1) & APMIXED_PLL_CON1_STB) ? 1u : 0u);
+    A3SdLog (L"A3 SD: peek control univ2pll PWR=0x%08x CON1=0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_UNIV2PLL_PWR),
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_UNIV2PLL_CON1));
+    //
+    // The two MSDC windows, read only: MSDC0 is the working one, MSDC1 the one
+    // that answers 0. Same address region, same access width, so this says
+    // whether the problem is MSDC1 itself or the way this firmware reaches it.
+    // The MSDC1 top block is included because a dead main window plus a live
+    // top window (or the reverse) narrows it down to one clock or one reset.
+    //
+    A3SdLog (L"A3 SD: peek control MSDC0 CFG=0x%08x PS=0x%08x\r\n",
+             MmioRead32 (MT6771_MSDC0_BASE + MSDC_CFG),
+             MmioRead32 (MT6771_MSDC0_BASE + MSDC_PS));
+    A3SdLog (L"A3 SD: peek MSDC1top 0x%08x/0x%08x/0x%08x/0x%08x\r\n",
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x00),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x04),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x08),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x0c));
+    //
+    // Which PLL is actually alive? CK_CFG_4 reports msdc50_0_sel = 1, and index
+    // 1 of msdc50_0_parents is msdcpll_ck (clk-mt6771.c:579-590) - the eMMC runs
+    // from it and the eMMC works, yet MSDCPLL.s PWR read 0 before this build
+    // touched it. Either the mux value is stale, or the PLL register map is not
+    // what the vendor file says. So read every PLL.s PWR_CON0 and CON0 in one go:
+    // the set that reads alive has to include whatever feeds the eMMC, and that
+    // pins the offsets empirically. Read only.
+    //
+    //   mainpll  CON0 0x220  PWR 0x22C      univ2pll 0x230 / 0x23C
+    //   mfgpll   CON0 0x240  PWR 0x24C      msdcpll  0x250 / 0x25C
+    //   tvdpll   CON0 0x260  PWR 0x26C      mmpll    0x270 / 0x27C
+    //
+    A3SdLog (L"A3 SD: peek PLL PWR main=0x%08x univ2=0x%08x mfg=0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + 0x022cu),
+             MmioRead32 (MT6771_APMIXED_BASE + 0x023cu),
+             MmioRead32 (MT6771_APMIXED_BASE + 0x024cu));
+    A3SdLog (L"A3 SD: peek PLL PWR msdc=0x%08x tvd=0x%08x mm=0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + 0x025cu),
+             MmioRead32 (MT6771_APMIXED_BASE + 0x026cu),
+             MmioRead32 (MT6771_APMIXED_BASE + 0x027cu));
 
     A3SdLog (L"A3 SD: peek topckgen: reading 0x%08x next (if the screen stops here, this address is not readable in UEFI)\r\n",
              (UINT32)(MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4));
@@ -3049,14 +3133,7 @@ A3SdReprint (
                (Cfg4 >> 8) & 0x7u,
                (Cfg4 >> 24) & 0x7u);
     }
-    //
-    // Control PLLs: mainpll and univ2pll must be up for the SoC to run at all,
-    // so their PWR_CON0 is a known-good sample of the same read path that said
-    // MSDCPLL is off. Both live in APMIXED, a page this firmware already drives.
-    //
-    A3SdLog (L"A3 SD: peek control mainpll PWR=0x%08x univ2pll PWR=0x%08x\r\n",
-             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_PWR),
-             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_UNIV2PLL_PWR));
+
   }
 }
 
