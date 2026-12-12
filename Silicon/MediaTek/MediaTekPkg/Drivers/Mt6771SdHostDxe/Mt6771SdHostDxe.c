@@ -2446,8 +2446,47 @@ SdHostInit (
   A3SdPassedStage (L"clock-pll");
   mA3SdMsdcPllPwr = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
   mA3SdMsdcPllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
-  A3SdLog (L"A3 SD: clock-pll MSDCPLL PWR=0x%08x CON1=0x%08x (read only)\r\n",
+  A3SdLog (L"A3 SD: clock-pll MSDCPLL PWR=0x%08x CON1=0x%08x\r\n",
            mA3SdMsdcPllPwr, mA3SdMsdcPllCon1);
+  //
+  // Two enable bits, and only if they are not already the way they should be.
+  // The vendor PLL() macro names them: PWR_CON0 bit0 is the _en_mask (0x1) and
+  // CON1 bit24 is the _pd field (_pd_reg = 0x0254, _pd_shift = 24). Note the
+  // arithmetic on what LK leaves behind:
+  //
+  //   MSDCPLL CON1 = 0x031D09D0 -> top byte 0x03 -> bit24 = 1 AND bit25 = 1
+  //   mainpll CON1 = 0x01150000 -> top byte 0x01 -> bit24 = 1, bit25 = 0
+  //
+  // so the "pd" bit is already 1 on both, and it is bit25 that only MSDCPLL has.
+  // Reading it the other way round ("bit24 is clear on MSDCPLL") is what the
+  // 0x02D0... value from #1178 looked like - that one was this driver clearing
+  // the bit itself. The writes below therefore normally do nothing, and say so:
+  // they exist so that the state is asserted rather than assumed, and so that a
+  // boot which finds it wrong fixes it. Bits 0..21 (PCW = the frequency) are
+  // never touched.
+  //
+  if ((mA3SdMsdcPllPwr & APMIXED_PLL_PWR_ON) == 0) {
+    A3SdLog (L"A3 SD: clock-pll PWR_ON clear, setting it\r\n");
+    MmioWrite32 (
+      MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR,
+      (mA3SdMsdcPllPwr & ~(UINT32)APMIXED_PLL_ISO_EN) | (UINT32)APMIXED_PLL_PWR_ON
+      );
+    A3SdLog (L"A3 SD: clock-pll PWR now 0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR));
+  } else {
+    A3SdLog (L"A3 SD: clock-pll PWR_ON already set, nothing written\r\n");
+  }
+  if ((mA3SdMsdcPllCon1 & APMIXED_PLL_CON1_PD) == 0) {
+    A3SdLog (L"A3 SD: clock-pll CON1 b24 clear, setting it (PCW untouched)\r\n");
+    MmioWrite32 (
+      MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1,
+      mA3SdMsdcPllCon1 | (UINT32)APMIXED_PLL_CON1_PD
+      );
+    A3SdLog (L"A3 SD: clock-pll CON1 now 0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1));
+  } else {
+    A3SdLog (L"A3 SD: clock-pll CON1 b24 already set, nothing written\r\n");
+  }
 
   A3SdPassedStage (L"clock-mux");
   mA3SdMuxCfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
@@ -3014,6 +3053,61 @@ A3SdReprint (
              MmioRead32 (MT6771_INFRA_AO_BASE + 0x0094u),
              MmioRead32 (MT6771_INFRA_AO_BASE + 0x00acu),
              MmioRead32 (MT6771_INFRA_AO_BASE + 0x00c8u));
+    //
+    // How to read the four above (all from clk-mt6771.c gate tables):
+    //   sta0 0x90: bit11 I2C0, bit12 I2C1, bit13 I2C2, bit14 I2C3 (Mt6771VbusDxe
+    //              scans every I2C bus for the charger, hence 0x7000)
+    //   sta1 0x94: bit2 MSDC0_CG, bit4 MSDC1_CG, bit6 MSDC0_SCK, bit16 MSDC1_SCK
+    //   sta3 0xC8: bit1 MSDC1_SELF_CG, bit6 I2C6 (the two gates those drivers set)
+    // Nothing in sta0 belongs to MSDC1.
+    //
+    //
+    // MSDC1's register window, all of it that is safe to touch from another
+    // driver's perspective: the FIFO data registers (0x018/0x01C) are left out
+    // on purpose - reading them pops the FIFO - and nothing is written.
+    // MSDC0 is read with the same code for contrast; it is the controller that
+    // works. Both live behind the same 0x112x0000 region, same access width.
+    //
+    A3SdLog (L"A3 SD: peek MSDC1 CFG=%08x IOCON=%08x PS=%08x INT=%08x\r\n",
+             MmioRead32 (mSd.MsdcBase + 0x000u),
+             MmioRead32 (mSd.MsdcBase + 0x004u),
+             MmioRead32 (mSd.MsdcBase + 0x008u),
+             MmioRead32 (mSd.MsdcBase + 0x00cu));
+    A3SdLog (L"A3 SD: peek MSDC1 INTEN=%08x FIFOCS=%08x SDCCFG=%08x STS=%08x\r\n",
+             MmioRead32 (mSd.MsdcBase + 0x010u),
+             MmioRead32 (mSd.MsdcBase + 0x014u),
+             MmioRead32 (mSd.MsdcBase + 0x030u),
+             MmioRead32 (mSd.MsdcBase + 0x03cu));
+    A3SdLog (L"A3 SD: peek MSDC0 CFG=%08x PS=%08x SDCCFG=%08x STS=%08x\r\n",
+             MmioRead32 (MT6771_MSDC0_BASE + 0x000u),
+             MmioRead32 (MT6771_MSDC0_BASE + 0x008u),
+             MmioRead32 (MT6771_MSDC0_BASE + 0x030u),
+             MmioRead32 (MT6771_MSDC0_BASE + 0x03cu));
+    //
+    // INFRA_AO above the gate groups, read only. If MSDC1 is held in reset by a
+    // module-reset register it will be somewhere in here; the gate group layout
+    // (0x80/0x88/0xA4/0xC0 + 8/4/4) is the only thing on this page that is
+    // documented, so the rest is printed for comparison across boots rather than
+    // interpreted. 0x100-0x17C in two lines.
+    //
+    A3SdLog (L"A3 SD: peek INFRA 100..11c %08x %08x %08x %08x %08x %08x %08x %08x\r\n",
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0100u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0104u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0108u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x010cu),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0110u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0114u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0118u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x011cu));
+    A3SdLog (L"A3 SD: peek INFRA 120..13c %08x %08x %08x %08x %08x %08x %08x %08x\r\n",
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0120u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0124u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0128u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x012cu),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0130u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0134u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0138u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x013cu));
     //
     // Which PLL is actually alive? CK_CFG_4 reports msdc50_0_sel = 1, and index
     // 1 of msdc50_0_parents is msdcpll_ck (clk-mt6771.c:579-590) - the eMMC runs

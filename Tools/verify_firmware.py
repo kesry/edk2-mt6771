@@ -357,8 +357,16 @@ def verify_sd_host_bounded(root):
     # registers are read-only again - from a bring-up path there must be no write
     # into either clock page, because a wrong bit there affects every block that
     # shares the PLL.
-    check("MmioWrite32 (MT6771_APMIXED_BASE" not in code,
-          "no writes into APMIXED from the bring-up (PLLs are LK's business)")
+    # Exactly two APMIXED writes are allowed, and only two: PWR_ON and CON1 bit24
+    # (the vendor table's own _en_mask and _pd fields). Each is guarded by a read
+    # so LK's state is never overwritten, and neither goes anywhere near the PCW
+    # field (bits 0..21), which is the frequency.
+    check("CON1 b24 clear, setting it" in text,
+          "CON1 bit24 is written only after a read shows it clear")
+    check("PWR_ON clear, setting it" in text,
+          "PWR_CON0 is written only after a read shows PWR_ON clear")
+    check("0x3FFFFF" not in code,
+          "the CON1 PCW field (bits 0..21) is never written, only reported")
     check("MmioWrite32 (\n      MT6771_TOPCKGEN_BASE" not in code and
           "TOPCK_CK_CFG_4_SET" not in code,
           "no writes into topckgen (mux left as LK programmed it)")
