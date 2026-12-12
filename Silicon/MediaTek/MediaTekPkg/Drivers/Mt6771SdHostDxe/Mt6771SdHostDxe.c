@@ -2030,6 +2030,19 @@ A3SdBlkReset (
   return EFI_SUCCESS;
 }
 
+#if A3_SD_SCREEN_TRACE
+//
+// Read-back self test, armed for the first block reads after the card is
+// published. A filesystem driver's Open() fails with EFI_NOT_FOUND both when a
+// block cannot be read AND when it reads a block whose contents are wrong, and
+// the second case leaves no trace at all - the directory listing still works
+// (that block happened to be right) while the inode block comes back garbage.
+// Reading the same LBA twice and comparing is the only way to see that.
+//
+STATIC UINTN   mSdVerifyLeft = 64;
+STATIC UINT8   mSdVerifyBuf[MT6771_SD_BLOCK_SIZE];
+#endif
+
 STATIC
 EFI_STATUS
 EFIAPI
@@ -3022,19 +3035,6 @@ A3SdFullInitialize (
 //
 #define A3_SD_REPRINT_PERIOD  100000000u  // 10 s (EFI timer unit = 100 ns)
 #define A3_SD_REPRINT_MAX     6u          // 6 * 10 s = 60 s, then stop
-
-#if A3_SD_SCREEN_TRACE
-//
-// Read-back self test, armed for the first block reads after the card is
-// published. A filesystem driver's Open() fails with EFI_NOT_FOUND both when a
-// block cannot be read AND when it reads a block whose contents are wrong, and
-// the second case leaves no trace at all - the directory listing still works
-// (that block happened to be right) while the inode block comes back garbage.
-// Reading the same LBA twice and comparing is the only way to see that.
-//
-STATIC UINTN   mSdVerifyLeft = 64;
-STATIC UINT8   mSdVerifyBuf[MT6771_SD_BLOCK_SIZE];
-#endif
 
 STATIC EFI_EVENT  mSdReprintEvent = NULL;
 STATIC UINTN      mSdReprints     = 0;
