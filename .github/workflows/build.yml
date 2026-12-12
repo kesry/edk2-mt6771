@@ -390,23 +390,21 @@ jobs:
 
 
       # ---------------------------------------------------------------------
-      # Safety gate, before anything else is packed: the experimental microSD
-      # (MSDC1) driver must NOT be in the default image. Build #1162 shipped it
-      # by default and black-screened a remotely-operated phone, which could only
-      # be recovered over fastboot, so this is checked mechanically instead of
-      # trusted to review. A3_ENABLE_SD_HOST defaults to FALSE in a3.dsc; this
-      # step fails the job if that ever stops being true.
+      # The microSD (MSDC1) driver is part of the ordinary image now: #1183-#1185
+      # proved it on hardware (it boots, publishes the card as BlockIo, and the
+      # eMMC driver is untouched). The gate that used to forbid it here (#1162
+      # black-screened a phone) is therefore inverted rather than removed: if the
+      # module ever drops out of FvMain again, the card silently disappears and
+      # nothing else would notice.
       # ---------------------------------------------------------------------
-      - name: Check the default image does not contain the SD host driver
+      - name: Check the default image contains the SD host driver
         run: |
           set -euo pipefail
           fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
           test -n "$fv" || { echo "::error::no FVMAIN.Fv in the build tree - cannot verify the image contents"; exit 1; }
-          if python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62; then
-            echo "::error::the default firmware contains the experimental SD driver - A3_ENABLE_SD_HOST must default to FALSE (see a3.dsc [Defines])"
-            exit 1
-          fi
-          echo "OK: $fv does not contain Mt6771SdHostDxe, as intended"
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::the default firmware does not contain Mt6771SdHostDxe - the microSD slot will be invisible to rEFInd"; exit 1; }
+          echo "OK: $fv contains Mt6771SdHostDxe"
 
       # ---------------------------------------------------------------------
       # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
@@ -448,149 +446,7 @@ jobs:
       # globs out/boot-uefi-*.img, so both files land in boot-uefi-<run> under
       # names that say which is which - one artifact, two images.
 
-      # ---------------------------------------------------------------------
-      # Third image: the experimental microSD (MSDC1) host driver, for one
-      # diagnostic question only.
-      #
-      # Build #1162 shipped this driver in the default image and black-screened a
-      # remote device. This module is now behind A3_ENABLE_SD_HOST (default
-      # FALSE, see a3.dsc [Defines]) and in this build it is a *probe*: the entry
-      # point touches no hardware at all and only prints two lines (see the
-      # A3_SD_PROBE_ONLY comment in Mt6771SdHostDxe.c). The outcome tells the two
-      # candidate causes apart:
-      #   boots + both lines visible -> the earlier black screen came from
-      #                                 hardware access inside the driver;
-      #   boots + no lines           -> ConOut is not bound yet when this driver
-      #                                 runs, i.e. it dispatches too early;
-      #   still black                -> dispatch/Depex, not the driver body.
-      #
-      # Its own artifact, its own filename: nothing here can reach the firmware
-      # people are running.
-      # ---------------------------------------------------------------------
-      - name: Build OTG image with the microSD host probe
-        run: |
-          set -o pipefail
-          export USB_MODE=OTG
-          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE "$PLATFORM" 2>&1 | tee build-sd.log
 
-      - name: Stash the microSD probe image
-        run: |
-          set -euo pipefail
-          test -f Build/boot-uefi-otg.img || { echo "::error::the SD probe build produced no boot-uefi-otg.img - see build-sd.log"; exit 1; }
-          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd.img
-          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd.fd 2>/dev/null || true
-
-          # Positive control for the safety gate above: in *this* build the
-          # module must be in FvMain, otherwise the probe proves nothing about
-          # dispatch timing.
-          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
-          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the SD probe build tree"; exit 1; }
-          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
-            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain - the probe image is meaningless"; exit 1; }
-          ls -l out/
-
-      - name: Upload the microSD probe build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-sd-log-${{ github.run_number }}
-          path: build-sd.log
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Upload the microSD probe image
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          # Deliberately its own artifact and its own name: the daily image and
-          # the experimental one must never be confusable at a glance.
-          name: boot-uefi-sd-probe-${{ github.run_number }}
-          path: |
-            out/boot-uefi-otg-sd.img
-            out/A3_UEFI-sd.fd
-          if-no-files-found: error
-          retention-days: 14
-
-      # ---------------------------------------------------------------------
-      # Fourth image: the same module, built for real (A3_SD_HOST_FULL=TRUE ->
-      # -DA3_SD_PROBE_ONLY=0).
-      #
-      # The probe image proved dispatch and the console are fine and touched no
-      # hardware. This one does the bring-up: PMIC VMCH gate, MSDC1 clock, card
-      # identification (CMD0/8/ACMD41/2/3/9/7), CSD, 4-bit data path, BlockIo.
-      #
-      # Every wait in that path is bounded: no Stall, no WaitForEvent, no
-      # "for (;;)", each poll at most 2 s (A3_SD_MAX_POLL_US) and the whole
-      # bring-up at most 5 s (A3_SD_INIT_BUDGET_US), after which the driver
-      # prints where it stopped and returns. A PMIC-gate failure skips MSDC1
-      # entirely. Nothing in it can stop the boot: every path returns
-      # EFI_SUCCESS.
-      #
-      # Its own artifact, its own filename: nothing here can reach the firmware
-      # people are running, and the daily artifact still lists only its own two
-      # images by name.
-      # ---------------------------------------------------------------------
-      - name: Build OTG image with the full microSD host driver
-        run: |
-          set -o pipefail
-          export USB_MODE=OTG
-          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE -D A3_SD_HOST_FULL=TRUE "$PLATFORM" 2>&1 | tee build-sd-full.log
-
-      - name: Stash the full microSD image
-        run: |
-          set -euo pipefail
-          test -f Build/boot-uefi-otg.img || { echo "::error::the full SD build produced no boot-uefi-otg.img - see build-sd-full.log"; exit 1; }
-          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd-full.img
-          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd-full.fd 2>/dev/null || true
-
-          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
-          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the full SD build tree"; exit 1; }
-          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
-            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain"; exit 1; }
-
-          # This image exists to do the bring-up, so prove the bring-up is
-          # actually compiled in. The DSC passes A3_SD_HOST_FULL to the module
-          # through the component's <BuildOptions> block; if that plumbing ever
-          # stops working, the build silently degrades to the probe - which is
-          # safe but useless, and would look like "the card does not work".
-          #   "full build reached"  is inside the #else branch of the entry
-          #                         point, i.e. it exists only when
-          #                         -DA3_SD_PROBE_ONLY=0 reached the compiler.
-          # The strings are collected once instead of piping into "grep -q" on
-          # every iteration: under "set -o pipefail", grep -q exiting early
-          # gives strings a SIGPIPE and the whole pipeline then reports failure
-          # even though the string was found.
-          fv_strings=$(strings -el "$fv" || true)
-          for s in "full build reached" "init failed at" "BlockIo up,"; do
-            if ! grep -qF -- "$s" <<< "$fv_strings"; then
-              echo "::error::'$s' is not in FvMain - A3_SD_HOST_FULL=TRUE did not reach the compiler (this image is a probe build, not a full one)"
-              exit 1
-            fi
-          done
-          echo "OK: the full bring-up is compiled into this image"
-          ls -l out/
-
-      - name: Upload the full microSD build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-sd-full-log-${{ github.run_number }}
-          path: build-sd-full.log
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Upload the full microSD image
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          # Own artifact, own filename. "full" says exactly what it is, and it
-          # is deliberately NOT part of the daily artifact's file list.
-          name: boot-uefi-sd-full-${{ github.run_number }}
-          path: |
-            out/boot-uefi-otg-sd-full.img
-            out/A3_UEFI-sd-full.fd
-          if-no-files-found: error
-          retention-days: 14
 
       - name: Upload build logs
         if: always()
@@ -621,9 +477,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: boot-uefi-${{ github.run_number }}
-          # Listed by name instead of out/boot-uefi-*.img so that the experimental
-          # microSD probe image stays in its own artifact (boot-uefi-sd-probe-<run>)
-          # and cannot be mistaken for a daily image.
+          # Listed by name instead of out/boot-uefi-*.img: the two images differ
+          # only in whether the ACPI tables are packed, and the filename is the
+          # only way to tell them apart after download.
           path: |
             out/boot-uefi-otg.img
             out/boot-uefi-otg-acpi.img
@@ -735,34 +591,6 @@ jobs:
             android-sdk-libsparse-utils \
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
-      - name: Discover current Debian arm64 DVD-1
-        id: iso
-        run: |
-          set -eu
-          BASE=https://cdimage.debian.org/debian-cd/current/arm64/iso-dvd/
-          NAME=""
-          for i in 1 2 3 4 5; do
-            NAME=$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 "$BASE" \
-                   | grep -oE 'debian-[0-9.]+-arm64-DVD-1\.iso' | head -1 || true)
-            [ -n "$NAME" ] && break
-            echo "attempt $i: cdimage did not answer cleanly, retrying"
-            sleep 10
-          done
-          if [ -z "$NAME" ]; then
-            # cdimage sometimes returns 5xx; a static key still gives a stable
-            # cache and the build script does its own discovery anyway.
-            echo "discovery failed after retries, using a static cache key"
-            NAME=current
-          fi
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Debian DVD ISO
-        uses: actions/cache@v4
-        with:
-          path: iso-cache
-          # keyed by the release, so a new Debian point release fetches once and
-          # every later run reuses it
-          key: debian-arm64-dvd1-${{ steps.iso.outputs.name }}
 
       # The ESP holds GRUB and its menu; it only changes when the ISO or the
       # The ESP always carries the released kernel as a rollback, not the kernel
@@ -785,7 +613,7 @@ jobs:
 
       # scripts that build it change. On a hit the image is reused as-is.
       # The key also covers the rEFInd inputs: without them a cached
-      # esp-refind.img from before the change would be restored and rEFInd
+      # esp.img from before the change would be restored and rEFInd
       # would silently not be in it (this project has been bitten twice).
       # steps.power.outputs.sha covers the applications copied into \EFI\tools
       # and /A3EmmcInfo.efi: they are build products of another job, so no source
@@ -795,85 +623,72 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            esp-dvd.img
-            esp-dvd.simg
-            esp-refind.img
-            esp-refind.simg
-          key: esp-${{ steps.iso.outputs.name }}-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/fetch-debian-dvd-esp.sh', 'Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/mk-slow-mmc-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
+            esp.img
+            esp.simg
+          key: esp-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
       # the script. 258 KB binary + 174 KB of drivers + 625 KB icons (the icons
       # are what puts rEFInd in graphics mode - no icons directory, no icons
       # menu). One request per file: 1 + 6 + 81, no API calls for the icons.
-      - name: Fetch aarch64 rEFInd for the esp-refind.img variant
+      - name: Fetch aarch64 rEFInd and its filesystem drivers
         run: REFIND_FETCH_DRIVERS=1 sh Tools/fetch-refind.sh
 
-      - name: Check the rEFInd config (static)
-        run: node Tools/check-refind-conf.js Tools/mkesp.sh
-
-      - name: Build ESP image from Debian DVD ISO
+      - name: Build the ESP image
         if: steps.espcache.outputs.cache-hit != 'true'
         env:
           A3KERNEL: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/Image', github.workspace) || '' }}
           A3DTB: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/a3.dtb', github.workspace) || '' }}
-          # Also produce esp-refind.img next to esp-dvd.img. Setting this does
-          # not change esp-dvd.img: it is built by the same call as before.
-          REFIND: '1'
-          # Where Tools/mkesp.sh finds A3Reboot.efi and A3Shutdown.efi (menu
-          # entries 5 and 6 of refind.conf). Required by the rEFInd variant -
-          # mkesp.sh refuses to write entries whose loader does not exist - and
-          # ignored by the plain esp-dvd.img build above.
+          # Where Tools/mkesp.sh finds A3Reboot.efi, A3Shutdown.efi (menu entries
+          # 5/6 of refind.conf) and A3EmmcInfo.efi (run by startup.nsh). mkesp.sh
+          # refuses to build without them.
           A3_TOOLS_DIR: ${{ github.workspace }}/power-efi
         run: |
-          sh Tools/fetch-debian-dvd-esp.sh -o "$GITHUB_WORKSPACE/esp-dvd.img" -c iso-cache
-          ls -lh "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-refind.img"
+          # -A/-B have to be options, not environment variables: mkesp.sh assigns
+          # A3KERNEL=""/A3DTB="" at the top, so an inherited value is discarded.
+          sh Tools/mkesp-refind.sh -o "$GITHUB_WORKSPACE/esp.img" \
+            -A "$A3KERNEL" -B "$A3DTB"
+          ls -lh "$GITHUB_WORKSPACE/esp.img"
           # Convert to Android sparse so fastboot does not print
           # "Invalid sparse file format at header magic" and so the upload is
           # much smaller (the FAT image is mostly zeros).
           if command -v img2simg >/dev/null 2>&1; then
-            img2simg "$GITHUB_WORKSPACE/esp-dvd.img" "$GITHUB_WORKSPACE/esp-dvd.simg"
-            ls -lh "$GITHUB_WORKSPACE/esp-dvd.simg"
+            img2simg "$GITHUB_WORKSPACE/esp.img" "$GITHUB_WORKSPACE/esp.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp.simg"
           else
             echo "img2simg missing, uploading the raw image only"
           fi
 
       # Run on cache hits too: this is what proves the restored image still has
-      # rEFInd at \EFI\BOOT\BOOTAA64.EFI, GRUB at \EFI\grub\grubaa64.efi and the
-      # original grub.cfg in its three places.
-      - name: Check the rEFInd ESP layout
-        run: sh Tools/check-refind-esp.sh "$GITHUB_WORKSPACE/esp-refind.img"
+      # rEFInd at \EFI\BOOT\BOOTAA64.EFI, the ext4 driver, refind.conf and the
+      # hand-written entries. GRUB is not checked because it is not there.
+      - name: Check the ESP layout
+        run: sh Tools/check-refind-esp.sh "$GITHUB_WORKSPACE/esp.img"
 
-      - name: Convert the rEFInd ESP to Android sparse
+      - name: Convert the ESP to Android sparse
         run: |
-          if [ ! -f "$GITHUB_WORKSPACE/esp-refind.img" ]; then
-            echo "::error::esp-refind.img was not produced"
+          if [ ! -f "$GITHUB_WORKSPACE/esp.img" ]; then
+            echo "::error::esp.img was not produced"
             exit 1
           fi
           if command -v img2simg >/dev/null 2>&1; then
-            img2simg "$GITHUB_WORKSPACE/esp-refind.img" "$GITHUB_WORKSPACE/esp-refind.simg"
-            ls -lh "$GITHUB_WORKSPACE/esp-refind.simg"
+            img2simg "$GITHUB_WORKSPACE/esp.img" "$GITHUB_WORKSPACE/esp.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp.simg"
           else
             echo "img2simg missing, uploading the raw image only"
           fi
 
+      # One ESP artifact, because there is one ESP: rEFInd is the only boot
+      # manager on it. The rEFInd binary and its drivers ride along so the image
+      # can be reproduced from the artifact alone.
       - name: Upload ESP image
         uses: actions/upload-artifact@v4
         with:
-          name: esp-dvd-${{ github.run_number }}
+          name: esp-${{ github.run_number }}
           path: |
-            esp-dvd.img
-            esp-dvd.simg
-
-      # Separate artifact on purpose: the two images are alternatives, and
-      # flashing the wrong one is the mistake this split has to prevent.
-      - name: Upload rEFInd ESP image
-        uses: actions/upload-artifact@v4
-        with:
-          name: esp-refind-${{ github.run_number }}
-          path: |
-            esp-refind.img
-            esp-refind.simg
+            esp.img
+            esp.simg
             Tools/prebuilt/refind/refind_aa64.efi
             Tools/prebuilt/refind/drivers_aa64/*.efi
 
@@ -1086,11 +901,6 @@ jobs:
           grep -q "Linux version" /tmp/qemu-boot.log || { echo "FAIL: no Linux version line - the image did not boot at all" >&2; exit 1; }
           grep -q "Memory:" /tmp/qemu-boot.log || { echo "FAIL: no Memory: line - the kernel died during early setup" >&2; exit 1; }
           echo "OK: kernel reached userspace hand-off (or stopped at VFS, which is expected on virt)"
-
-      # The GRUB config is one of the few things that can make the phone unbootable
-      # and it is not exercised by a normal build. Fail here instead.
-      - name: Check the GRUB config
-        run: node Tools/check-grubcfg.js Tools/mkesp.sh
 
       - name: Show kernel bundle
         run: ls -lh "$GITHUB_WORKSPACE/out-kernel"

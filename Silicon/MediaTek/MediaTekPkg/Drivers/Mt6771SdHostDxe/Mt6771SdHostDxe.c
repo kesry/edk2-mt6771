@@ -53,36 +53,18 @@
 #include "Mt6771SdHostDxe.h"
 
 //
-// Bring-up switch: two builds of this module exist, and the platform picks
-// between them at build time.
+// One build, always the real one.
 //
-// 1 = probe (default). The entry point touches no hardware at all - no MSDC1
-//     register, no pwrap/PMIC, no BlockIo - prints two lines, arms the reprint
-//     timer and returns. A3SdFullInitialize() is not called.
+// This module used to come in two flavours - a hardware-free "probe" and the
+// full bring-up - because #1162 black-screened a remotely-operated phone when
+// the full driver reached the daily image. It is now part of the ordinary image:
+// #1183-#1185 proved on hardware that it boots, publishes the card as BlockIo
+// and leaves the eMMC path untouched, and every wait inside it is bounded by
+// A3_SD_INIT_BUDGET_US (5 s) with each failure only ever printing.
 //
-// 0 = full bring-up. The entry point calls A3SdFullInitialize(): PMIC gate,
-//     MSDC1 clock/controller, card identification, CSD, data path, BlockIo.
-//     Everything in there is bounded (see A3_SD_INIT_BUDGET_US) and every
-//     failure only ever prints - it can never stop the boot.
+// The module still cannot stop the boot: every failure path returns
+// EFI_SUCCESS, and the reprint timer reports where the bring-up stopped.
 //
-// How it is selected: a3.dsc carries A3_SD_HOST_FULL (default FALSE) and passes
-// it to this module as -DA3_SD_PROBE_ONLY=1|0 through the component's
-// <BuildOptions> block, so a full image is
-//     ./build.sh -t RELEASE -D A3_ENABLE_SD_HOST=TRUE -D A3_SD_HOST_FULL=TRUE OPPO/A3Pkg
-// and the ordinary probe image is the same command without A3_SD_HOST_FULL.
-// Nothing else in this file depends on the value; the #ifndef below keeps an
-// unadorned build a probe, which is the safe direction.
-//
-// History: build #1162 black-screened a remotely-operated phone with the full
-// driver in the daily image. The probe build proved that dispatch and ConOut are
-// fine (#1166/#1167: both lines and the reprint summary appear), and the only
-// unbounded waits the full path had - a wait-for-key with no timeout, and
-// register polls without a global deadline - are gone: the whole path now has a
-// 5 s wall-clock budget and returns.
-//
-#ifndef A3_SD_PROBE_ONLY
-#define A3_SD_PROBE_ONLY  1
-#endif
 
 //
 // Per-command tracing through DEBUG(). Compiled out in RELEASE builds
@@ -137,13 +119,22 @@ STATIC EFI_GUID  gMt6771SdHostDevicePathGuid = {
 // this driver stopped on a real device. Kept deliberately terse: the screen is
 // the sole debugging channel and it scrolls.
 //
-// The UEFI Shell clears the screen when it starts, so everything printed during
-// BDS would be gone by the time a prompt appears. The reprint timer at the end of
-// this file is what makes these lines readable at all: the same summary is
-// printed again every 10 s for a minute, so no key press and no boot delay is
-// needed to see it.
+// Screen tracing: OFF in the shipped image.
 //
-#define A3_SD_SCREEN_TRACE  1
+// The card works now (#1185 published it and rEFInd reads it), so the panel
+// belongs to the boot manager instead of to this driver. a3.dsc carries
+// A3_SD_SCREEN_TRACE and passes -DA3_SD_SCREEN_TRACE=1 to this module when a
+// diagnostic image is wanted; that one define brings back every line below, the
+// 6x reprint summary and the deferred register peek.
+//
+// What disappears when it is 0: A3SdLog() (so every "A3 SD: ..." line),
+// A3SdReprint() and the timer that arms it. Nothing in the bring-up depends on
+// any of it - the driver still runs, still publishes BlockIo, and still returns
+// EFI_SUCCESS on every failure path.
+//
+#ifndef A3_SD_SCREEN_TRACE
+#define A3_SD_SCREEN_TRACE  0
+#endif
 
 STATIC
 VOID
@@ -2808,10 +2799,12 @@ SdHostInit (
   Real bring-up: PMIC gate, MSDC1 init, card detect, identification, bus timing
   and BlockIo publication.
 
-  This is the code that black-screened the device in build #1162 and is therefore
-  not called while A3_SD_PROBE_ONLY is 1. It stays compiled (see the note in the
-  entry point) so that the probe build and the real build differ in exactly one
-  place: whether the entry point calls this function.
+  This is the code that black-screened the device in build #1162, which is why it
+  spent several builds behind a probe/full switch. It is the only path now
+  (#1183-#1185 proved it on hardware), and the two rules that made it safe are
+  still enforced: every wait is bounded by A3_SD_INIT_BUDGET_US, and every
+  failure path returns EFI_SUCCESS so a card that does not answer cannot stop the
+  boot.
 **/
 STATIC
 EFI_STATUS
@@ -3032,11 +3025,7 @@ A3SdVerdict (
     }
     return;
   }
-#if A3_SD_PROBE_ONLY
-  UnicodeSPrint (Buf, Size, L"probe build, no BlockIo by design");
-#else
   UnicodeSPrint (Buf, Size, L"bring-up never ran");
-#endif
 }
 
 STATIC
@@ -3287,38 +3276,31 @@ Mt6771SdHostDxeInitialize (
   EFI_STATUS  Status;
 
   //
-  // Two builds of this module, one entry point.
+  // The reprint timer is armed BEFORE the bring-up, and that order matters: its
+  // 10 s cadence is then fixed relative to dispatch, so a slow (up to 5 s)
+  // bring-up cannot push it out. The callback formats a recorded verdict only,
+  // so it is safe for it to land while the bring-up is running.
   //
-  //   probe (A3_SD_PROBE_ONLY=1): touches no hardware at all. Its only job is to
-  //        prove the module can run at this point in the boot without blacking
-  //        the machine out.
-  //   full  (A3_SD_PROBE_ONLY=0): A3SdFullInitialize() - PMIC gate, MSDC1,
-  //        identification, CSD, data path, BlockIo - all of it inside a 5 s
-  //        budget, all of it printing and returning EFI_SUCCESS on failure.
-  //
-  // Both arm the same reprint timer, and that order matters: the timer is
-  // created BEFORE the bring-up, so its 10 s cadence is fixed relative to
-  // dispatch and a slow (up to 5 s) bring-up cannot push it out. The callback
-  // formats a recorded verdict only - it does no register access and no handle
-  // enumeration - so it is safe to have it land while the bring-up is running.
+  // Screen output is compiled out in the shipped image (A3_SD_SCREEN_TRACE=0):
+  // A3SdLog() returns immediately, so the breadcrumbs below print nothing and
+  // the timer finds an empty screen to fill. a3.dsc can turn the whole channel
+  // back on with -D A3_SD_SCREEN_TRACE=TRUE without touching this file.
   //
   // The ConOut pointer is checked before it is used: a NULL ConOut would turn
   // the diagnostic into a crash.
   //
+#if A3_SD_SCREEN_TRACE
   if ((gST != NULL) && (gST->ConOut != NULL)) {
     gST->ConOut->OutputString (
                    gST->ConOut,
-#if A3_SD_PROBE_ONLY
-                   L"A3 SD: probe build reached - driver dispatched\r\n"
-#else
-                   L"A3 SD: full build reached - bring-up starts now\r\n"
-#endif
+                   L"A3 SD: bring-up starts (MSDC1, microSD)\r\n"
                    );
     gST->ConOut->OutputString (
                    gST->ConOut,
                    L"A3 SD: summary follows every 10s, 6x (do not press anything)\r\n"
                    );
   }
+#endif
 
   //
   // Arm the reprint timer BEFORE the bring-up, and check both calls: this timer
@@ -3350,19 +3332,6 @@ Mt6771SdHostDxeInitialize (
   // Whatever the answer, say it once without the timer: if the timer never got
   // armed (or its callback never ran), this line is all the screen will have.
   //
-#if A3_SD_PROBE_ONLY
-  //
-  // Referenced, not called: this keeps the real bring-up compiled and linked so
-  // that the probe build and the full build differ in exactly one thing -
-  // whether the entry point calls it. Executes nothing.
-  //
-  // Probe A is referenced for the same reason and no other: the probe build
-  // touches no hardware at all, and an unreferenced STATIC function is a
-  // -Wunused-function error in a -Werror build.
-  //
-  (VOID)A3SdFullInitialize;
-  (VOID)A3SdProbeBeforeWrite;
-#else
   //
   // Probe A first, and only then the bring-up. The order is the whole point:
   // SdHostInit() opens the INFRA gate registers as its first stage, so a window
@@ -3377,7 +3346,6 @@ Mt6771SdHostDxeInitialize (
   // EFI_SUCCESS, and the whole function is bounded by A3_SD_INIT_BUDGET_US.
   //
   A3SdFullInitialize ();
-#endif
 
   {
     CHAR16  Verdict[120];

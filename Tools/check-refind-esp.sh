@@ -2,9 +2,9 @@
 # Verify the layout of an rEFInd-variant ESP image (esp-refind.img).
 #
 # This is the check that would have caught every mistake that makes the phone
-# show nothing: rEFInd not at /EFI/BOOT/BOOTAA64.EFI, GRUB not where
-# refind.conf says it is, a missing refind.conf, a GRUB binary replaced by
-# something that is not aarch64, a grub.cfg copy lost.
+# show nothing: rEFInd not at /EFI/BOOT/BOOTAA64.EFI, a missing refind.conf, a
+# config that would let rEFInd scan on its own, no ext4 driver, or a GRUB file
+# left behind by an older image.
 #
 # It reads the image with mtools and needs no privileges and no loop device,
 # so it runs on the CI runner right after Tools/fetch-debian-dvd-esp.sh.
@@ -99,7 +99,7 @@ if get /EFI/grub/grubaa64.efi "$WORK/grubaa64.efi"; then
   [ "$m" = "aa64" ] && ok "  \\EFI\\grub\\grubaa64.efi is an aarch64 PE image" \
                     || bad "  \\EFI\\grub\\grubaa64.efi machine type '$m', expected aa64"
 else
-  bad "\\EFI\\grub\\grubaa64.efi missing (refind.conf points at it)"
+  ok "no \\EFI\\grub on the ESP (GRUB removed on purpose: rEFInd is the only boot manager)"
 fi
 
 # 2. both config files -----------------------------------------------------
@@ -107,8 +107,12 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
   if get "$p" "$WORK/$(echo "$p" | tr '/' '_')"; then
     f=$WORK/$(echo "$p" | tr '/' '_')
     ok "$p exists ($(size_of "$f") bytes)"
-    grep -q '\\EFI\\grub\\grubaa64.efi' "$f" \
-      && ok "  it names the GRUB entry" || bad "  no GRUB menuentry in it"
+    grep -qx 'scanfor manual' "$f" \
+      && ok "  scanfor manual (no automatic scanning)" || bad "  scanfor is not 'manual': rEFInd would add option-less entries"
+    grep -qx 'log_level 3' "$f" \
+      && ok "  log_level 3 (refind.log is written)" || bad "  log_level 3 missing: no refind.log to debug with"
+    grep -q 'menuentry ' "$f" \
+      && ok "  hand-written menuentries present" || bad "  no menuentry at all - the menu would be empty"
     grep -q 'dtb=boot/a3.dtb' "$f" \
       && ok "  rootfs entry passes dtb=boot/a3.dtb" || bad "  rootfs entry has no dtb= (would boot without a device tree)"
     # The two power entries.  On this board they are the ONLY way to reboot or
@@ -153,19 +157,14 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
   fi
 done
 
-# 3. the GRUB side is untouched -------------------------------------------
-for p in /boot/grub/grub.cfg /EFI/debian/grub.cfg /grub.cfg; do
-  if get "$p" "$WORK/gc$(echo "$p" | tr '/' '_')"; then
-    grep -q '^set default="A) A3 kernel from rootfs /boot' "$WORK/gc$(echo "$p" | tr '/' '_')" \
-      && ok "$p keeps default = A" || bad "$p: default is not entry A"
+# 3. no GRUB anywhere on the ESP ------------------------------------------
+for p in /boot/grub/grub.cfg /EFI/debian/grub.cfg /grub.cfg /EFI/grub/grubaa64.efi; do
+  if get "$p" "$WORK/nogrub"; then
+    bad "$p is still on the ESP - GRUB was supposed to be removed completely"
   else
-    bad "$p missing"
+    ok "$p absent, as intended"
   fi
 done
-
-gets=$(ls -l "$WORK"/gc_* 2>/dev/null | awk '{print $5}' | sort -u | wc -l | tr -d ' ')
-[ "$gets" = "1" ] && ok "all grub.cfg copies are identical" \
-  || bad "the grub.cfg copies differ ($gets different sizes)"
 
 # 4. ESP payload the rEFInd entries refer to ------------------------------
 get /a3.dtb "$WORK/a3.dtb" && ok "/a3.dtb present ($(size_of "$WORK/a3.dtb") bytes)" \

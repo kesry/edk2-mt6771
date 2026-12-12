@@ -450,22 +450,30 @@ def verify_sd_host_bounded(root):
         check("PcdA3Msdc1MmioRegBase" in atext,
               "probe B reads the same address as the driver, not a second copy")
 
-    # Safe default: an unadorned build is the probe.
-    check("#ifndef A3_SD_PROBE_ONLY" in text and
-          re.search(r"#define\s+A3_SD_PROBE_ONLY\s+1", text) is not None,
-          "A3_SD_PROBE_ONLY defaults to 1, i.e. a build without the DSC "
-          "plumbing is the probe")
+    # One build, and it is the real one: the probe/full split is gone (#1183-
+    # #1185 proved the bring-up on hardware). What must NOT come back is a
+    # preprocessor switch that can silently turn the shipped driver into a
+    # hardware-free stub, or an image that is built without it at all.
+    check("A3_SD_PROBE_ONLY" not in text,
+          "the driver has no probe/full switch left (one build, always real)")
     check("A3SdHoldScreen" not in code,
           "the wait-for-key screen hold is gone (it black-screened #1162)")
 
-    # The switch has to reach the compiler, and the DSC is where that happens.
+    # Screen trace: off unless a diagnostic image asks for it, so the shipped
+    # image boots to the boot manager with an empty panel.
+    check(re.search(r"#define\s+A3_SD_SCREEN_TRACE\s+0", text) is not None,
+          "A3_SD_SCREEN_TRACE defaults to 0 (the shipped image prints nothing)")
+
     dsc = (root / "Platform/OPPO/A3Pkg/a3.dsc").read_text(errors="replace")
-    check("A3_SD_HOST_FULL" in dsc,
-          "a3.dsc defines A3_SD_HOST_FULL (probe vs full, orthogonal to "
-          "A3_ENABLE_SD_HOST)")
-    check("-DA3_SD_PROBE_ONLY=0" in dsc and "-DA3_SD_PROBE_ONLY=1" in dsc,
-          "a3.dsc passes A3_SD_PROBE_ONLY to the module through its "
-          "<BuildOptions> block")
+    fdf = (root / "Platform/OPPO/A3Pkg/a3.fdf").read_text(errors="replace")
+    check(re.search(r"^\s*A3_ENABLE_SD_HOST\s*=", dsc, re.M) is None and
+          re.search(r"^\s*A3_SD_HOST_FULL\s*=", dsc, re.M) is None,
+          "a3.dsc no longer defines A3_ENABLE_SD_HOST / A3_SD_HOST_FULL")
+    check("INF MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf" in fdf and
+          "!ifdef $(A3_ENABLE_SD_HOST)" not in fdf,
+          "a3.fdf packs the microSD driver unconditionally")
+    check(re.search(r"^\s*A3_SD_SCREEN_TRACE\s*=\s*FALSE", dsc, re.M) is not None,
+          "a3.dsc ships A3_SD_SCREEN_TRACE = FALSE")
 
     if hdr.is_file():
         h = hdr.read_text(errors="replace")

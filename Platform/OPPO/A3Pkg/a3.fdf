@@ -186,20 +186,12 @@ READ_LOCK_STATUS   = TRUE
   # and must not be able to change how MSDC0/eMMC is driven, so the eMMC driver
   # is left byte-for-byte untouched (see Mt6771SdHostDxe.c for the reasoning).
   #
-  # OFF BY DEFAULT: A3_ENABLE_SD_HOST is defined in a3.dsc [Defines] and defaults
-  # to FALSE. This module black-screened a remotely-operated device when it
-  # reached the default image (#1162), so it belongs in its own test artifact
-  # until it is proven. Enable with -D A3_ENABLE_SD_HOST=TRUE.
+  # Unconditional: #1183-#1185 proved on hardware that it boots, publishes the
+  # card as BlockIo and leaves the eMMC path alone. The probe/full switch that
+  # used to guard this line is gone; the driver's screen trace is the only knob
+  # left and it defaults to off (a3.dsc, A3_SD_SCREEN_TRACE).
   #
-  # The outer !ifdef is belt and braces, exactly like the ACPITABLE block above:
-  # an undefined macro inside !if is a hard parse error in the FDF parser, and
-  # skipping is the safe direction - it leaves the firmware volume untouched.
-  #
-!ifdef $(A3_ENABLE_SD_HOST)
-!if $(A3_ENABLE_SD_HOST) == TRUE
   INF MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf
-!endif
-!endif
 
   #
   # FAT filesystem + GPT/MBR partitioning

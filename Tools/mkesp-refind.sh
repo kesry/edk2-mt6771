@@ -18,15 +18,15 @@
 #
 # Examples
 #   Tools/fetch-refind.sh                                  # once, needs network
-#   Tools/mkesp-refind.sh -g /tmp/grubaa64.efi -k /tmp/vmlinuz -i /tmp/initrd.gz \
+#   Tools/mkesp-refind.sh -A /tmp/a3-Image -B /tmp/a3.dtb \
 #                         -A kernel-bundle/boot/Image -B kernel-bundle/boot/a3.dtb
 #
 #   # original GRUB menu as the default instead of the direct kernel entry:
-#   REFIND_DEFAULT=GRUB REFIND_TIMEOUT=3 Tools/mkesp-refind.sh -g ...
+#   REFIND_DEFAULT=1) REFIND_TIMEOUT=3 Tools/mkesp-refind.sh ...
 #
 #   # old text-only menu instead of the graphics one (icons + graphical menu is
 #   # the default now; see docs/refind.md 3.1 for the risk and the way back):
-#   REFIND_TEXTONLY=1 Tools/mkesp-refind.sh -g ...
+#   REFIND_TEXTONLY=1 Tools/mkesp-refind.sh ...
 set -eu
 
 SELF=$(cd "$(dirname "$0")" && pwd)
