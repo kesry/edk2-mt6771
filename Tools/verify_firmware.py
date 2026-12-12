@@ -427,6 +427,17 @@ def verify_sd_host_bounded(root):
     check("A3SdPreProbed" in text,
           "probe A's result reaches the reprint (it must survive the cls)")
 
+    # #1183 answered probe A: the window answers before the bring-up writes
+    # anything (CFG=0x02000099, CKSTB set, INTEN round-trip works) and reads 0
+    # from then on. The two INFRA gate writes are the only writes in between, so
+    # a gate must never be written into a window that is already alive.
+    check("A3SdWindowAlive" in text,
+          "the gate writes are conditional on the window NOT answering (#1183)")
+    check("mA3SdGateWrites" in text,
+          "how many gate writes were needed is on screen every boot")
+    check("if (!Alive)" in code,
+          "the INFRA gate registers are only reached through the alive test")
+
     # The second, independent reader: the Shell application. If the two
     # disagree, the block is fine and the driver's access path is not.
     app = (root / "Silicon/MediaTek/MediaTekPkg/Applications/A3EmmcInfo"

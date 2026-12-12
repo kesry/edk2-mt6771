@@ -190,12 +190,13 @@
 //   GATE_INFRA3(INFRACFG_AO_MSDC0_SELF_CG, "infra_msdc0_self", "msdc50_0_sel", 0)
 //   GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG, "infra_msdc1_self", "msdc50_0_sel", 1)
 //
-// "SELF" is the block's own root clock. The eMMC driver only opens INFRA1 bits 2
-// and 6 and works, which means MSDC0's self gate is already open - LK needs it,
-// it boots from eMMC. Nothing in the boot chain needs MSDC1, so its self gate is
-// very likely still closed, and a controller without its root clock answers
-// nothing: MSDC_CFG.RST never clears. Hence bit 1 is opened here as well, and
-// both status registers are reported so the next screen says which one was shut.
+// "SELF" is the block's own root clock, and the reasoning that used to justify
+// writing it here ("MSDC0's self gate is already open because LK boots from
+// eMMC, MSDC1's is therefore closed") is wrong on this board: sta3 reads 0x42,
+// so MSDC0_SELF (bit 0) is *closed* while MSDC0 works. A self gate is therefore
+// not what makes one of these blocks answer, and #1183 showed the write was
+// actively harmful - see the clock-gate stage in the .c: gates are now written
+// only into a window that does not answer.
 //
 #define INFRA3_CG_SET           0x00c0u
 #define INFRA3_CG_STA           0x00c8u

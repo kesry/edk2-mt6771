@@ -257,6 +257,13 @@ STATIC UINT32         mA3SdPreIntEn    = 0;   // MSDC_INTEN
 STATIC UINT32         mA3SdPreAdvCfg0  = 0;   // SDC_ADV_CFG0
 STATIC UINT32         mA3SdPreLiveBack = 0;   // INTEN write-readback at entry
 
+//
+// How many of the two INFRA gate registers the bring-up had to write: 0 means
+// LK's state was used as is, which is the outcome #1183 showed to be the right
+// one, and it is on screen every boot.
+//
+STATIC UINT32         mA3SdGateWrites  = 0;
+
 /**
   Start the budget. Safe to call more than once; the first call wins.
 
@@ -2391,6 +2398,44 @@ A3SdProbeBeforeWrite (
 }
 
 /**
+  Is the MSDC1 register window answering right now?
+
+  MSDC_INTEN is a plain read/write register that does not clear itself, so a
+  value written into it must read back if the block is clocked and out of reset.
+  A read of 0 is ambiguous - it is also what an unclocked block returns - which
+  is why this asks with a write. MSDC_CFG.RST cannot be used for the same
+  question: it is self-clearing, so it reads 0 on a dead block too (that trap
+  cost three earlier attempts, docs/sdcard.md).
+
+  The value found is put back, so a live controller is left exactly as it was.
+
+  @retval TRUE   The window answers; writing to it is meaningful.
+  @retval FALSE  Writes are dropped; the block is unclocked or held.
+**/
+STATIC
+BOOLEAN
+A3SdWindowAlive (
+  VOID
+  )
+{
+  UINTN   Base;
+  UINT32  Old;
+  UINT32  Back;
+
+  Base = (UINTN)FixedPcdGet32 (PcdA3Msdc1MmioRegBase);
+  if (Base == 0) {
+    return FALSE;
+  }
+
+  Old = MmioRead32 (Base + MSDC_INTEN);
+  MmioWrite32 (Base + MSDC_INTEN, 0x00000001u);
+  Back = MmioRead32 (Base + MSDC_INTEN);
+  MmioWrite32 (Base + MSDC_INTEN, Old);
+
+  return (BOOLEAN)(Back == 0x00000001u);
+}
+
+/**
   MSDC1 controller bring-up: clock gates, PIO mode, 400 kHz identification
   clock and the MSDC1-specific response check quirk.
 
@@ -2414,6 +2459,7 @@ SdHostInit (
 {
   EFI_STATUS  Status;
   UINT32      LkSclk;
+  BOOLEAN     Alive;
 
   mSd.MsdcBase      = (UINTN)FixedPcdGet32 (PcdA3Msdc1MmioRegBase);
   mSd.TopBase       = (UINTN)FixedPcdGet32 (PcdA3Msdc1TopMmioRegBase);
@@ -2432,7 +2478,8 @@ SdHostInit (
   //
   // ---- clock-gate -------------------------------------------------------
   //
-  // Three gates, all from the vendor clock driver's own table:
+  // Three gates exist for this controller, all from the vendor clock driver's own
+  // table:
   //
   //   kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113 (INFRA1, set/clr/sta =
   //   0x88/0x8c/0x94, :975-979):
@@ -2444,47 +2491,67 @@ SdHostInit (
   //   :987-991):
   //     GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG, "infra_msdc1_self", ..., 1)
   //
-  // SELF is the block's root clock. The eMMC driver opens only INFRA1 bits 2|6
-  // and works, i.e. MSDC0's self gate is already open (LK boots from eMMC).
-  // Nothing in the boot chain needs MSDC1, so its self gate is very likely still
-  // closed - and a controller without its root clock answers nothing, so the
-  // reset below never completes. All three are opened, and BOTH status
-  // registers are reported, so the screen says which one was shut.
+  // They are no longer written unconditionally, and #1183 is why. Probe A read
+  // this window *before* this stage and found it alive: MSDC_CFG=0x02000099 with
+  // bit 7 (CKSTB) set, i.e. LK had already clocked the controller and its card
+  // clock was stable, and an INTEN write/readback worked. From that point on the
+  // same window answered 0 - for the rest of the boot, including from the Shell
+  // in a different module (probe B). The only writes in between are the two
+  // below, so one of them kills the block.
+  //
+  // Writing a gate register into a controller that is already running is not
+  // "making sure it is on", it is a disturbance. So the gates are written only
+  // when the window does NOT answer, and each write is followed by the same
+  // INTEN write/readback:
+  //
+  //   alive at entry          -> write nothing, use LK's state  (writes=0)
+  //   dead at entry           -> INFRA1, re-check, then INFRA3 (writes=1|2)
+  //   still dead after both   -> fail here and say so
+  //
+  // The INFRA3 write was always the weaker of the two: sta3 reads 0x42, so
+  // MSDC0_SELF (bit 0) is closed while MSDC0 works, which means a "self gate" is
+  // not what makes one of these blocks answer.
   //
   A3SdPassedStage (L"clock-gate");
-  MmioWrite32 (
-    MT6771_INFRA_AO_BASE + INFRA1_CG_SET,
-    (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
-    );
-  MmioWrite32 (
-    MT6771_INFRA_AO_BASE + INFRA3_CG_SET,
-    (UINT32)INFRA3_MSDC1_SELF_BIT
-    );
-  MicroSecondDelay (1000);
+  mA3SdGateWrites = 0;
+  Alive           = A3SdWindowAlive ();
+  if (!Alive) {
+    MmioWrite32 (
+      MT6771_INFRA_AO_BASE + INFRA1_CG_SET,
+      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
+      );
+    MicroSecondDelay (1000);
+    mA3SdGateWrites = 1;
+    Alive           = A3SdWindowAlive ();
+    if (!Alive) {
+      MmioWrite32 (
+        MT6771_INFRA_AO_BASE + INFRA3_CG_SET,
+        (UINT32)INFRA3_MSDC1_SELF_BIT
+        );
+      MicroSecondDelay (1000);
+      mA3SdGateWrites = 2;
+      Alive           = A3SdWindowAlive ();
+    }
+  }
   mA3SdDiagCgSta  = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA);
   mA3SdDiagCgSta3 = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA3_CG_STA);
   //
   // One register per line on purpose: the panel is narrow, and a single long
   // line has already cost one diagnosis (#1173: CGSTA3 was cut off the end).
   //
-  A3SdLog (L"A3 SD: clock-gate CG1=0x%08x want 0x%08x\r\n",
+  A3SdLog (L"A3 SD: clock-gate live=%u writes=%u\r\n",
+           Alive ? 1u : 0u, mA3SdGateWrites);
+  A3SdLog (L"A3 SD: clock-gate CG1=0x%08x CG3=0x%08x\r\n",
            mA3SdDiagCgSta,
-           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT));
-  A3SdLog (L"A3 SD: clock-gate CG3=0x%08x want 0x%08x\r\n",
-           mA3SdDiagCgSta3,
-           (UINT32)INFRA3_MSDC1_SELF_BIT);
-  if (((mA3SdDiagCgSta & (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) !=
-       (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) ||
-      ((mA3SdDiagCgSta3 & (UINT32)INFRA3_MSDC1_SELF_BIT) != (UINT32)INFRA3_MSDC1_SELF_BIT))
-  {
+           mA3SdDiagCgSta3);
+  if (!Alive) {
     A3SdFailAtDetail (
       L"clock-gate",
       EFI_DEVICE_ERROR,
-      L"CGSTA1=0x%08x/0x%08x CGSTA3=0x%08x/0x%08x",
+      L"window dead after %u gate writes: CG1=0x%08x CG3=0x%08x",
+      mA3SdGateWrites,
       mA3SdDiagCgSta,
-      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT),
-      mA3SdDiagCgSta3,
-      (UINT32)INFRA3_MSDC1_SELF_BIT
+      mA3SdDiagCgSta3
       );
     return EFI_DEVICE_ERROR;
   }
