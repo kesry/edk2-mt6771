@@ -571,34 +571,34 @@ REFINDCONF
   # file and spliced with sed's r/d because it is several lines and a s|||
   # replacement would have to escape them.
   cat > "$WORK/tf_entry.txt" <<'TFENTRY'
-# 3) Alpine: kernel and root filesystem on the microSD card.
+# 3) Alpine: kernel and device tree on the card's FAT partition, root on the
+#    card's ext4 partition.
 #
-#    Hand-written on purpose: entry 1 above is the same shape - "volume <GPT
-#    partition GUID>" plus "loader \boot\Image" - and it boots the eMMC's ext4
-#    rootfs, so the mechanism works for ext4 on this firmware. This entry is the
-#    card's equivalent.
+#    Why the kernel is not on the ext4 partition: a hand-written "volume" is
+#    only bound when rEFInd can already open the volume while refind.conf is
+#    parsed (config.c:986 - IsReadable && RootDir), and on this card the ext4
+#    driver never manages that (the same driver reads the eMMC's ext4 fine, so
+#    the difference is on the block-IO side, not the filesystem). A FAT volume
+#    needs no driver at all: the firmware has FatDxe built in, so its label is
+#    known at parse time and "volume A3TF" resolves.
 #
-#    The GUID is the card's GPT partition unique GUID, i.e. exactly what the
-#    kernel reports as PARTUUID:
-#      blkid -o value -s PARTUUID /dev/mmcblk1p1
-#    An msdos table carries neither a name nor a per-partition GUID, and a
-#    filesystem label is not readable while refind.conf is parsed (no ext4
-#    driver yet), so the card has to stay GPT. Re-creating its partition table
-#    changes this value and the line below has to follow.
+#    Layout on the card (MBR or GPT, does not matter here):
+#      p1  64 MB   FAT32, label A3TF   -> \boot\Image, \boot\a3.dtb
+#      p2  rest    ext4                -> the root filesystem
 #
-#    The card must carry \boot\Image with \boot\a3.dtb beside it: "dtb=" is
-#    resolved by the kernel's own EFI stub, on the volume the kernel came from.
-menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
+#    "dtb=" is resolved by the kernel's own EFI stub on the volume the kernel
+#    came from, hence \boot\a3.dtb next to \boot\Image on the FAT partition.
+menuentry "3) Alpine: kernel from the card's FAT partition, root on the card" {
     icon /EFI/BOOT/icons/os_alpine.png
-    volume 47D37725-F63D-4CD1-9F88-EA40911AF0B9
+    volume A3TF
     loader \boot\Image
-    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p2 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
 
 menuentry "4) Alpine: kernel from the ESP, root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
     loader \a3-Image
-    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p2 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8"
 }
 TFENTRY
 
