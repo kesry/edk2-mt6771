@@ -431,6 +431,29 @@ A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 `strings -el FVMAIN.Fv | grep "full build reached"` 机械确认完整版的代码真的编进去了
 （那条字符串只存在于 `#else` 分支）。
 
+### #1170：整块重播消失的教训
+
+第一次把 `clock` 拆细的镜像（#1170）在实机上**一行 `A3 SD [` 都没有**，而拆细之前
+的 #1168 能看到 `init failed at clock (time out)`。产物里 `A3 SD [%u/%u]:` 格式串
+仍在（`strings -el` 可查），入口的定时器安装位置也和 #1168 逐字节相同，所以不是
+LTO、也不是装晚了 —— 是**运行时卡死**。
+
+两处新增的、这台机器上从未有人访问过的 MMIO 是嫌疑人：
+
+- topckgen `0x10000000 + 0x80 / 0x04`（`clock-source` 想报告 msdc30_1 mux）
+- MSDC1 top 块 `0x11e10000`（`clock-top` 想报告里面两个寄存器；旧代码只在
+  `DEBUG()` 里读过，RELEASE 镜像里等于从没读过）
+
+未验证的 MMIO 在 MTK 上不是「读出垃圾」就是「总线挂死」——后者正好解释「连定时器
+都不再出字」。两处都删掉了（阶段名保留、只打一行 `not probed`），并加了一条不依赖
+定时器的保底输出：
+
+```
+A3 SD: final: FAIL at clock-stable (Timeout) CFG=0x00000082 CGSTA1=0x00010010 CGSTA3=0x00000002
+```
+
+这行在 `A3SdFullInitialize()` 返回后立即打印，所以**即使定时器一次都没响**，屏幕上
+也一定有一行结论。`Tools/verify_firmware.py` 现在会拒绝 topckgen / top 块重新出现。
 **完整版的硬约束**（`Mt6771SdHostDxe.c` 顶部注释 + `Tools/verify_firmware.py`
 会机械检查）：
 
@@ -441,6 +464,9 @@ A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
    性能计数器计（`A3SdBudgetArm/Expired`），预算耗尽后每个等待立刻返回
    `EFI_TIMEOUT`。
 4. **PMIC 门控失败就跳过 SD**：VMCH 打不开时不碰 MSDC1，只打一行。
+4b. **结论不依赖定时器**：`A3SdVerdict()` 同时供重播定时器和 init 返回后的
+    `A3 SD: final: ...` 保底行使用，且 `CreateEvent`/`SetTimer` 的返回值都检查并
+    打日志。
 5. **失败绝不影响启动**：每个失败分支都 `return EFI_SUCCESS`，只记录阶段名。
 
 阶段名（重播里会原样出现，一行说完，不再枚举 BlockIo 句柄）：
@@ -449,9 +475,10 @@ A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 - 时钟线索拆成六个子阶段，因为"clock 超时"这一个词没法排查：
   `clock-gate`（写 INFRA1 `0x88` bit4|bit16 **和** INFRA3 `0xc0` bit1（MSDC1_SELF_CG），
   然后**回读** `0x94` 与 `0xc8` 两个状态寄存器）/
-  `clock-source`（只读 topckgen `CK_CFG_4` 的 msdc30_1 mux + `CK_CFG_UPDATE`）/
+  `clock-source`（**不碰 MMIO**，只记一个阶段名：topckgen 留给 LK/Linux）/
   `clock-reset`（`MSDC_CFG.RST` 自清）/ `clock-div`（写分频后**回读**比对）/
-  `clock-stable`（等 `MSDC_CFG` bit7 CKSTB）/ `clock-top`（只读 `0x11e10000`）
+  `clock-stable`（等 `MSDC_CFG` bit7 CKSTB）/ `clock-top`（**不碰 MMIO**，
+  `0x11e10000` 只记阶段名）
 - 识别：`card-detect` / `cmd0` / `cmd8` / `acmd41` / `cmd2` / `cmd3` /
   `cmd9` / `csd` / `cmd7` / `cmd16` / `acmd51` / `clock-buswidth`
 - 收尾：`data-path` / `publish`

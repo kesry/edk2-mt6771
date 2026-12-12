@@ -336,6 +336,21 @@ def verify_sd_host_bounded(root):
           "the poll helpers consult the budget, not just their own limit")
     check("A3SdFailAt" in text,
           "failures record a stage name for the screen summary")
+    # Unproven MMIO is how #1170 lost its entire console: the image that first
+    # read topckgen and the MSDC1 top block went silent, which is what a hung bus
+    # access looks like. Neither address has ever been touched by this firmware,
+    # so neither may come back without hardware evidence that it is safe.
+    check("MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG" not in code,
+          "no MMIO to topckgen (unproven on this board; it cost #1170 its console)")
+    check("mSd.TopBase)" not in code and "MmioRead32 (mSd.TopBase" not in code,
+          "no MMIO to the MSDC1 top block 0x11e10000 (DEBUG-only before)")
+    # The verdict must survive a timer that never fires.
+    check("A3SdVerdict" in text,
+          "the verdict is composed once and reused (timer and final line)")
+    check("final: %s" in text,
+          "an unconditional final line is printed after the bring-up")
+    check("SetTimer failed" in text,
+          "the reprint timer checks and reports SetTimer failures")
     # The screen is one line, so the stage name is the whole diagnosis. These are
     # the names docs/sdcard.md tells the reader to look for; if one is renamed or
     # dropped, the documentation and the firmware stop agreeing.

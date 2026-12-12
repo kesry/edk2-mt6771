@@ -226,8 +226,7 @@ STATIC BOOLEAN        mA3SdClockNames  = FALSE;
 STATIC UINT32         mA3SdDiagCgSta   = 0;   // INFRA_AO + 0x94, INFRA1 gate status
 STATIC UINT32         mA3SdDiagCgSta3  = 0;   // INFRA_AO + 0xc8, INFRA3 gate status
 STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
-STATIC UINT32         mA3SdDiagTop4    = 0;   // topckgen CK_CFG_4, MSDC30_1 mux
-STATIC UINT32         mA3SdDiagTopUpd  = 0;   // topckgen CK_CFG_UPDATE
+// (the topckgen values were dropped with the reads: unproven MMIO, see clock-source)
 
 /**
   Start the budget. Safe to call more than once; the first call wins.
@@ -709,11 +708,10 @@ SdSetClock (
       A3SdFailAtDetail (
         L"clock-stable",
         Status,
-        L"CFG=0x%08x CGSTA1=0x%08x CGSTA3=0x%08x TOP4=0x%08x",
+        L"CFG=0x%08x CGSTA1=0x%08x CGSTA3=0x%08x",
         mA3SdDiagCfg,
         mA3SdDiagCgSta,
-        mA3SdDiagCgSta3,
-        mA3SdDiagTop4
+        mA3SdDiagCgSta3
         );
     }
     DEBUG ((DEBUG_INFO, "Mt6771Sd: clock not stable, MSDC_CFG=0x%08x\n", mA3SdDiagCfg));
@@ -2395,20 +2393,19 @@ SdHostInit (
   //
   // ---- clock-source -----------------------------------------------------
   //
-  // Read-only. The card clock comes from topckgen TOP_MUX_MSDC30_1 (vendor
-  // clk-mt6771.c:808-810, field bits 16..18 of CK_CFG_4, update strobe bit 18).
-  // Reported, never written: a wrong topckgen write takes the whole SoC down,
-  // and every parent in the mux list would clock 400 kHz identification fine,
-  // so the value is evidence, not a pass/fail condition.
+  // The card clock's source is topckgen TOP_MUX_MSDC30_1 (vendor
+  // clk-mt6771.c:808-810: field bits 16..18 of CK_CFG_4, update strobe bit 18).
+  //
+  // This stage used to read those registers and report the mux. It no longer
+  // touches them, and the reason matters: the image that did (#1170) went
+  // completely silent - not even the reprint line appeared - which is what a
+  // hung bus access to a block nobody has clocked in this firmware looks like.
+  // An MMIO read that has never been proven on this board is not worth losing
+  // the only diagnosis channel over, so the stage stays as a marker and does no
+  // I/O. The mux value is still readable from Linux (debugfs clock tree).
   //
   A3SdPassedStage (L"clock-source");
-  mA3SdDiagTop4   = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
-  mA3SdDiagTopUpd = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_UPDATE);
-  A3SdLog (L"A3 SD: clock-source TOPCK_CFG4=0x%08x msdc30_1_sel=%u upd=0x%08x\r\n",
-           mA3SdDiagTop4,
-           (mA3SdDiagTop4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK,
-           mA3SdDiagTopUpd);
-
+  A3SdLog (L"A3 SD: clock-source not probed (topckgen left to LK/Linux)\r\n");
   DEBUG ((
     DEBUG_INFO,
     "Mt6771Sd: regs before CFG=0x%08x SDC_CFG=0x%08x PS=0x%08x ADV=0x%08x\n",
@@ -2500,14 +2497,18 @@ SdHostInit (
     return Status;
   }
 
+  //
+  // ---- clock-top --------------------------------------------------------
+  //
+  // The MSDC1 top block at 0x11e10000 is a separate IP block with its own
+  // power/clock state, and nothing in this firmware has ever touched it: the
+  // original driver read it only inside DEBUG(), i.e. never in a RELEASE image.
+  // That is the same unproven-MMIO class as the topckgen read above, so it is
+  // gone as well - this stage is a marker, no I/O.
+  //
   A3SdPassedStage (L"clock-top");
-  if (mSd.TopBase != 0) {
-    A3SdLog (L"A3 SD: clock-top 0x%08x=0x%08x/0x%08x (read only)\r\n",
-             (UINT32)mSd.TopBase,
-             MmioRead32 (mSd.TopBase),
-             MmioRead32 (mSd.TopBase + 4));
-  }
-
+  A3SdLog (L"A3 SD: clock-top not probed (0x%08x left alone)\r\n",
+           (UINT32)mSd.TopBase);
   Status = SdSetBusWidth (1);
   if (EFI_ERROR (Status)) {
     A3SdFailAt (L"clock-buswidth", Status);
@@ -2701,6 +2702,61 @@ STATIC UINTN      mSdReprints     = 0;
 // enumeration at all - A3EmmcInfo.efi is the one place that lists handles.
 //
 
+/**
+  Compose the one-line verdict.
+
+  One helper, used by the reprint timer *and* by the unconditional line printed
+  right after the bring-up, so the two cannot disagree - and so that a timer
+  which never fires still leaves the conclusion on the screen.
+
+  @param  Buf   Destination, at least 120 CHAR16.
+  @param  Size  Size of Buf in bytes.
+**/
+STATIC
+VOID
+A3SdVerdict (
+  OUT CHAR16  *Buf,
+  IN  UINTN    Size
+  )
+{
+  if (mA3SdSucceeded) {
+    UnicodeSPrint (
+      Buf,
+      Size,
+      L"OK  %lu blocks (%u MB), microSD BlockIo published",
+      (UINT64)(mSd.SectorCount - 1),
+      (UINT32)RShiftU64 (mSd.SectorCount, 11)
+      );
+    return;
+  }
+  if (mA3SdAttempted) {
+    if (mA3SdFailDetail[0] != 0) {
+      UnicodeSPrint (
+        Buf,
+        Size,
+        L"FAIL at %s (%r) %s",
+        (mA3SdStage != NULL) ? mA3SdStage : L"init",
+        mA3SdLastStatus,
+        mA3SdFailDetail
+        );
+    } else {
+      UnicodeSPrint (
+        Buf,
+        Size,
+        L"FAIL at %s (%r)",
+        (mA3SdStage != NULL) ? mA3SdStage : L"init",
+        mA3SdLastStatus
+        );
+    }
+    return;
+  }
+#if A3_SD_PROBE_ONLY
+  UnicodeSPrint (Buf, Size, L"probe build, no BlockIo by design");
+#else
+  UnicodeSPrint (Buf, Size, L"bring-up never ran");
+#endif
+}
+
 STATIC
 VOID
 EFIAPI
@@ -2709,7 +2765,8 @@ A3SdReprint (
   IN VOID       *Context
   )
 {
-  UINTN  Tick;
+  UINTN   Tick;
+  CHAR16  Verdict[120];
 
   if (++mSdReprints > A3_SD_REPRINT_MAX) {
     gBS->SetTimer (Event, TimerCancel, 0);
@@ -2722,38 +2779,13 @@ A3SdReprint (
   //
   // One line, verdict only. Deliberately no handle enumeration and no device
   // paths: a partitioned eMMC produces dozens of them and buries the one thing
-  // the screen is for ("did it work, and if not, where did it stop"). The Shell
-  // application A3EmmcInfo.efi prints the full BlockIo list on demand; the
-  // driver does not repeat it.
+  // the screen is for ("did it work, and if not, where did it stop").
+  // A3EmmcInfo.efi prints the full BlockIo list on demand; the driver does not
+  // repeat it.
   //
-  // What is reported is what the bring-up recorded - a BlockIo that was
-  // published and then disappeared is not worth a live re-scan here.
-  //
-  if (mA3SdSucceeded) {
-    A3SdLog (L"A3 SD [%u/%u]: OK  %lu blocks (%u MB), microSD BlockIo published\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-             (UINT64)(mSd.SectorCount - 1),
-             (UINT32)RShiftU64 (mSd.SectorCount, 11));
-    return;
-  }
-
-  if (mA3SdAttempted) {
-    A3SdLog (L"A3 SD [%u/%u]: FAIL at %s (%r)%s%s\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-             (mA3SdStage != NULL) ? mA3SdStage : L"init",
-             mA3SdLastStatus,
-             (mA3SdFailDetail[0] != 0) ? L" " : L"",
-             (mA3SdFailDetail[0] != 0) ? mA3SdFailDetail : L"");
-    return;
-  }
-
-#if A3_SD_PROBE_ONLY
-  A3SdLog (L"A3 SD [%u/%u]: probe build, no BlockIo by design\r\n",
-           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
-#else
-  A3SdLog (L"A3 SD [%u/%u]: bring-up never ran\r\n",
-           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
-#endif
+  A3SdVerdict (Verdict, sizeof (Verdict));
+  A3SdLog (L"A3 SD [%u/%u]: %s\r\n",
+           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX, Verdict);
 }
 
 EFI_STATUS
@@ -2763,6 +2795,8 @@ Mt6771SdHostDxeInitialize (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
+  EFI_STATUS  Status;
+
   //
   // Two builds of this module, one entry point.
   //
@@ -2776,8 +2810,8 @@ Mt6771SdHostDxeInitialize (
   // Both arm the same reprint timer, and that order matters: the timer is
   // created BEFORE the bring-up, so its 10 s cadence is fixed relative to
   // dispatch and a slow (up to 5 s) bring-up cannot push it out. The callback
-  // only walks the BlockIo handle list - no register access - so it is safe to
-  // have it land while the bring-up is still running.
+  // formats a recorded verdict only - it does no register access and no handle
+  // enumeration - so it is safe to have it land while the bring-up is running.
   //
   // The ConOut pointer is checked before it is used: a NULL ConOut would turn
   // the diagnostic into a crash.
@@ -2797,21 +2831,36 @@ Mt6771SdHostDxeInitialize (
                    );
   }
 
-  if (mSdReprintEvent == NULL) {
-    if (!EFI_ERROR (gBS->CreateEvent (
-                      EVT_TIMER | EVT_NOTIFY_SIGNAL,
-                      TPL_CALLBACK,
-                      A3SdReprint,
-                      NULL,
-                      &mSdReprintEvent
-                      )))
-    {
-      gBS->SetTimer (mSdReprintEvent, TimerPeriodic, A3_SD_REPRINT_PERIOD);
-    } else {
+  //
+  // Arm the reprint timer BEFORE the bring-up, and check both calls: this timer
+  // is the only channel that survives the Shell's clear-screen, so a silent
+  // failure here would leave a failing image with no output at all - which is
+  // exactly what #1170 looked like from the outside.
+  //
+  Status = gBS->CreateEvent (
+             EVT_TIMER | EVT_NOTIFY_SIGNAL,
+             TPL_CALLBACK,
+             A3SdReprint,
+             NULL,
+             &mSdReprintEvent
+             );
+  if (EFI_ERROR (Status)) {
+    mSdReprintEvent = NULL;
+    A3SdLog (L"A3 SD: reprint timer unavailable (%r), only the final line will show\r\n",
+             Status);
+  } else {
+    Status = gBS->SetTimer (mSdReprintEvent, TimerPeriodic, A3_SD_REPRINT_PERIOD);
+    if (EFI_ERROR (Status)) {
+      A3SdLog (L"A3 SD: reprint SetTimer failed (%r)\r\n", Status);
+      gBS->CloseEvent (mSdReprintEvent);
       mSdReprintEvent = NULL;
     }
   }
 
+  //
+  // Whatever the answer, say it once without the timer: if the timer never got
+  // armed (or its callback never ran), this line is all the screen will have.
+  //
 #if A3_SD_PROBE_ONLY
   //
   // Referenced, not called: this keeps the real bring-up compiled and linked so
@@ -2826,6 +2875,13 @@ Mt6771SdHostDxeInitialize (
   //
   A3SdFullInitialize ();
 #endif
+
+  {
+    CHAR16  Verdict[120];
+
+    A3SdVerdict (Verdict, sizeof (Verdict));
+    A3SdLog (L"A3 SD: final: %s\r\n", Verdict);
+  }
 
   return EFI_SUCCESS;
 }
