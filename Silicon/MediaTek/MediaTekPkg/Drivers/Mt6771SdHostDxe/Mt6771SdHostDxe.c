@@ -2305,11 +2305,71 @@ Mt6771SdHostDxeInitialize (
                    gST->ConOut,
                    L"A3 SD: probe build reached - driver dispatched\r\n"
                    );
-    gBS->Stall (5 * 1000 * 1000);
+
+    //
+    // Wait for a key instead of for a fixed delay: the UEFI Shell clears the
+    // screen the moment it starts, so a five-second window is easy to miss on a
+    // panel that can only be photographed. The board's volume and power keys
+    // both reach the console through KeypadDxe, so any of them releases this.
+    //
+    // The wait is capped at 60 s, never unbounded: an unattended boot must keep
+    // moving. gBS->WaitForEvent() has no timeout of its own, so a periodic timer
+    // joins the event array - index 0 is the key, index 1 is "another 100 ms
+    // have gone by".
+    //
+    gST->ConOut->OutputString (
+                   gST->ConOut,
+                   L"A3 SD: press any key, or wait 60s, to continue\r\n"
+                   );
+
+    if ((gST->ConIn != NULL) && (gST->ConIn->WaitForKey != NULL)) {
+      EFI_EVENT  Timer;
+      UINTN      Tick;
+
+      Timer = NULL;
+      if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Timer))) {
+        gBS->SetTimer (Timer, TimerPeriodic, 1000000u);   // 100 ms per tick
+        for (Tick = 0; Tick < 600; Tick++) {              // 600 * 100 ms = 60 s
+          EFI_EVENT      Events[2];
+          UINTN          Index;
+          EFI_INPUT_KEY  Key;
+
+          Events[0] = gST->ConIn->WaitForKey;
+          Events[1] = Timer;
+          Index     = 0;
+          if (!EFI_ERROR (gBS->WaitForEvent (2, Events, &Index)) && (Index == 0)) {
+            //
+            // Only a real keystroke ends the wait: a signalled WaitForKey whose
+            // ReadKeyStroke returns EFI_NOT_READY is not a reason to continue
+            // early, it just means the next tick is due.
+            //
+            if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+              break;
+            }
+          }
+        }
+        gBS->CloseEvent (Timer);
+      } else {
+        //
+        // No timer event means no way to bound WaitForEvent(), so fall back to a
+        // short fixed pause rather than a wait that could never end.
+        //
+        gBS->Stall (10 * 1000 * 1000);
+      }
+    } else {
+      //
+      // No console input at all yet (ConSplitter has published no text input
+      // device). Fall back to the same bounded pause, so the two lines are still
+      // readable instead of vanishing at once.
+      //
+      gBS->Stall (60 * 1000 * 1000);
+    }
+
     gST->ConOut->OutputString (
                    gST->ConOut,
                    L"A3 SD: probe build returning, boot should continue\r\n"
                    );
+    gBS->Stall (200 * 1000);
   }
 
   //
