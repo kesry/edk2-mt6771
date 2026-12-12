@@ -351,10 +351,17 @@ def verify_sd_host_bounded(root):
           "an unconditional final line is printed after the bring-up")
     check("SetTimer failed" in text,
           "the reprint timer checks and reports SetTimer failures")
+    # A register read of 0 is ambiguous, and the soft-reset wait cannot tell
+    # "reset finished" from "reads always return 0" because MSDC_CFG.RST is
+    # self-clearing. The liveness probe writes a non-self-clearing register
+    # (MSDC_INTEN) and requires it to read back, which is what #1172 needed.
+    check("MSDC_INTEN, 0x00000001u" in text,
+          "clock-liveness probes the window with a write-readback on MSDC_INTEN")
     # The screen is one line, so the stage name is the whole diagnosis. These are
     # the names docs/sdcard.md tells the reader to look for; if one is renamed or
     # dropped, the documentation and the firmware stop agreeing.
-    for stage in ("pmic-gate", "clock-gate", "clock-source", "clock-reset",
+    for stage in ("pmic-gate", "clock-gate", "clock-liveness", "clock-source",
+                  "clock-reset",
                   "clock-div", "clock-stable", "clock-top", "card-detect",
                   "cmd0", "cmd8", "acmd41", "cmd2", "cmd3", "cmd9", "csd",
                   "cmd7", "cmd16", "acmd51", "data-path", "publish"):

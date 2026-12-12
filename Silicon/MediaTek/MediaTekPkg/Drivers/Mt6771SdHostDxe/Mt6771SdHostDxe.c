@@ -688,11 +688,12 @@ SdSetClock (
       A3SdFailAtDetail (
         L"clock-div",
         EFI_DEVICE_ERROR,
-        L"CFG=0x%08x want_div=%u got_div=%u CGSTA1=0x%08x",
+        L"CFG=0x%08x want_div=%u got_div=%u CG1=0x%08x CG3=0x%08x",
         ReadBack,
         Div & 0xfffu,
         ReadDiv,
-        mA3SdDiagCgSta
+        mA3SdDiagCgSta,
+        mA3SdDiagCgSta3
         );
       return EFI_DEVICE_ERROR;
     }
@@ -2391,6 +2392,73 @@ SdHostInit (
   }
 
   //
+  // ---- clock-liveness ---------------------------------------------------
+  //
+  // Is the controller answering at all? This is the question "clock-div failed
+  // with CFG=0" really asks, and it is worth asking on its own, because a
+  // register read returning 0 is ambiguous:
+  //
+  //   * the gates can be open (CGSTA1 says so) and the block can still be held
+  //     in reset or missing its own clock - then every read returns 0;
+  //   * and a *self-clearing* bit cannot tell the two apart: SdResetHardware()
+  //     waits for MSDC_CFG.RST to go back to 0, which it "does" instantly when
+  //     reads always return 0. That is why this test uses MSDC_INTEN, a plain
+  //     read/write register with no self-clearing behaviour: if 1 written does
+  //     not read back as 1, the window is dead, full stop.
+  //
+  // Everything here is inside 0x11240000, which this driver owns.
+  //
+  A3SdPassedStage (L"clock-liveness");
+  {
+    UINT32  Cfg;
+    UINT32  Ps;
+    UINT32  SdcCfg;
+    UINT32  SdcSts;
+    UINT32  IntEn;
+    UINT32  IntEnBack;
+
+    Cfg      = SdRead (MSDC_CFG);
+    Ps       = SdRead (MSDC_PS);
+    SdcCfg   = SdRead (SDC_CFG);
+    SdcSts   = SdRead (SDC_STS);
+    IntEn    = SdRead (MSDC_INTEN);
+    SdWrite (MSDC_INTEN, 0x00000001u);
+    IntEnBack = SdRead (MSDC_INTEN);
+    SdWrite (MSDC_INTEN, 0);
+
+    A3SdLog (
+      L"A3 SD: clock-liveness base=0x%08x src=%u CFG=0x%08x PS=0x%08x SDC_CFG=0x%08x STS=0x%08x INTEN=%08x->%08x\r\n",
+      (UINT32)mSd.MsdcBase,
+      mSd.SourceClockHz,
+      Cfg,
+      Ps,
+      SdcCfg,
+      SdcSts,
+      IntEn,
+      IntEnBack
+      );
+
+    if (IntEnBack == 0) {
+      //
+      // Written 1, read 0: the block ignores writes. No command can work from
+      // here, so stop and say which registers are dead - the caller's reprint
+      // line carries this through to the screen.
+      //
+      A3SdFailAtDetail (
+        L"clock-liveness",
+        EFI_DEVICE_ERROR,
+        L"window dead: CFG=%08x PS=%08x SDCCFG=%08x INTEN=%08x CG1=%08x CG3=%08x",
+        Cfg,
+        Ps,
+        SdcCfg,
+        IntEnBack,
+        mA3SdDiagCgSta,
+        mA3SdDiagCgSta3
+        );
+      return EFI_DEVICE_ERROR;
+    }
+  }
+  //
   // ---- clock-source -----------------------------------------------------
   //
   // The card clock's source is topckgen TOP_MUX_MSDC30_1 (vendor
@@ -2422,25 +2490,21 @@ SdHostInit (
   // clock, so this is the first place "the gate said it opened but the block is
   // dead" becomes visible - and the read-back value says which.
   //
-  A3SdPassedStage (L"clock-reset");
-  Status = SdResetHardware ();
-  if (EFI_ERROR (Status)) {
-    mA3SdDiagCfg = SdRead (MSDC_CFG);
-    A3SdFailAtDetail (
-      L"clock-reset",
-      Status,
-      L"CFG=0x%08x (RST bit2 never cleared) CGSTA1=0x%08x CGSTA3=0x%08x",
-      mA3SdDiagCfg,
-      mA3SdDiagCgSta,
-      mA3SdDiagCgSta3
-      );
-    return Status;
-  }
-  SdWrite (MSDC_INTEN, 0);
-
   //
-  // SD/eMMC bus mode plus PIO: this driver never uses DMA, and the eMMC driver
-  // found PIO to be the only mode that behaves behind this controller.
+  // Order taken from the sequence that is proven on this board:
+  // Mt6771MmcHostDxe.c:1676-1685 sets MODE / PIO / SDIO *first* and only then
+  // resets ("Leave clock/pin/regulator setup to LK. We only select PIO and
+  // reset the controller"). MSDC_CFG.RST is a full controller reset, so doing
+  // it first throws those bits away - the later code re-set them, but there is
+  // no reason to differ from the one sequence known to work here.
+  //
+  //
+  // Configure before reset, in the order that is proven on this board:
+  // Mt6771MmcHostDxe.c:1676-1685 sets MODE / PIO / SDIO first and only then
+  // calls its reset ("Leave clock/pin/regulator setup to LK. We only select
+  // PIO and reset the controller"). Mainline mtk-sd's msdc_init_hw() does the
+  // same (MSDC_CFG_MODE set, then msdc_reset_hw()). MSDC_CFG.RST does not
+  // clear these fields, so the order is safe and matches what works here.
   //
   SdSetBits (MSDC_CFG, MSDC_CFG_MODE);
   SdSetBits (MSDC_CFG, MSDC_CFG_PIO);
@@ -2453,6 +2517,22 @@ SdHostInit (
   //
   SdClearBits (SDC_CFG, SDC_CFG_SDIO);
   SdClearBits (SDC_CFG, SDC_CFG_SDIOIDE);
+
+  A3SdPassedStage (L"clock-reset");
+  Status = SdResetHardware ();
+  if (EFI_ERROR (Status)) {
+    mA3SdDiagCfg = SdRead (MSDC_CFG);
+    A3SdFailAtDetail (
+      L"clock-reset",
+      Status,
+      L"CFG=0x%08x (RST bit2 never cleared) CG1=0x%08x CG3=0x%08x",
+      mA3SdDiagCfg,
+      mA3SdDiagCgSta,
+      mA3SdDiagCgSta3
+      );
+    return Status;
+  }
+  SdWrite (MSDC_INTEN, 0);
 
   //
   // MSDC1 quirk (docs/sdcard.md layer 3): the vendor driver clears

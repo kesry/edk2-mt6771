@@ -475,6 +475,8 @@ A3 SD: final: FAIL at clock-stable (Timeout) CFG=0x00000082 CGSTA1=0x00010010 CG
 - 时钟线索拆成六个子阶段，因为"clock 超时"这一个词没法排查：
   `clock-gate`（写 INFRA1 `0x88` bit4|bit16 **和** INFRA3 `0xc0` bit1（MSDC1_SELF_CG），
   然后**回读** `0x94` 与 `0xc8` 两个状态寄存器）/
+  `clock-liveness`（往 `MSDC_INTEN` 写 1 再读回：**读回 0 = 这块窗口是死的**；
+  不用 `MSDC_CFG.RST` 判断，因为它是自清零位，读全是 0 时看起来像"复位完成"）/
   `clock-source`（**不碰 MMIO**，只记一个阶段名：topckgen 留给 LK/Linux）/
   `clock-reset`（`MSDC_CFG.RST` 自清）/ `clock-div`（写分频后**回读**比对）/
   `clock-stable`（等 `MSDC_CFG` bit7 CKSTB）/ `clock-top`（**不碰 MMIO**，
@@ -494,7 +496,35 @@ A3 SD [3/6]: FAIL at clock-stable (Timeout) CFG=0x00000082 CGSTA1=0x00010010 TOP
 `CFG` / `want_div` / `got_div` / `TOP4`）。要完整的 BlockIo 句柄列表时，去
 Shell 里跑 `A3EmmcInfo`（它本来就会自动跑一次），驱动不再重复打印那份列表。
 
-****门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
+**### 寄存器读回 0 时，怎么区分"复位没放开"和"根本没有时钟"
+
+#1172 的实机数据是：`FAIL at clock-div (Device Error) CFG=0x00000000 want_div=125
+got_div=0 CGSTA1=0x00010054`——门控真的开了（bit4=MSDC1_CG、bit16=MSDC1_SCK），
+分频算对了，但**写进 MSDC1 的内容读回是 0**。
+
+这里有个陷阱：`SdResetHardware()` 等的是 `MSDC_CFG.RST` 自清零。**如果读永远返回 0，
+这个位看起来就是"已经清零了"**，于是复位那一步会假通过。所以现在多了一步
+`clock-liveness`：往 `MSDC_INTEN`（普通读写寄存器，不自清零）写 1 再读回，
+读回 0 就说明整个窗口不响应——这时任何命令都不可能工作，直接停在这里并把
+`CFG / PS / SDC_CFG / INTEN / CGSTA1 / CGSTA3` 一起打到屏幕上。
+
+判据：
+
+| 下次日志 | 结论 |
+|---|---|
+| `clock-liveness` 通过（INTEN 读回 1），后面 `clock-div`/`clock-stable` 失败 | 窗口活着，问题在时钟源/分频时序 |
+| `FAIL at clock-liveness ... window dead` 且 `CG3` 里 bit1=1 | 三个门都开了，窗口仍不响应 → 查复位/电源，不是门控 |
+| `FAIL at clock-liveness ... window dead` 且 `CG3` 里 bit1=0 | `INFRA3` bit1（MSDC1_SELF_CG）没置起来 → 位号或写的地址有问题 |
+
+**另外**：初始化顺序已改成和这块板上唯一被证实的序列一致——先写
+`MSDC_CFG.MODE/PIO`、`SDC_CFG.SDIO`，**再**做软复位（`Mt6771MmcHostDxe.c:1676-1685`
+和主线 `msdc_init_hw()` 都是这个顺序；`MSDC_CFG.RST` 不清这些字段）。
+
+**eMMC 驱动里没有任何"解复位"代码**：它只做控制器内部的 `MSDC_CFG.RST` 软复位
+（`Mt6771MmcHostDxe.c:308-320`），不碰 INFRA/PERI 的复位控制器。既然 MSDC0 这样就能
+工作，MSDC1 缺的就不是某个"外设解复位"步骤——这也把"复位"这条线收窄了。
+
+**门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
 `kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113` 的 `GATE_INFRA1` 表给的是
 MSDC0_CG=2、**MSDC1_CG=4**、MSDC0_SCK_CG=6、**MSDC1_SCK_CG=16**；`:975-979` 的
 `infra1_cg_regs` 给的是 set/clr/sta = `0x88/0x8c/0x94`。也就是说驱动用的
