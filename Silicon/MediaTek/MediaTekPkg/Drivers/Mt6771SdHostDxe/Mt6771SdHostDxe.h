@@ -286,10 +286,15 @@
 #define MT6771_MSDC0_BASE        0x11230000u
 #define MT6771_MSDC1_TOP_BASE    0x11e10000u
 //
-// PWR_CON0 bits, from MTK.clk.s own PLL sequence (clk-mtk-v1.h): PWR_ON bit0,
-// ISO_EN bit1, PLL_EN bit4. The vendor table.s enable mask for MSDCPLL is
-// 0x1 (clk-mt6771.c:1937), and the canonical power-up is: set PWR_ON, clear
-// ISO_EN, then set PLL_EN.
+// PWR_CON0 bits, used for reading only. The vendor PLL() table (clk-mt6771.c:
+// 1937) puts the enable mask in CON0 bit 0 (`#define PLL_EN (0x1 << 0)`, :54) and
+// PWR_CON0's own bits are PWR_ON bit0 / ISO_EN bit1 (:55-56); :2583 reads CON0
+// bit 0 to decide whether MSDCPLL is running. Note "PLL_EN = PWR_CON0 bit4" is
+// not a thing on this SoC - the driver used to decode that bit and it is
+// meaningless.
+//
+// Nothing here is ever written: MSDCPLL also feeds the eMMC (msdc50_0_sel selects
+// msdcpll_ck, clk-mt6771.c:570-577), so the card slot does not get to touch it.
 //
 #define APMIXED_PLL_PWR_ON       BIT0
 #define APMIXED_PLL_ISO_EN       BIT1

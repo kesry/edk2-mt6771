@@ -2557,79 +2557,33 @@ SdHostInit (
   }
 
   //
-  // ---- clock-pll / clock-mux: read back, write nothing ------------------
+  // ---- clock-pll / clock-mux: read only, and permanently so -------------
   //
-  // Three builds of history, and the conclusion is that this is not where the
-  // problem is:
+  // This stage reports; it writes nothing. It used to assert two PLL bits
+  // (PWR_CON0 bit0 and CON1 bit24) whenever it found them clear. Both writes are
+  // gone, for two reasons.
   //
-  //   #1175  read MSDCPLL PWR_CON0 = 0x00000000 *before* any of our writes, so
-  //          LK had never powered MSDCPLL; nothing we did overwrote its setup.
-  //   #1177  powered it and selected msdcpll_d2 (msdc30_1_sel = 4) - the window
-  //          still read 0.
-  //   #1178  CON1 showed the PLL never locks (bit31 clear on MSDCPLL, set on the
-  //          working mainpll) and a bit pattern we cannot name: this tree has no
-  //          clk-mtk.h, so CON1 bit24/bit31 have no in-tree definition. Writing
-  //          them changes PLL behaviour we cannot verify, on a clock the eMMC may
-  //          depend on.
+  //   * They were based on a wrong model. PLL_EN lives in CON0 bit 0
+  //     (clk-mt6771.c:54, and :2583 tests exactly that to decide whether MSDCPLL
+  //     is running), not in PWR_CON0 bit4. CON1 bit24 is not a power-down bit
+  //     either: the running mainpll has it set (CON1 = 0x81150000).
   //
-  // The decisive point is elsewhere: LK's own state for this mux is clk26m
-  // (msdc30_1_sel = 0, read in #1175 before we touched anything), and 26 MHz is
-  // perfectly adequate - 400 kHz identification is 26 MHz / (4*16), and a
-  // 25 MHz card clock is the default-speed ceiling anyway. The window was dead
-  // *with* that clock, so the clock tree is not what kills it. Both stages stay
-  // as read-only reporting, and the real hunt continues on the block itself.
+  //   * MSDCPLL is not this driver's clock. msdc50_0_sel selects msdcpll_ck for
+  //     the eMMC (clk-mt6771.c:570-577) and the MSDC0_SELF gates hang off the
+  //     same mux, so a write here can perturb the boot device's clock tree in
+  //     order to chase a card slot. That trade is never worth it: the eMMC is
+  //     where the firmware itself lives.
   //
-  // Source clock: LK leaves MSDC30_1 on clk26m, so the divider math below runs
-  // off 26 MHz instead of the 200 MHz the PCD assumes. Using the wrong rate
-  // only makes the card slower than asked (52 kHz instead of 400 kHz for
-  // identification), which is legal and harmless; a comment here because a
-  // future change to the mux would silently make the dividers wrong, and the
-  // deferred peek reports the mux every boot so that would be visible.
+  // In practice the writes never fired - #1180 and #1183 both read PWR_ON = 1 and
+  // CON1 bit24 = 1 - so removing them costs nothing and removes the only way
+  // this module can touch a clock the eMMC depends on. What stays is the report,
+  // so a boot where the PLL really is off is still visible on screen.
   //
   A3SdPassedStage (L"clock-pll");
   mA3SdMsdcPllPwr = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
   mA3SdMsdcPllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
-  A3SdLog (L"A3 SD: clock-pll MSDCPLL PWR=0x%08x CON1=0x%08x\r\n",
+  A3SdLog (L"A3 SD: clock-pll MSDCPLL PWR=0x%08x CON1=0x%08x (read only)\r\n",
            mA3SdMsdcPllPwr, mA3SdMsdcPllCon1);
-  //
-  // Two enable bits, and only if they are not already the way they should be.
-  // The vendor PLL() macro names them: PWR_CON0 bit0 is the _en_mask (0x1) and
-  // CON1 bit24 is the _pd field (_pd_reg = 0x0254, _pd_shift = 24). Note the
-  // arithmetic on what LK leaves behind:
-  //
-  //   MSDCPLL CON1 = 0x031D09D0 -> top byte 0x03 -> bit24 = 1 AND bit25 = 1
-  //   mainpll CON1 = 0x01150000 -> top byte 0x01 -> bit24 = 1, bit25 = 0
-  //
-  // so the "pd" bit is already 1 on both, and it is bit25 that only MSDCPLL has.
-  // Reading it the other way round ("bit24 is clear on MSDCPLL") is what the
-  // 0x02D0... value from #1178 looked like - that one was this driver clearing
-  // the bit itself. The writes below therefore normally do nothing, and say so:
-  // they exist so that the state is asserted rather than assumed, and so that a
-  // boot which finds it wrong fixes it. Bits 0..21 (PCW = the frequency) are
-  // never touched.
-  //
-  if ((mA3SdMsdcPllPwr & APMIXED_PLL_PWR_ON) == 0) {
-    A3SdLog (L"A3 SD: clock-pll PWR_ON clear, setting it\r\n");
-    MmioWrite32 (
-      MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR,
-      (mA3SdMsdcPllPwr & ~(UINT32)APMIXED_PLL_ISO_EN) | (UINT32)APMIXED_PLL_PWR_ON
-      );
-    A3SdLog (L"A3 SD: clock-pll PWR now 0x%08x\r\n",
-             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR));
-  } else {
-    A3SdLog (L"A3 SD: clock-pll PWR_ON already set, nothing written\r\n");
-  }
-  if ((mA3SdMsdcPllCon1 & APMIXED_PLL_CON1_PD) == 0) {
-    A3SdLog (L"A3 SD: clock-pll CON1 b24 clear, setting it (PCW untouched)\r\n");
-    MmioWrite32 (
-      MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1,
-      mA3SdMsdcPllCon1 | (UINT32)APMIXED_PLL_CON1_PD
-      );
-    A3SdLog (L"A3 SD: clock-pll CON1 now 0x%08x\r\n",
-             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1));
-  } else {
-    A3SdLog (L"A3 SD: clock-pll CON1 b24 already set, nothing written\r\n");
-  }
 
   A3SdPassedStage (L"clock-mux");
   mA3SdMuxCfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);

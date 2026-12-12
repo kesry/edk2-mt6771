@@ -357,14 +357,13 @@ def verify_sd_host_bounded(root):
     # registers are read-only again - from a bring-up path there must be no write
     # into either clock page, because a wrong bit there affects every block that
     # shares the PLL.
-    # Exactly two APMIXED writes are allowed, and only two: PWR_ON and CON1 bit24
-    # (the vendor table's own _en_mask and _pd fields). Each is guarded by a read
-    # so LK's state is never overwritten, and neither goes anywhere near the PCW
-    # field (bits 0..21), which is the frequency.
-    check("CON1 b24 clear, setting it" in text,
-          "CON1 bit24 is written only after a read shows it clear")
-    check("PWR_ON clear, setting it" in text,
-          "PWR_CON0 is written only after a read shows PWR_ON clear")
+    # And now zero APMIXED writes, not two: MSDCPLL is not the card slot's clock.
+    # msdc50_0_sel selects msdcpll_ck for the eMMC (clk-mt6771.c:570-577) and the
+    # MSDC0_SELF gates hang off the same mux, so writing it can perturb the boot
+    # device's clock tree. The two writes that used to live here (PWR_ON and
+    # CON1 bit24) never fired in #1180 or #1183 either - they were pure risk.
+    check("MmioWrite32 (\n      MT6771_APMIXED_BASE" not in code,
+          "no APMIXED writes: MSDCPLL also clocks the eMMC, so it is read only")
     check("0x3FFFFF" not in code,
           "the CON1 PCW field (bits 0..21) is never written, only reported")
     check("MmioWrite32 (\n      MT6771_TOPCKGEN_BASE" not in code and
