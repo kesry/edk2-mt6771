@@ -2937,6 +2937,21 @@ A3SdFullInitialize (
     return EFI_SUCCESS;
   }
 
+  //
+  // The 5 s budget bounds the bring-up so a dead card cannot stall the boot. It
+  // must NOT bound what comes next: BlockIo reads arrive from PartitionDxe,
+  // FatDxe and rEFInd's own filesystem drivers, possibly minutes after the boot,
+  // and A3SdPollAllowed() rejects every one of them once that window has closed.
+  // That was the actual failure - partition tables read fine (inside the
+  // window), then every later read returned EFI_TIMEOUT: an ext4 volume that
+  // never mounts, "Timeout while scanning boot" from the card's FAT, and a
+  // read test that times out on every single LBA.
+  //
+  // Disarming keeps each wait bounded by MT6771_*_WAIT_TIMEOUT_US (2 s, clamped
+  // to A3_SD_MAX_POLL_US), which is what actually protects the boot.
+  //
+  mA3SdBudgetReady = FALSE;
+
   mA3SdSucceeded = TRUE;
   mA3SdStage     = L"published";
   A3SdLog (L"A3 SD: BlockIo up, %u sectors, %u MB\r\n",
