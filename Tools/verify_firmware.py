@@ -375,8 +375,14 @@ def verify_sd_host_bounded(root):
     check("APMIXED_MSDCPLL_PWR" in text,
           "the peek also reports MSDCPLL power state (apmixed 0x25c)")
     _top = code.find("MT6771_MSDC1_TOP_BASE")
-    check("mSd.TopBase)" not in code,
-          "the MSDC1 top block is only reached through the deferred peek ")
+    # "mSd.TopBase)" alone was too broad: the clock-top stage prints the address
+    # as a breadcrumb ("clock-top not probed (0x... left alone)") without doing
+    # any I/O, and that log line is the reason the stage exists. What must not
+    # happen is an *access*, so the check looks for the accessors.
+    check("MmioRead32 (mSd.TopBase" not in code and
+          "MmioWrite32 (mSd.TopBase" not in code and
+          "TopRead (" not in code and "TopWrite (" not in code,
+          "the MSDC1 top block is only reached through the deferred peek")
     check(_top < 0 or _top > code.find("A3SdReprint ("),
           "MSDC1 top block reads stay inside the deferred peek")
     # The verdict must survive a timer that never fires.
@@ -407,6 +413,32 @@ def verify_sd_host_bounded(root):
     check("A3SdCountBlockIo" not in code,
           "the reprint does not enumerate BlockIo handles "
           "(A3EmmcInfo.efi prints the list)")
+
+    # Probe A: the window has to be read before the first write, otherwise
+    # "the block was already dead" and "our own gate write killed it" are
+    # indistinguishable on screen (#1180). The ordering is the entire value of
+    # the probe, so it is checked mechanically.
+    check("A3SdProbeBeforeWrite" in text,
+          "the MSDC1 window is read before the first write (probe A)")
+    _pre = code.find("A3SdProbeBeforeWrite ();")
+    _run = code.find("A3SdFullInitialize ();")
+    check(_pre > 0 and _run > _pre,
+          "probe A runs before A3SdFullInitialize(), i.e. before the gate writes")
+    check("A3SdPreProbed" in text,
+          "probe A's result reaches the reprint (it must survive the cls)")
+
+    # The second, independent reader: the Shell application. If the two
+    # disagree, the block is fine and the driver's access path is not.
+    app = (root / "Silicon/MediaTek/MediaTekPkg/Applications/A3EmmcInfo"
+                  "/A3EmmcInfo.c")
+    if not app.is_file():
+        check(False, "A3EmmcInfo.c exists", str(app))
+    else:
+        atext = app.read_text(errors="replace")
+        check("PeekMsdc1" in atext and "PeekMsdc1 ();" in atext,
+              "A3EmmcInfo reads the MSDC1 window on its own (probe B)")
+        check("PcdA3Msdc1MmioRegBase" in atext,
+              "probe B reads the same address as the driver, not a second copy")
 
     # Safe default: an unadorned build is the probe.
     check("#ifndef A3_SD_PROBE_ONLY" in text and

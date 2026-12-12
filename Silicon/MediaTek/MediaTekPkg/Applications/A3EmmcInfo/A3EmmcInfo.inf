@@ -18,6 +18,7 @@
 [Packages]
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
+  MediaTekPkg/MediaTekPkg.dec
 
 [LibraryClasses]
   UefiApplicationEntryPoint
@@ -26,6 +27,8 @@
   BaseMemoryLib
   MemoryAllocationLib
   DevicePathLib
+  IoLib
+  PcdLib
   PrintLib
   UefiBootServicesTableLib
 
@@ -33,3 +36,10 @@
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiLoadedImageProtocolGuid
+
+[Pcd]
+  #
+  # The MSDC1 window, so the peek below reads the same address the SD driver
+  # does instead of a second copy of the number.
+  #
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1MmioRegBase

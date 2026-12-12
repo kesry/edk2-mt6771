@@ -377,12 +377,18 @@ A3 SD [1/6]:   (the probe driver installs none by design)
 
 `Platform/OPPO/A3Pkg/startup.nsh`（编进固件 FV，由 `FvSimpleFileSystemDxe` 暴露给
 Shell）在提示符出现后自动执行 ESP 根目录的 `A3EmmcInfo.efi`
-（`Tools/mkesp.sh` 安装，`A3_TOOLS_DIR` 提供构建产物）。**默认只打一行**：
+（`Tools/mkesp.sh` 安装，`A3_TOOLS_DIR` 提供构建产物）。**默认三行**：前两行是
+MSDC1 窗口探针（见 `docs/sdcard-uefi-handoff.md` 5.4，探针 B），最后一行是判据。
 
 ```
+A3EmmcInfo: msdc1@11240000 CFG=00000000 PS=00000000 INTEN=00000000
+A3EmmcInfo: msdc1 ADV=00000000 live=0 (INTEN 1->00000000)
 A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 ```
 
+- `msdc1@… live=1` 表示 MSDC1 的寄存器窗口在这个时间点是活的（写进去读得回来）；
+  `live=0` 且 `CFG/PS/INTEN` 全 0 表示窗口不响应。这两行是给 SD 驱动排障用的，
+  日常看最后一行就够；
 - `eMMC handles` 含 eMMC 的分区句柄（所以是几十个），这是正常的；
 - `microSD handles` 是唯一的判据：**0 = 驱动没发布 BlockIo**；≥1 时后面跟的是卡的
   真实几何（块数 × 512 B）；
@@ -402,10 +408,12 @@ A3EmmcInfo: enumerate BlockIo devices (verbose)
 A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 ```
 
-一次开机屏幕上于是只有两行：
+一次开机屏幕上于是只有三行（前两行是探针，成功时 `live=1`、`CFG` 非 0）：
 
 ```
 A3 SD [1/6]: OK  636702 blocks (310 MB), microSD BlockIo published
+A3 SD [1/6]: pre@11240000 CFG=00000299 INTEN=00000000 live=1
+A3EmmcInfo: msdc1@11240000 CFG=00000299 PS=00008000 INTEN=00000000
 A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 ```
 
@@ -575,6 +583,13 @@ MSDC1top  +00..0c = 0 / 0 / 0 / 0x00018000                ← top 块能读
 
 真正要查的是「MSDC1 主窗口读全 0，而它的 top 块能读到 `0x18000`」——这是**块被按住/没被开门**的样子，
 不是驱动读写方式的问题（同一套代码读 MSDC0 得到 `0x02000499`）。下一步在复位组和 top 块的使能位上。
+
+> **更正（#1180 之后）**：上面第 3、4 条已被实机否证。
+> `#1180` 的只读 build 读到 `MSDCPLL CON0=0x00000181`（bit0=1，PLL 是开着的）和
+> `CK_CFG_4=0x01040101`（`msdc30_1_sel=4` = msdcpll_d2，且这一版驱动不写 topckgen，所以是 LK 写的）。
+> 厂商板级 dtsi 也确实是 `clk_src = <MSDC30_CLKSRC_200MHZ>`。另外 `CON1 bit24` 不是"掉电位"
+> （在跑的 mainpll 该位就是 1），`PLL_EN` 在 **CON0 bit0** 而不是 `PWR_CON0 bit4`。
+> 当前结论、探针与分支见 `docs/sdcard-uefi-handoff.md` 第 5 节。
 ### 时钟 ID 交叉验证：`msdc30_1_sel` 确实属于 MSDC1
 
 担心的是「200 MHz 会不会是 eMMC 的、TF 不该用这个 mux」。用三份互相独立的证据排除：

@@ -245,6 +245,18 @@ STATIC UINT32         mA3SdMuxSel     = 0xFFFFFFFFu;
 STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
 // (the topckgen values were dropped with the reads: unproven MMIO, see clock-source)
 
+//
+// Probe A: the MSDC1 window as it was before this driver wrote anything (see
+// A3SdProbeBeforeWrite). mA3SdPreProbed gates the extra reprint line, so the
+// probe build - which never calls the bring-up - prints nothing about it.
+//
+STATIC BOOLEAN        mA3SdPreProbed   = FALSE;
+STATIC UINT32         mA3SdPreCfg      = 0;   // MSDC_CFG  before the first write
+STATIC UINT32         mA3SdPrePs       = 0;   // MSDC_PS
+STATIC UINT32         mA3SdPreIntEn    = 0;   // MSDC_INTEN
+STATIC UINT32         mA3SdPreAdvCfg0  = 0;   // SDC_ADV_CFG0
+STATIC UINT32         mA3SdPreLiveBack = 0;   // INTEN write-readback at entry
+
 /**
   Start the budget. Safe to call more than once; the first call wins.
 
@@ -2315,6 +2327,70 @@ SdPublishBlockIo (
 }
 
 /**
+  Probe A: what does the MSDC1 window read *before* this driver writes anything?
+
+  Why it exists, and why it cannot live in SdHostInit():
+
+  the bring-up's first MSDC1 access happens after the INFRA gate registers have
+  already been written - clock-gate is the first stage of SdHostInit(). So when
+  the window then answers 0, two very different histories produce exactly the
+  same screen:
+
+    * the block was already dead when this driver was dispatched, and the gate
+      writes are irrelevant - the question becomes what is supposed to wake it
+      up (LK, a bus protector, a power domain);
+    * one of the driver's own writes killed it, and the answer is to remove that
+      write.
+
+  #1180 could not tell those apart. One read placed before the first write can,
+  and it costs nothing: everything below is inside 0x11240000, which this driver
+  owns, and the gate registers are not touched yet, so a block that is still
+  unclocked is not disturbed by a read.
+
+  The INTEN write/readback repeats the clock-liveness test so that the two
+  readings are comparable, and INTEN is then put back to the value that was
+  read - so even a live controller is left exactly as it was found. A dead one
+  simply drops the write, which is itself the answer.
+**/
+STATIC
+VOID
+A3SdProbeBeforeWrite (
+  VOID
+  )
+{
+  UINTN  Base;
+
+  Base = (UINTN)FixedPcdGet32 (PcdA3Msdc1MmioRegBase);
+  if (Base == 0) {
+    return;
+  }
+
+  mA3SdPreCfg     = MmioRead32 (Base + MSDC_CFG);
+  mA3SdPrePs      = MmioRead32 (Base + MSDC_PS);
+  mA3SdPreIntEn   = MmioRead32 (Base + MSDC_INTEN);
+  mA3SdPreAdvCfg0 = MmioRead32 (Base + SDC_ADV_CFG0);
+
+  MmioWrite32 (Base + MSDC_INTEN, 0x00000001u);
+  mA3SdPreLiveBack = MmioRead32 (Base + MSDC_INTEN);
+  MmioWrite32 (Base + MSDC_INTEN, mA3SdPreIntEn);
+
+  mA3SdPreProbed = TRUE;
+
+  A3SdLog (
+    L"A3 SD: pre CFG=%08x PS=%08x INTEN=%08x ADV=%08x\r\n",
+    mA3SdPreCfg,
+    mA3SdPrePs,
+    mA3SdPreIntEn,
+    mA3SdPreAdvCfg0
+    );
+  A3SdLog (
+    L"A3 SD: pre live=%u INTEN 1->%08x, read before any write\r\n",
+    (mA3SdPreLiveBack == 0x00000001u) ? 1u : 0u,
+    mA3SdPreLiveBack
+    );
+}
+
+/**
   MSDC1 controller bring-up: clock gates, PIO mode, 400 kHz identification
   clock and the MSDC1-specific response check quirk.
 
@@ -2973,6 +3049,27 @@ A3SdReprint (
            (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX, Verdict);
 
   //
+  // Probe A, on every tick, as one short line. It is the single datum that
+  // decides between "the block was already dead when we were dispatched" and
+  // "we killed it ourselves": CFG/INTEN as read at dispatch, and whether the
+  // INTEN write/readback already worked at that moment (live=1). The base is in
+  // the line because a wrong PCD would look exactly like a dead block, and this
+  // line is the only one that is guaranteed to be re-read after the Shell has
+  // cleared the screen.
+  //
+  if (mA3SdPreProbed) {
+    A3SdLog (
+      L"A3 SD [%u/%u]: pre@%08x CFG=%08x INTEN=%08x live=%u\r\n",
+      (UINT32)Tick,
+      (UINT32)A3_SD_REPRINT_MAX,
+      (UINT32)FixedPcdGet32 (PcdA3Msdc1MmioRegBase),
+      mA3SdPreCfg,
+      mA3SdPreIntEn,
+      (mA3SdPreLiveBack == 0x00000001u) ? 1u : 0u
+      );
+  }
+
+  //
   // Second tick: the verdict is on the screen, so now the two clock sources can
   // be read. APMIXED first - its page is already in use by Mt6771UsbHostDxe (it
   // programs APMIXED+0x20), so a read there is proven safe. topckgen last and
@@ -3238,8 +3335,22 @@ Mt6771SdHostDxeInitialize (
   // that the probe build and the full build differ in exactly one thing -
   // whether the entry point calls it. Executes nothing.
   //
+  // Probe A is referenced for the same reason and no other: the probe build
+  // touches no hardware at all, and an unreferenced STATIC function is a
+  // -Wunused-function error in a -Werror build.
+  //
   (VOID)A3SdFullInitialize;
+  (VOID)A3SdProbeBeforeWrite;
 #else
+  //
+  // Probe A first, and only then the bring-up. The order is the whole point:
+  // SdHostInit() opens the INFRA gate registers as its first stage, so a window
+  // that answers 0 afterwards cannot be attributed (#1180). Reading it here, one
+  // instruction before anything is written, separates "already dead" from
+  // "killed by our own gate write" in the same boot, at no cost.
+  //
+  A3SdProbeBeforeWrite ();
+
   //
   // The real thing. It cannot fail the boot: every path inside returns
   // EFI_SUCCESS, and the whole function is bounded by A3_SD_INIT_BUDGET_US.

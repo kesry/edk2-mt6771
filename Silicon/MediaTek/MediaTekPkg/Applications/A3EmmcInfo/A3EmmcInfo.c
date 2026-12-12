@@ -26,6 +26,19 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/DevicePath.h>
 #include <Library/DevicePathLib.h>
+#include <Library/IoLib.h>
+#include <Library/PcdLib.h>
+
+//
+// The MSDC1 (microSD) register window, same PCD the driver uses. The offsets are
+// the four the SD driver's own probe reads; nothing here is written except the
+// one INTEN round-trip described in PeekMsdc1().
+//
+#define A3_MSDC_CFG       0x000u
+#define A3_MSDC_PS        0x008u
+#define A3_MSDC_INT       0x00cu
+#define A3_MSDC_INTEN     0x010u
+#define A3_SDC_ADV_CFG0   0x064u
 
 //
 // The two host drivers publish a vendor device path node, which is what makes
@@ -292,6 +305,79 @@ WantsVerbose (
   return FALSE;
 }
 
+/**
+  Read the MSDC1 register window and say whether it answers at all.
+
+  This is the second pair of eyes the microSD bring-up needs. Mt6771SdHostDxe
+  reads the same words from DXE dispatch; this application reads them from the
+  Shell, after BDS, from a different module and at a different time. The two
+  answers together are what separates the two remaining explanations for
+  "UEFI cannot see the TF card":
+
+    * driver live=0 and this live=0  -> the block really is not answering, and
+      the question is what is supposed to wake it up (LK, a bus protector, a
+      power domain). docs/sdcard-uefi-handoff.md section 4;
+    * driver live=0 and this live=1  -> the block is fine and the driver's
+      access path is not, which is a completely different bug.
+
+  It also runs in images that contain no SD driver at all, where it answers a
+  third question nobody has measured yet: does the window read 0 in a boot where
+  nothing in UEFI ever touched MSDC1?
+
+  Read-mostly on purpose. MSDC_INTEN is the one non-self-clearing register that
+  proves writes land, so it is written with 1, read back, then restored to the
+  value found, and MSDC_INT is cleared afterwards - a controller another driver
+  owns is left exactly as it was found. On a dead block the writes are dropped,
+  which is itself the answer.
+
+  On the hang risk that cost #1170 its console: that was an *undecoded* address
+  (topckgen, and the MSDC1 top block). This window is decoded - #1172 through
+  #1180 read it in every full build and got 0 back rather than a hang - so the
+  same access from here is the same class of access, just from another module.
+**/
+STATIC
+VOID
+PeekMsdc1 (
+  VOID
+  )
+{
+  UINTN   Base;
+  UINT32  Cfg;
+  UINT32  Ps;
+  UINT32  IntEn;
+  UINT32  Adv;
+  UINT32  Back;
+
+  Base = (UINTN)FixedPcdGet32 (PcdA3Msdc1MmioRegBase);
+  if (Base == 0) {
+    return;
+  }
+
+  Cfg   = MmioRead32 (Base + A3_MSDC_CFG);
+  Ps    = MmioRead32 (Base + A3_MSDC_PS);
+  IntEn = MmioRead32 (Base + A3_MSDC_INTEN);
+  Adv   = MmioRead32 (Base + A3_SDC_ADV_CFG0);
+
+  MmioWrite32 (Base + A3_MSDC_INTEN, 0x00000001u);
+  Back = MmioRead32 (Base + A3_MSDC_INTEN);
+  MmioWrite32 (Base + A3_MSDC_INTEN, IntEn);
+  MmioWrite32 (Base + A3_MSDC_INT, 0xFFFFFFFFu);   // write 1 to clear
+
+  Print (
+    L"A3EmmcInfo: msdc1@%08x CFG=%08x PS=%08x INTEN=%08x\n",
+    (UINT32)Base,
+    Cfg,
+    Ps,
+    IntEn
+    );
+  Print (
+    L"A3EmmcInfo: msdc1 ADV=%08x live=%u (INTEN 1->%08x)\n",
+    Adv,
+    (Back == 0x00000001u) ? 1u : 0u,
+    Back
+    );
+}
+
 EFI_STATUS
 EFIAPI
 A3EmmcInfoMain (
@@ -318,6 +404,14 @@ A3EmmcInfoMain (
   // "A3EmmcInfo -v" prints everything, for the rare case where the details are
   // what is being asked for.
   //
+  //
+  // Always, in both modes, and before anything else: two short lines that say
+  // whether the microSD controller answers at all. The summary line stays last,
+  // so "eMMC handles=..., microSD handles=..." is still the one the caller
+  // reads. See PeekMsdc1() for what the two answers mean.
+  //
+  PeekMsdc1 ();
+
   Verbose = WantsVerbose (ImageHandle);
   if (Verbose) {
     Print (L"A3EmmcInfo: enumerate BlockIo devices (verbose)\n");
