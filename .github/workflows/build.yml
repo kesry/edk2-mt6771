@@ -387,6 +387,25 @@ jobs:
 
 
       # ---------------------------------------------------------------------
+      # Safety gate, before anything else is packed: the experimental microSD
+      # (MSDC1) driver must NOT be in the default image. Build #1162 shipped it
+      # by default and black-screened a remotely-operated phone, which could only
+      # be recovered over fastboot, so this is checked mechanically instead of
+      # trusted to review. A3_ENABLE_SD_HOST defaults to FALSE in a3.dsc; this
+      # step fails the job if that ever stops being true.
+      # ---------------------------------------------------------------------
+      - name: Check the default image does not contain the SD host driver
+        run: |
+          set -euo pipefail
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the build tree - cannot verify the image contents"; exit 1; }
+          if python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62; then
+            echo "::error::the default firmware contains the experimental SD driver - A3_ENABLE_SD_HOST must default to FALSE (see a3.dsc [Defines])"
+            exit 1
+          fi
+          echo "OK: $fv does not contain Mt6771SdHostDxe, as intended"
+
+      # ---------------------------------------------------------------------
       # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
       # AcpiTables are guarded by A3_ENABLE_ACPI, which defaults to FALSE, so the
       # image above stays byte-for-byte the firmware that has been booting. This
@@ -426,6 +445,69 @@ jobs:
       # globs out/boot-uefi-*.img, so both files land in boot-uefi-<run> under
       # names that say which is which - one artifact, two images.
 
+      # ---------------------------------------------------------------------
+      # Third image: the experimental microSD (MSDC1) host driver, for one
+      # diagnostic question only.
+      #
+      # Build #1162 shipped this driver in the default image and black-screened a
+      # remote device. This module is now behind A3_ENABLE_SD_HOST (default
+      # FALSE, see a3.dsc [Defines]) and in this build it is a *probe*: the entry
+      # point touches no hardware at all and only prints two lines (see the
+      # A3_SD_PROBE_ONLY comment in Mt6771SdHostDxe.c). The outcome tells the two
+      # candidate causes apart:
+      #   boots + both lines visible -> the earlier black screen came from
+      #                                 hardware access inside the driver;
+      #   boots + no lines           -> ConOut is not bound yet when this driver
+      #                                 runs, i.e. it dispatches too early;
+      #   still black                -> dispatch/Depex, not the driver body.
+      #
+      # Its own artifact, its own filename: nothing here can reach the firmware
+      # people are running.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the microSD host probe
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE "$PLATFORM" 2>&1 | tee build-sd.log
+
+      - name: Stash the microSD probe image
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the SD probe build produced no boot-uefi-otg.img - see build-sd.log"; exit 1; }
+          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd.fd 2>/dev/null || true
+
+          # Positive control for the safety gate above: in *this* build the
+          # module must be in FvMain, otherwise the probe proves nothing about
+          # dispatch timing.
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the SD probe build tree"; exit 1; }
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain - the probe image is meaningless"; exit 1; }
+          ls -l out/
+
+      - name: Upload the microSD probe build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-sd-log-${{ github.run_number }}
+          path: build-sd.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the microSD probe image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # Deliberately its own artifact and its own name: the daily image and
+          # the experimental one must never be confusable at a glance.
+          name: boot-uefi-sd-probe-${{ github.run_number }}
+          path: |
+            out/boot-uefi-otg-sd.img
+            out/A3_UEFI-sd.fd
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -455,7 +537,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: boot-uefi-${{ github.run_number }}
-          path: out/boot-uefi-*.img
+          # Listed by name instead of out/boot-uefi-*.img so that the experimental
+          # microSD probe image stays in its own artifact (boot-uefi-sd-probe-<run>)
+          # and cannot be mistaken for a daily image.
+          path: |
+            out/boot-uefi-otg.img
+            out/boot-uefi-otg-acpi.img
           if-no-files-found: error
           retention-days: 14
 

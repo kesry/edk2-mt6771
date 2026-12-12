@@ -30,6 +30,27 @@
   #
   A3_ENABLE_ACPI                 = FALSE
 
+  #
+  # Experimental microSD (MSDC1) driver. OFF BY DEFAULT, and that is a safety
+  # rule, not a preference: when it IS built, the module is in FvMain and the BDS
+  # dispatches it during ordinary boot, which is a code path the shipping
+  # firmware does not have and cannot be allowed to depend on. Build #1162 put it
+  # in the default image and black-screened a remotely-operated device, which
+  # could only be recovered over fastboot.
+  #
+  # FALSE (default): the component is not built, the FFS is not in FvMain, and
+  #                  the firmware is behaviourally identical to the one that boots.
+  # TRUE           : built and packed, for a dedicated test image only. The CI
+  #                  publishes it as its own artifact (see .github/workflows/
+  #                  build.yml, "Build OTG image with the microSD host probe").
+  #
+  # Enable with -D A3_ENABLE_SD_HOST=TRUE on the build command line, the same way
+  # A3_ENABLE_ACPI works; a command-line -D beats this default in both parsers.
+  # The two places that must agree: this define + the [Components] entry below,
+  # and the INF line in a3.fdf.
+  #
+  A3_ENABLE_SD_HOST              = FALSE
+
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
   gArmTokenSpaceGuid.PcdSystemMemorySize|0x100000000 # 4GB
@@ -91,7 +112,14 @@
   MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   MediaTekPkg/Drivers/Mt6771MmcHostDxe/Mt6771MmcHostDxe.inf
+!if $(A3_ENABLE_SD_HOST) == TRUE
+  #
+  # Experimental MSDC1/microSD host. Guarded because it is exactly the module
+  # that black-screened the device in build #1162; the default image must not
+  # carry it. See the A3_ENABLE_SD_HOST comment in [Defines].
+  #
   MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf
+!endif
   MediaTekPkg/Drivers/Mt6771MmcDiagDxe/Mt6771MmcDiagDxe.inf
   MediaTekPkg/Drivers/A3UsbProbeDxe/A3UsbProbeDxe.inf
   MediaTekPkg/Drivers/A3UsbKbDxe/A3UsbKbDxe.inf

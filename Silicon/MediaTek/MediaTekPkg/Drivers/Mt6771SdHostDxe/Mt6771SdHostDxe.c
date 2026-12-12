@@ -53,6 +53,30 @@
 #include "Mt6771SdHostDxe.h"
 
 //
+// Diagnostic switch, ON for this build only.
+//
+// 1 = the entry point below is a probe: it touches no hardware at all (no MSDC1
+//     registers, no pwrap/PMIC, no BlockIo, no waiting for a key) and returns
+//     after one print-and-wait. The real bring-up is still compiled and linked
+//     (A3SdFullInitialize) but is not called.
+//
+// Why: the previous build (#1162) black-screened the device. There are two
+// candidate causes and they need one variable at a time:
+//   A. the driver spins on a register that never changes once it touches the
+//      controller, so BDS never continues, or
+//   B. the driver now runs before the display/console is up (the Depex swap made
+//      it dispatch earlier), so it cannot be seen and may be blocking later
+//      display drivers.
+// A probe that does nothing but print answers both: if the machine boots and the
+// two lines appear, hardware access is the problem (A). If it boots and nothing
+// appears, ConOut is not bound yet at this point (B). If it still black-screens,
+// the problem is the dispatch itself (B).
+//
+// Set back to 0 once the cause is known; nothing else in this file depends on it.
+//
+#define A3_SD_PROBE_ONLY  1
+
+//
 // Per-command tracing through DEBUG(). Compiled out in RELEASE builds
 // (MDEPKG_NDEBUG), so it costs nothing in the shipped image but is available
 // the moment somebody builds DEBUG. The A3SdLog() lines below are separate from
@@ -2175,21 +2199,22 @@ SdHostInit (
   return EFI_SUCCESS;
 }
 
+/**
+  Real bring-up: PMIC gate, MSDC1 init, card detect, identification, bus timing
+  and BlockIo publication.
+
+  This is the code that black-screened the device in build #1162 and is therefore
+  not called while A3_SD_PROBE_ONLY is 1. It stays compiled (see the note in the
+  entry point) so that the probe build and the real build differ in exactly one
+  place: whether the entry point calls this function.
+**/
+STATIC
 EFI_STATUS
-EFIAPI
-Mt6771SdHostDxeInitialize (
-  IN EFI_HANDLE        ImageHandle,
-  IN EFI_SYSTEM_TABLE  *SystemTable
+A3SdFullInitialize (
+  VOID
   )
 {
   EFI_STATUS  Status;
-
-  //
-  // Absolute proof that the driver was dispatched at all. This must stay the
-  // first statement: if this line never appears on screen, the Depex did not
-  // resolve (or the FV/handle is not there) and nothing below this point ran.
-  //
-  A3SdLog (L"A3 SD: driver entry\r\n");
 
   //
   // Everything below is best-effort: this driver must never be able to stop the
@@ -2256,4 +2281,46 @@ Mt6771SdHostDxeInitialize (
 
   A3SdHoldScreen ();
   return EFI_SUCCESS;
+}
+
+EFI_STATUS
+EFIAPI
+Mt6771SdHostDxeInitialize (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  //
+  // Probe build. Nothing below touches the controller, the PMIC or any protocol
+  // it installs. Its only job is to answer one question: can this module run at
+  // this point in the boot without blacking the machine out?
+  //
+  // The ConOut pointer is checked before it is used: reason (B) for the black
+  // screen is precisely "the console is not bound yet", and dereferencing a NULL
+  // ConOut here would turn the diagnostic into a crash.
+  //
+#if A3_SD_PROBE_ONLY
+  if ((gST != NULL) && (gST->ConOut != NULL)) {
+    gST->ConOut->OutputString (
+                   gST->ConOut,
+                   L"A3 SD: probe build reached - driver dispatched\r\n"
+                   );
+    gBS->Stall (5 * 1000 * 1000);
+    gST->ConOut->OutputString (
+                   gST->ConOut,
+                   L"A3 SD: probe build returning, boot should continue\r\n"
+                   );
+  }
+
+  //
+  // Referenced, not called: this keeps the real bring-up compiled and linked so
+  // that this build and the next one differ in exactly one thing - whether the
+  // entry point returns before or after it. Executes nothing.
+  //
+  (VOID)A3SdFullInitialize;
+
+  return EFI_SUCCESS;
+#else
+  return A3SdFullInitialize ();
+#endif
 }
