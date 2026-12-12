@@ -816,7 +816,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-6.18.58-${{ hashFiles('kernel/**', 'Tools/build-kernel.sh') }}-v1
+          # Only the kernel sources belong in this key. ccache is content
+          # addressed - it hashes the preprocessed source and the command line of
+          # every compile - so a hit can never produce the wrong object. Naming
+          # Tools/build-kernel.sh here only meant that editing a comment or an
+          # echo in that script threw away the whole object cache, turning a
+          # two-minute incremental build into the full 35 minute compile.
+          # (The bundle cache above still keys on the script: the tarball really
+          # does change when it changes.)
+          key: ccache-6.18.58-${{ hashFiles('kernel/**') }}-v2
           restore-keys: |
             ccache-
 
