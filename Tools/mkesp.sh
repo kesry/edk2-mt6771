@@ -571,22 +571,33 @@ REFINDCONF
   # the entry is several lines and a s||| replacement would have to escape them.
   if [ -n "$REFIND_TF_VOLUME" ]; then
     cat > "$WORK/tf_entry.txt" <<TFENTRY
-# No "kernel from the card" entry. rEFInd identifies a volume by GPT partition GUID,
-# partition name, or a filesystem label/UUID the driver reports, and this card has
-# none of them available: a counterfeit card cannot hold a GPT at all (its backup
-# header would sit past the real 310 MB), and on msdos neither the synthesised
-# PARTUUID nor the ext4 label resolves. The loader was found but never opened, which
-# is exactly the "Not found while loading Image" the entry produced. Entry 3 below
-# reads the kernel from the ESP and mounts the card as root, which needs nothing from
-# UEFI but the ESP.
+# 3) Self-contained: kernel, device tree and root filesystem all on the card.
+#
+#    Why the card carries a GPT: "volume <name>" has to resolve while refind.conf
+#    is parsed, and at that moment the only drivers loaded are the firmware's own
+#    (FAT). The three identities rEFInd can match are the GPT partition GUID, the
+#    GPT partition name and a filesystem label (lib.c:1891). A GPT partition name
+#    is read by rEFInd out of the partition table itself - the HD() device path
+#    gives the partition GUID, the table entry gives the name (lib.c:1048-1051) -
+#    so it needs no filesystem driver and is available at parse time. An msdos
+#    table has no name field at all (16-byte entries: boot flag, CHS, type, LBA,
+#    size), and the kernel's synthesised PARTUUID is not something rEFInd knows.
+#
+#    The card is a counterfeit 62.9 GB part with ~310 MB of real storage, so the
+#    backup GPT header sits past the real capacity and stays invalid forever.
+#    That is fine: rEFInd never reads it - gpt.c:112, "does NOT resort to using
+#    the backup data if the primary data structures are damaged".
+#
+#    One-time setup on the card, data untouched:
+#      sgdisk -c 1:TFBOOT /dev/mmcblk1
+#    and the kernel must be \boot\Image with \boot\a3.dtb beside it ("dtb=" is
+#    resolved by the kernel's own EFI stub, on the volume the kernel came from).
 #
 
-# Same root filesystem, different kernel: the released image the ESP carries. This is
-# the pair that always works, because it reads nothing but the ESP.
-# Kept even though it cannot work on the current card: with an SD host driver in the
-# firmware this becomes the self-contained path - kernel, device tree and root all on
-# the card. Until then rEFInd cannot resolve the volume and reports "Not found while
-# loading Image"; entry 4 is the one that boots.
+# Same root filesystem, different kernel: the released image the ESP carries.
+# The pair that needs nothing from the card except the root filesystem - use it
+# when the kernel on the card is the thing being debugged, or when the card is
+# reflashed and \boot\Image is missing.
 menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
     volume $REFIND_TF_VOLUME
@@ -603,10 +614,10 @@ TFENTRY
     echo "   microSD entry: enabled, root=$REFIND_TF_VOLUME"
   else
     cat > "$WORK/tf_entry.txt" <<'TFENTRY'
-# Template only, disabled: boot the root filesystem on the microSD card, the
-# rEFInd identifies a volume by filesystem label,
-# partition name or partition GUID, and the card is formatted by the user, so it
-# cannot be baked in here. To enable it either rebuild with
+# Template only, disabled: boot the kernel and root filesystem on the microSD
+# card. rEFInd identifies a volume by GPT partition GUID, GPT partition name or a
+# filesystem label, and the card is prepared by the user, so the name cannot be
+# baked in here. Give the partition a name and rebuild with
 #   REFIND_TF_VOLUME=/dev/mmcblk1p1 Tools/mkesp-refind.sh
 # or edit refind.conf on the ESP: get the label with
 #   blkid -s LABEL -o value /dev/mmcblk1p1
