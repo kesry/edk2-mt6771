@@ -1,5 +1,31 @@
 # rEFInd 引导管理器（arm64）
 
+> **Status (2026-12-13): the GRUB half of this document is history.**
+>
+> The ESP is rEFInd-only now. GRUB, its `grub.cfg` copies, the `/Image` +
+> `/initrd.gz` installer pair and the Debian ISO loopback entries went away with
+> run #1186 (`Tools/check-grubcfg.js` and `Tools/fetch-debian-dvd-esp.sh`
+> deleted, `Tools/mkesp.sh` builds exactly one image, `esp.img`).
+>
+> What changed on the rEFInd side afterwards:
+>
+> * `scan_all_linux_kernels true` - kernels are discovered, not listed by hand;
+>   the fixed microSD stanzas (`volume TFBOOT` / `volume TF_SYSTEM`) are gone.
+> * the eMMC rootfs is excluded with `dont_scan_volumes`, so its kernel appears
+>   once (entry 1), not twice;
+> * the kernel bundle ships `boot/refind_linux.conf`, which `install.sh` copies
+>   into the rootfs `/boot` - that file supplies the command line for a
+>   discovered kernel, and without it rEFInd can only produce `ro root=...`;
+> * the microSD read path was broken by a 5 s bring-up budget inside
+>   `Mt6771SdHostDxe` (`SdPioRead()` refused every read after it expired); it is
+>   fixed and the card now boots from a plain `dd` of the rootfs image, FAT
+>   partition not required.
+>
+> Sections below that talk about GRUB entries, `esp-dvd.img`, the installer or
+> `/EFI/grub` describe how it used to work. They are kept for the reasoning and
+> have not been rewritten yet.
+
+
 > 目标：用 rEFInd 管理多系统引导，GRUB 降为备用。
 > 现有 `esp-dvd.img`（GRUB 版）**保持不变**，rEFInd 作为**独立产物** `esp-refind.img`。
 
