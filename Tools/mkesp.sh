@@ -75,19 +75,24 @@ REFIND_ICONS=${REFIND_ICONS:-}
 # enumerates first as mmcblk0, the microSD one as mmcblk1); a PARTUUID would be
 # more durable but this card is partitioned msdos, so it has none worth using.
 REFIND_TF_VOLUME=${REFIND_TF_VOLUME:-}
-# Directory holding the two power applications, A3Reboot.efi and A3Shutdown.efi
-# (a flat directory, both file names spelled exactly like that).  They are
-# ordinary rEFInd menu entries - not the unreachable tool row, see the header -
-# and they are NOT in the firmware volume (a3.fdf), so this script is their only
-# route onto anything.  Build them, then point this at a directory containing
-# both files:
+# Directory holding build products this script puts on the ESP, all named
+# exactly as the firmware's application names:
+#   A3Reboot.efi, A3Shutdown.efi   the two power applications (rEFInd variant
+#                                  only, menu entries 5 and 6)
+#   A3EmmcInfo.efi                 the Shell-side BlockIo report, run by
+#                                  startup.nsh in both variants
+# They are ordinary applications built from this tree (a3.dsc [Components]) and
+# are NOT files in the firmware volume, so this script is their only route onto
+# anything. Build them, then point this at a directory containing all three:
 #   ./build.sh -t RELEASE OPPO/A3Pkg
 #   # they land in the build tree, one per application:
 #   #   Build/a3/RELEASE_CLANG38/AARCH64/MediaTekPkg/Applications/A3Reboot/
-#   #     A3Reboot/DEBUG/A3Reboot.efi          (same shape for A3Shutdown)
+#   #     A3Reboot/DEBUG/A3Reboot.efi          (same shape for A3Shutdown,
+#   #                                           A3EmmcInfo)
 #   # and the CI takes them from there, see .github/workflows/build.yml.
 #   #   A3_TOOLS_DIR=/tmp/a3-power Tools/mkesp-refind.sh ...
-# Unused by the plain GRUB image (no -r), where nothing refers to them.
+# With it unset, the GRUB-only image is still built but none of the three is
+# installed; the rEFInd variant refuses to build without the two power apps.
 A3_TOOLS_DIR=${A3_TOOLS_DIR:-}
 
 usage() { echo "usage: $0 [-o esp.img] [-k Image] [-i initrd.gz] [-g grub.efi] [-H host.dtb] [-d dtb] [-A a3-Image] [-B a3.dtb] [-s sizeMB] [-r refind_aa64.efi [-R drivers_aa64_dir]]" >&2; exit 1; }
@@ -561,6 +566,43 @@ fi
 if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
   mcopy -o -i "$OUT" "$A3DTB" ::/a3.dtb || { echo "mcopy a3.dtb failed" >&2; exit 1; }
   echo "   ESP carries the A3 device tree: $(basename "$A3DTB")"
+fi
+
+# ---------------------------------------------------------------------------
+# /A3EmmcInfo.efi -- the Shell-side diagnostic, run automatically by
+# startup.nsh (Platform/OPPO/A3Pkg/startup.nsh, embedded in the firmware volume
+# and executed by the Shell) the moment the Shell prompt comes up.
+#
+# Why it has to live on the ESP: everything the firmware prints during BDS is
+# wiped when the Shell clears the screen, and again on every command the user
+# types, so the report has to be produced *after* that. A3EmmcInfo is a firmware
+# *module* (a3.dsc [Components] + a3.fdf), and a module in the FV is not a file
+# the Shell can execute - only this ESP copy is.
+#
+# Written for BOTH image variants (unlike /EFI/tools/A3Reboot.efi, which only
+# the rEFInd menu refers to), because the Shell runs startup.nsh either way.
+#
+# Required whenever A3_TOOLS_DIR is given, and loudly so: a silently missing
+# copy would look exactly like "the microSD driver published no disk", which is
+# the question this file exists to answer. With A3_TOOLS_DIR unset - a plain
+# local "mkesp.sh" run - it is skipped, and startup.nsh's "if exist" guards make
+# that harmless.
+# ---------------------------------------------------------------------------
+if [ -n "$A3_TOOLS_DIR" ]; then
+  if [ ! -f "$A3_TOOLS_DIR/A3EmmcInfo.efi" ]; then
+    echo "ERROR: '$A3_TOOLS_DIR/A3EmmcInfo.efi' not found." >&2
+    echo "       startup.nsh runs A3EmmcInfo.efi from the ESP root; without it the" >&2
+    echo "       Shell report is empty and 'no microSD BlockIo' cannot be told apart" >&2
+    echo "       from 'the file was never shipped'. Build it (a3.dsc [Components]" >&2
+    echo "       already does) and copy the .efi next to A3Reboot.efi/A3Shutdown.efi:" >&2
+    echo "         Build/a3/<TARGET>_CLANG38/AARCH64/MediaTekPkg/Applications/A3EmmcInfo/" >&2
+    exit 1
+  fi
+  mcopy -o -i "$OUT" "$A3_TOOLS_DIR/A3EmmcInfo.efi" ::/A3EmmcInfo.efi \
+    || { echo "mcopy A3EmmcInfo.efi failed" >&2; exit 1; }
+  echo "   /A3EmmcInfo.efi ($(wc -c <"$A3_TOOLS_DIR/A3EmmcInfo.efi" | tr -d ' ') bytes, run by startup.nsh)"
+else
+  echo "   note: A3_TOOLS_DIR unset, not installing /A3EmmcInfo.efi" >&2
 fi
 
 # ===========================================================================

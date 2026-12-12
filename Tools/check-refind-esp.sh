@@ -205,6 +205,29 @@ for a in A3Reboot A3Shutdown; do
   fi
 done
 
+# 4c. the Shell-side diagnostic -------------------------------------------
+# startup.nsh (embedded in the firmware volume) runs /A3EmmcInfo.efi as soon as
+# the Shell prompt comes up, because the BDS-time output is gone by then and
+# every Shell command clears the screen again.  If the file is missing, the
+# report the user is looking for simply does not appear - and "the firmware has
+# no microSD BlockIo" then looks exactly like "the file was never shipped", which
+# is the one distinction this whole exercise depends on.  So check it here, with
+# the same PE-image sanity test as above.
+if get "/A3EmmcInfo.efi" "$WORK/A3EmmcInfo.efi"; then
+  asz=$(size_of "$WORK/A3EmmcInfo.efi")
+  ok "/A3EmmcInfo.efi exists ($asz bytes, executed by startup.nsh)"
+  m=$(machine_of "$WORK/A3EmmcInfo.efi" || true)
+  [ "$m" = "aa64" ] && ok "  it is an aarch64 PE image" \
+                    || bad "  machine type '$m', expected aa64"
+  if [ "$asz" -gt 1024 ] && [ "$asz" -lt 204800 ]; then
+    ok "  size is plausible for a small UEFI application"
+  else
+    bad "  $asz bytes is not a plausible size for A3EmmcInfo.efi"
+  fi
+else
+  bad "/A3EmmcInfo.efi missing - startup.nsh will report nothing on the Shell screen"
+fi
+
 # 5. drivers --------------------------------------------------------------
 ndrv=0
 for f in ext2 ext4 btrfs iso9660 hfs reiserfs; do

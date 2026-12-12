@@ -89,10 +89,12 @@ menuentry "2) fnOS rollback: the released kernel on the ESP (/a3-Image)" {
 
 # 3) 已移除：GRUB 条目（GRUB 仍在 ESP 上，见 3.2 末尾与 mkesp.sh 里的注释）
 
-# 4) microSD 上的 root（只在 REFIND_TF_VOLUME 给出时是真条目，否则是注释模板）
-menuentry "4) Alpine: kernel and root filesystem on the microSD card" {
+# microSD 上的内核+root（要求：固件带 SD 驱动，且 REFIND_TF_VOLUME 与卡的
+# **文件系统标签**一致 —— 见 3.3；这里刻意不写 PARTUUID/GPT GUID，MBR 卡上
+# 那两种它都匹配不了）
+menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
-    volume 1D6C6FBC-63BD-4241-8B87-D12B9D5F7AD2
+    volume TFBOOT
     loader \boot\Image
     options "…"
 }
@@ -215,12 +217,12 @@ rm -rf /mnt/esp/EFI/BOOT/icons /mnt/esp/EFI/refind/icons  # 第二道保险
 **第一次刷图形版请守着机器看菜单**：图标行一出来就说明这条路径通了；黑屏/花屏就按
 上面第 1 或第 2 条回退（`esp-dvd-<n>.img` 要在手边，见第 7 节）。
 
-microSD 那条路（原来的 D 条目）仍然走 GRUB：rEFInd 的 `volume` 只能按
-文件系统标签 / 分区标签 / 分区 GUID 认卷，而 TF 卡的分区 GUID 要插上卡格式化
-之后才知道，无法在构建镜像时写死。`refind.conf` 里留了一个注释掉的模板，
-要手工填 `volume` 才能用。（CI 构建时用 `REFIND_TF_VOLUME` 给出 CI 自带卡的分区
-GUID，那种情况下它是真条目 —— 所以 `check-refind-conf.js` 数的是
-「4 个 `menuentry` + 1 个 microSD 占位符 = 5」。）
+microSD 那条路（原来的 D 条目）以前只能走 GRUB，因为**固件里根本没有 SD 驱动**：
+UEFI 不认识 MSDC1，卡上没有任何 BlockIo，`PartitionDxe` 也就没有分区可选，
+`volume` 无论写什么都匹配不上。现在固件带上了 SD 驱动
+（`Silicon/MediaTek/MediaTekPkg/Drivers/Mt6771SdHostDxe/`，见
+`docs/sdcard.md` 的 UEFI 侧章节），这条路能不能走、该怎么写 `volume`，
+见下面 **3.3**。
 
 ### 3.2 重启 / 关机为什么是「独立 EFI 应用」，不是 rEFInd 的工具
 
@@ -285,6 +287,70 @@ GUID，那种情况下它是真条目 —— 所以 `check-refind-conf.js` 数�
 - `check-refind-conf.js`（静态）与 `check-refind-esp.sh`（读镜像）都盯着这两条：
   条目标题、`loader` 指向、图标文件名、ESP 上文件存在且是 **aarch64 PE**
   （用脚本里已有的 `machine_of`），以及镜像里 `menuentry` 数量 ≥ 4。
+
+### 3.3 microSD 上的内核：SD 驱动就位之后
+
+**已查实（rEFInd 0.14.2 源码，`refind/lib.c` / `refind/config.c` / `refind/main.c`）**：
+
+| 事实 | 依据 | 对本机的后果 |
+|---|---|---|
+| `volume` 只认三样：文件系统标签、分区名、分区 GUID | `VolumeMatchesDescription()` `lib.c:1879-1894` | 没有第四种写法 |
+| **MBR 分区没有可用 GUID**：rEFInd 给每个 MBR 分区都塞同一个写死的 GUID `92a6c61f-7130-49b9-b05c-8d7e7b039127` | `lib.c:1060-1066`（源码注释原话："TODO: Better to assign a random GUID to MBR partitions"）| **`volume 7b910df3-01` 这类 PARTUUID 永远匹配不上**，与 SD 驱动无关 |
+| `volume` 认不出卷时不会报错，而是**沿用上一个卷**（默认就是 rEFInd 自己所在的 ESP）| `config.c:983-996`；`AddStanzaEntries()` 以 `SelfVolume` 开栈 | 这正是 "Not found while loading Image" 的来历：它去 ESP 上找 `\boot\Image`，当然没有 |
+| 文件系统标签来自驱动上报的 `EFI_FILE_SYSTEM_INFO.VolumeLabel` | `lib.c:618-634`；rEFInd 自带 ext4 驱动会上报（`filesystems/fsw_efi.c:1051`）| 理论上 ext4 的卷标可用 —— **但见下一条** |
+| `refind.conf` 在 **rEFInd 自带的文件系统驱动加载之前**就被解析完了 | `main.c:498-507`：`ScanVolumes(); ReadConfig(); if (LoadDrivers()) ScanVolumes();` | 解析条目时 ext4 卷还没有 `RootDir`，`volume` 判"不可读"→ 回落到 ESP。**所以给卡上的 ext4 分区打卷标也没用** |
+| 自动探测在内核前缀表里包含 `Image`（ARM64）| `global.h:207` `LINUX_PREFIXES = L"vmlinuz,Image,kernel"`；扫描在驱动加载之后（`main.c:527`）| 卡上的 `/boot/Image` **会作为自动条目出现**，不需要 `volume` |
+| 固件自带的 FAT 驱动（`FatPkg/EnhancedFatDxe`）在解析 conf **之前**就已绑定 | 固件 FV 里的 FAT 驱动由 BDS 连接；ESP 自己就是这么起来的 | **卡上只要有 FAT 分区，`volume <FAT 卷标>` 就能用** |
+
+于是有两条可落地的路，按代价排序：
+
+**A. 卡上放一个 FAT 分区（推荐，确定性最好）**
+
+把卡重分成 `FAT32(小) + ext4(root)`，FAT 分区打卷标（例如 `TFBOOT`），
+把内核和设备树放在它的 `\boot\` 下：
+
+```sh
+# 只在 Linux 侧做（UEFI 侧不要写卡，第一版驱动写路径未经实机验证）
+sudo e2fsck -f /dev/mmcblk1p1 && sudo resize2fs /dev/mmcblk1p1 240M   # 310 MB 的卡要给 FAT 让位
+sudo sgdisk --delete=1 /dev/mmcblk1 && \
+  sudo sfdisk /dev/mmcblk1 <<'EOF'
+label: dos
+start=2048,  size=131072, type=c   # 64 MiB FAT32
+start=133120,type=83               # 剩余给 ext4
+EOF
+sudo mkfs.vfat -F 32 -n TFBOOT /dev/mmcblk1p1
+sudo mkfs.ext4 -L TFROOT /dev/mmcblk1p2
+sudo mount /dev/mmcblk1p1 /mnt && sudo mkdir -p /mnt/boot && \
+  sudo cp /boot/Image /boot/a3.dtb /mnt/boot/ && sudo umount /mnt
+```
+
+然后构建 ESP 时给卷标即可（`REFIND_TF_VOLUME` 现在要填**文件系统标签**，
+不是 PARTUUID）：
+
+```sh
+REFIND_TF_VOLUME=TFBOOT sh Tools/mkesp.sh ...
+# refind.conf 里就会是：  volume TFBOOT
+#                          loader \boot\Image
+```
+
+前提是**固件带 SD 驱动**，否则连 `blk1` 都没有。
+
+**B. 不改卡：靠 rEFInd 自动探测 ext4 上的 `/boot/Image`**
+
+驱动就位后，rEFInd 加载自带 ext4 驱动、重扫卷，`/boot/Image` 命中 ARM64 的
+内核前缀表，菜单里会出现一条自动条目（标题是卷的描述）。它的命令行来自
+卡上 `/boot/refind_linux.conf`，按需写：
+
+```
+"Boot" "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8"
+```
+
+两条路都得先满足 `docs/sdcard.md` 里 UEFI 侧的前提（供电门控、ADV_CFG0 等），
+并且在 Shell 里 `map -r` 能看到 `blk1`。**当前这张扩容卡按真实容量（310.90 MB）
+重新分区过，A 方案要再切一刀，B 方案不用动分区。**
+
+> 未验证：A 方案依赖"卡上 FAT 分区在 BDS 阶段就被 `FatDxe` 绑定"。这在机制上
+> 与 ESP 自己完全相同（同样是新出现的分区句柄），但没有在真机上跑过一次。
 
 ## 4. aarch64 文件系统驱动
 
@@ -426,8 +492,10 @@ head -c 200 /proc/device-tree/compatible
 #    试 6) Shut down：应断电（PSCI SYSTEM_OFF）。只黑屏不断电 = 厂商固件把它做成了
 #    halt，长按电源键收尾即可 —— 与 GRUB 的 G) 完全相同，见 3.2 的风险一节。
 #    两条都要在**不进任何系统**的情况下试，那才是它们存在的意义。
-# 5) microSD 条目（4)）需要 REFIND_TF_VOLUME 与卡上分区 GUID 一致；对不上时它会
-#    报 "Invalid loader file"，此时仍可以进系统用 GRUB 的 D) 条目启动 TF 卡。
+# 5) microSD 条目：先在 Shell 里 `map -r` 确认能看到 blk1（= 固件的 SD 驱动生效，
+#    见 docs/sdcard.md）。然后 REFIND_TF_VOLUME 必须是卡的**文件系统标签**（3.3）；
+#    MBR 卡上写 PARTUUID/GPT GUID 一定匹配不上，对不上时 rEFInd 会沿用它自己
+#    所在的卷去找 \boot\Image，于是报 "Not found while loading Image"。
 # 6) 显示模式回退演练（可选但建议做一次）：
 #      在 ESP 的 refind.conf 里加一行 textonly 重启 → 应该回到旧的纯文本菜单；
 #      去掉该行再重启 → 图标回来。确认回退路径真的能用，而不是相信自己记住了。
@@ -444,9 +512,10 @@ head -c 200 /proc/device-tree/compatible
 | rEFInd 能不能把 `options` 里的 `dtb=` 传给 EFI stub | 能：`options` 就是 `LoadImage` 的 LoadOptions 字符串，efi stub 从 `image->load_options` 里解析 `dtb=` | `file.c:194` `efi_table_attr(image, load_options)`；rEFInd `configfile.html` 的 options 条目 |
 | `default_selection` 是按标题子串还是全等 | **子串匹配**（单字符串还按首字符匹配），支持逗号分隔多个、`+` 意思是最上次启动的 | `configfile.html` 的 default_selection 一节原文："Any string, which is matched against boot descriptions… rEFInd matches substrings"；`refind.conf-sample:549-554` |
 | rEFInd 自动加载 ESP 上的 `drivers_aa64` | 会，位置是**二进制的目录**下 | `drivers.html`（"main rEFInd installation directory" / 自动检测）|
+| MBR 卡上 `volume` 能不能用 PARTUUID/GPT GUID | **不能**。rEFInd 给所有 MBR 分区写死同一个 GUID `92a6c61f-7130-49b9-b05c-8d7e7b039127`，PARTUUID 两种写法都不匹配；且 `refind.conf` 在自带文件系统驱动加载**之前**解析，所以连 ext4 卷标也不可用。可行的是卡上的 FAT 分区卷标，或干脆靠自动探测 | 详见 3.3；`lib.c:1060-1066`、`lib.c:1879-1894`、`main.c:498-507`、`global.h:207` |
 
 ## 相关文档
 
 - `docs/boot-flow.md` 第 10 节 —— 实现细节：布局、体积、构建命令、文件系统矩阵
-- `docs/sdcard.md` —— microSD 移植（D) 条目依赖它）
+- `docs/sdcard.md` —— microSD 移植；UEFI 侧 `Mt6771SdHostDxe`（让 `blk1` 存在的那一半）的章节也在里面
 - `docs/pmic-mt6358.md` —— PMIC 型号修正

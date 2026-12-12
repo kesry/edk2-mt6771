@@ -60,6 +60,10 @@
 #include <Protocol/MtkPmicWrapper.h>
 
 #define MT6771_SD_BLOCK_SIZE 512u
+
+#ifndef A3_SD_ARRAY_SIZE
+#define A3_SD_ARRAY_SIZE(a) (sizeof (a) / sizeof ((a)[0]))
+#endif
 #define MT6771_SD_FIFO_SIZE  128u
 
 //
@@ -157,21 +161,145 @@
 #define SD_RESP_R3   3u
 #define SD_RESP_R1B  7u
 
+//
+// Per-operation limits. Two rules on top of these, enforced in the .c:
+//   * no single poll exceeds A3_SD_MAX_POLL_US (2 s), whatever it asks for,
+//   * the whole bring-up shares a 5 s budget (A3_SD_INIT_BUDGET_US), after
+//     which every wait returns EFI_TIMEOUT.
+// The data limit used to be 5 s on its own, which allowed a single stuck FIFO to
+// eat the entire allowance a boot may reasonably give a diagnostic driver.
+//
 #define MT6771_CMD_WAIT_TIMEOUT_US  2000000u
-#define MT6771_DAT_WAIT_TIMEOUT_US  5000000u
+#define MT6771_DAT_WAIT_TIMEOUT_US  2000000u
 #define MT6771_BUSY_WAIT_TIMEOUT_US 2000000u
 
 //
 // Clock gates. Same register as the eMMC driver but bits 4 / 16 instead of
-// 2 / 6: vendor clk-mt6771.c maps INFRACFG_AO_MSDC1_CG and
+// 2 / 6 (MSDC0) and 4 / 16 (MSDC1): vendor clk-mt6771.c maps INFRACFG_AO_MSDC1_CG and
 // INFRACFG_AO_MSDC1_SCK_CG into the infra1 gate group. infra1 set/sta are
 // 0x88 / 0x94 inside INFRA_AO (0x10001000), see Mt6771MmcHostDxe.c:55-59.
 //
 #define MT6771_INFRA_AO_BASE    0x10001000u
 #define INFRA1_CG_SET           0x0088u
 #define INFRA1_CG_STA           0x0094u
+//
+// INFRA3 is a third group in the same block, and MSDC1 has a gate there too:
+// clk-mt6771.c:1199-1203 (INFRA3 group, infra3_cg_regs at :987-991 -> set/clr/sta
+// = 0xc0/0xc4/0xc8)
+//
+//   GATE_INFRA3(INFRACFG_AO_MSDC0_SELF_CG, "infra_msdc0_self", "msdc50_0_sel", 0)
+//   GATE_INFRA3(INFRACFG_AO_MSDC1_SELF_CG, "infra_msdc1_self", "msdc50_0_sel", 1)
+//
+// "SELF" is the block's own root clock. The eMMC driver only opens INFRA1 bits 2
+// and 6 and works, which means MSDC0's self gate is already open - LK needs it,
+// it boots from eMMC. Nothing in the boot chain needs MSDC1, so its self gate is
+// very likely still closed, and a controller without its root clock answers
+// nothing: MSDC_CFG.RST never clears. Hence bit 1 is opened here as well, and
+// both status registers are reported so the next screen says which one was shut.
+//
+#define INFRA3_CG_SET           0x00c0u
+#define INFRA3_CG_STA           0x00c8u
+
+//
+// TOPCKGEN: the source mux of the MSDC1 card clock. Read-only here - this driver
+// never programs the top clocks, because a wrong write to topckgen takes the
+// whole SoC's clocks with it. The values are still worth reporting, because
+// "the gate is open but the mux has no live parent" looks exactly like "the
+// controller is dead".
+//
+//   register map: kernel/6.18/vpu/vendor/clk/clk-mt6771.c
+//     CK_CFG_UPDATE = cksys + 0x004          (self-clearing update strobe)
+//     CK_CFG_4      = cksys + 0x080
+//     MUX_CLR_SET_UPD(TOP_MUX_MSDC30_1, ..., CK_CFG_4, ..., 16, 3, 23,
+//                     CK_CFG_UPDATE, 18)     -> mux field bits 16..18, update bit 18
+//     GATE_INFRA1(INFRACFG_AO_MSDC1_SCK_CG, "infra_msdc1_sck", "msdc30_1_sel", 16)
+//   base: kernel/6.18/patches/0005-a3-mainline-dts.patch:998-1000
+//     topckgen@10000000 { reg = <0x00 0x10000000 0x00 0x1000>; }
+//
+//
+// Both addresses below are confirmed from the device tree LK ships
+// (Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb):
+//   topckgen@10000000     [mediatek,mt6765-topckgen syscon] reg = 0x10000000
+//   apmixed@1000c000      [mediatek,apmixed syscon]          reg = 0x1000c000
+// and the offsets from the vendor clock driver,
+// kernel/6.18/vpu/vendor/clk/clk-mt6771.c:
+//   :220-224  CK_CFG_4 = 0x80, CK_CFG_4_SET = 0x84, CK_CFG_4_CLR = 0x88
+//   :78       CK_CFG_UPDATE = cksys + 0x004
+//   :808-810  MUX_CLR_SET_UPD(TOP_MUX_MSDC30_1, ..., CK_CFG_4, ...,
+//                              16, 3, 23, CLK_CFG_UPDATE, 18)
+//             -> mux field bits 16..18, update strobe = CK_CFG_UPDATE bit 18
+//   :579-586  msdc30_1_parents = clk26m, univpll_d3_d2, syspll_d3_d2,
+//             syspll_d7, msdcpll_d2   (index 4 = 200 MHz, vendor
+//             dt-bindings/mmc/mt6771-msdc.h: MSDC30_CLKSRC_200MHZ = 4)
+//   :1937     PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, 0, 0,
+//             22, 0x0254, 24, 0x0, 0x0254, 0)
+//             -> CON0 = apmixed + 0x250, CON1 = +0x254, PWR_CON0 = +0x25C
+// LK's own DTB also names clk_msdcpll as a 400 MHz fixed clock, so
+// msdcpll_d2 (mux index 4) is the 200 MHz source this driver assumes.
+//
+#define MT6771_TOPCKGEN_BASE     0x10000000u
+#define TOPCK_CK_CFG_UPDATE      0x0004u
+#define TOPCK_CK_CFG_4           0x0080u
+#define TOPCK_MSDC30_1_SHIFT     16u
+#define TOPCK_MSDC30_1_MASK      0x7u
+#define TOPCK_UPDATE_MSDC30_1    BIT18
+#define TOPCK_MSDC30_1_200MHZ    4u
+
+#define MT6771_APMIXED_BASE      0x1000c000u
+#define APMIXED_MSDCPLL_CON0     0x0250u
+#define APMIXED_MSDCPLL_CON1     0x0254u
+#define APMIXED_MSDCPLL_PWR      0x025cu
+//
+// Control PLLs, same PLL() table (clk-mt6771.c:1925-1936): mainpll CON0 0x220
+// PWR 0x22C, univ2pll CON0 0x230 PWR 0x23C. Both must be up for the SoC to run.
+//
+//
+// Control PLL registers, same PLL() table (clk-mt6771.c:1925-1936). Using a
+// PLL that is known to run as the reference for the same read path is the only
+// way to say whether a value means what it looks like.
+//   mainpll  CON0 0x220  CON1 0x224  PWR 0x22C
+//   univ2pll CON0 0x230  CON1 0x234  PWR 0x23C
+// CON1 layout for this PLL family: PCW in bits 0..21, PD (power down) bit 24,
+// and for the PLLs mainline waits on, the PLL_STB lock indication is bit 31 of
+// CON1 (drivers/clk/mediatek/clk-mtk.c: mtk_clk_pll_wait_ready reads the
+// pcw_reg and tests BIT(31)).
+//
+#define APMIXED_MAINPLL_CON0     0x0220u
+#define APMIXED_MAINPLL_CON1     0x0224u
+#define APMIXED_MAINPLL_PWR      0x022cu
+#define APMIXED_UNIV2PLL_CON0    0x0230u
+#define APMIXED_UNIV2PLL_CON1    0x0234u
+#define APMIXED_UNIV2PLL_PWR     0x023cu
+#define APMIXED_PLL_CON1_PD      BIT24
+#define APMIXED_PLL_CON1_STB     BIT31
+
+//
+// Read-only controls for the two MSDC windows: MSDC0 (eMMC) is the one that
+// works, MSDC1 (microSD) is the one that answers 0. The MSDC1 top block is the
+// vendor's separate "mediatek,msdc1_top" register file at 0x11e10000 (LK DTB:
+// reg = <0x11240000 0x10000>, <0x11e10000 0x1000>); the kernel patch
+// kernel/6.18/patches/0004-a3-msdc1-skip-emmc-top.patch measured
+// 0x11e10000 = 0x0000A000 and 0x11e10004 = 0x00000800 on the device, which is
+// the reference for "is this window answering at all".
+//
+#define MT6771_MSDC0_BASE        0x11230000u
+#define MT6771_MSDC1_TOP_BASE    0x11e10000u
+//
+// PWR_CON0 bits, from MTK.clk.s own PLL sequence (clk-mtk-v1.h): PWR_ON bit0,
+// ISO_EN bit1, PLL_EN bit4. The vendor table.s enable mask for MSDCPLL is
+// 0x1 (clk-mt6771.c:1937), and the canonical power-up is: set PWR_ON, clear
+// ISO_EN, then set PLL_EN.
+//
+#define APMIXED_PLL_PWR_ON       BIT0
+#define APMIXED_PLL_ISO_EN       BIT1
+#define APMIXED_PLL_EN           BIT4
+
+// CK_CFG_4 set/clr shadows (clk-mt6771.c:220-224)
+#define TOPCK_CK_CFG_4_SET       0x0084u
+#define TOPCK_CK_CFG_4_CLR       0x0088u
 #define INFRA1_MSDC1_CG_BIT     BIT4
 #define INFRA1_MSDC1_SCK_BIT    BIT16
+#define INFRA3_MSDC1_SELF_BIT   BIT1
 
 //
 // MT6358 PMIC registers behind the pwrap. Reached through
@@ -204,11 +332,13 @@ typedef struct {
   UINTN    TopBase;
   UINT32   SourceClockHz;
   UINT32   SclkHz;
+  UINT32   CmdTimeoutUs;     // SdSendCmd response timeout, shortened for the presence probe
   UINT32   BusWidth;
   UINT32   Rca;
   UINT32   Response[4];
   UINT64   SectorCount;
   BOOLEAN  HighCapacity;      // CSD v2.0 => block addressing (SDHC/SDXC)
+  BOOLEAN  FourBitOk;         // SCR says the card supports a 4-bit bus
   BOOLEAN  WriteProtected;    // CSD TMP/PERM_WRITE_PROTECT, or the card refused
   BOOLEAN  CardReady;         // identification finished, media published
 } A3_SD_HOST;

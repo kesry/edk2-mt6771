@@ -121,15 +121,25 @@ APMIXED 0x1000C000+0x20 bit4  (SSUSB26M，反转逻辑：写 1 = 使能)
 6. 最后再次强制 `HOST_SEL|OTG_SEL`（防止中途被清）
 7. 注册 xHCI 为 NonDiscoverablePciDevice（DMA: NonCoherent）
 
-### 3.3 端口上电 —— 一次性定时器
+### 3.3 端口上电 —— 等 XhciDxe 绑定，而不是等几秒
 
 EDK2 的 `XhciDxe` 从不设置 `PORTSC.PP`（`Xhci.c` 无 `XHC_PORTSC_PP` 引用），
 但本机 `HCCPARAMS1.PPC=1`（端口电源必须软件控制）。
 
-`Mt6771UsbHostDxe` 的一次性定时器在 XhciDxe 绑定后：
+`Mt6771UsbHostDxe` 写这一位，但**必须等 `XhciDxe` 绑定过控制器之后**才写：
+`XhcDriverBindingStart()` 会发一次 xHCI `HCRST`，而 `HCRST` 把 `PORTSC` 复位
+回默认值，`PP` 又变 0。先写后复位 = 这一位白写，端口整个启动过程都不上电，
+`PLS` 读到保留值、`CCS` 永远不置位，**插任何 USB 设备都检测不到**。
+
+所以判据是 `gEfiUsb2HcProtocolGuid` 出现（它是 `XhcDriverBindingStart()`
+最后一步安装的，出现即代表 `HCRST` 已经发生），而不是"过 3 秒 XhciDxe 应该
+已经绑好了"。早期版本用的正是后一种固定 3 秒定时器，这是个对启动速度的
+赌注，构建 #1163 的 microSD 探针镜像（在它后面几个模块处的
+`Mt6771SdHostDxe` 里 `gBS->Stall(5s)`）把这个赌注赌输了：t=3s 端口上电，
+t≈6s XhciDxe 才绑定并复位控制器，于是**只有那一版固件**没有 USB OTG。
 
 ```
-PORTSC1.PP = 1   (bit9)
+PORTSC1.PP = 1   (bit9)   ← 在 Usb2Hc 协议出现之后写，每 100 ms 轮询一次
 ```
 
 上电后实机读回：

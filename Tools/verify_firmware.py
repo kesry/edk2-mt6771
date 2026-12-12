@@ -280,6 +280,191 @@ def verify_live_diagnostics(root):
           "analog PHY connect-status probe (DMON1) present")
     check("TimerCancel" in text,
           "diagnostic timer cancels itself (no repeated controller writes)")
+    #
+    # PORTSC.PP must be written only after XhciDxe has bound: its HCRST returns
+    # PORTSC to its reset value, i.e. PP=0, so a write that happens before the
+    # bind is silently thrown away and the port then stays unpowered for the
+    # whole boot. #1163's microSD probe image proved it: a 5 s Stall in a driver
+    # dispatched after this one pushed BDS past the old fixed 3 s deadline, and
+    # only that image lost USB OTG. See docs/otg.md 3.3.
+    #
+    check("LocateProtocol (&gEfiUsb2HcProtocolGuid" in text,
+          "port power waits for XhciDxe to bind (Usb2Hc) before touching PORTSC")
+    check("TimerRelative, 30000000u" not in text,
+          "port power is not armed on a fixed 3 s deadline (that guess broke "
+          "USB OTG in the #1163 microSD probe image)")
+
+
+def verify_sd_host_bounded(root):
+    """The microSD driver's hard safety rules, checked mechanically.
+
+    Two builds of the module exist, selected by A3_SD_HOST_FULL in a3.dsc: a
+    probe (prints and returns, proven not to disturb the boot) and the full
+    bring-up. The full one touches MSDC1, and this phone's only output is the
+    panel, so the rules that keep a stuck controller from owning the boot are:
+
+      * no blocking construct at all - no gBS->Stall, no WaitForEvent, no
+        "for (;;)" - the driver must never wait for a human or for a bit;
+      * every poll has a limit and the whole bring-up shares one 5 s budget;
+      * an unadorned build is a probe (the safe direction), so losing the
+        A3_SD_HOST_FULL plumbing can only make the image quieter, never braver.
+    """
+    print("[invariants] microSD driver safety")
+    src = (root / "Silicon/MediaTek/MediaTekPkg/Drivers/Mt6771SdHostDxe"
+                  "/Mt6771SdHostDxe.c")
+    hdr = src.with_suffix(".h")
+    if not src.is_file():
+        check(False, "Mt6771SdHostDxe.c exists", str(src))
+        return
+    text = src.read_text(errors="replace")
+
+    # Strip comments so that prose about the rules cannot trip the checks.
+    code = re.sub(r"/\*[\s\S]*?\*/", " ", text)
+    code = re.sub(r"//[^\n]*", " ", code)
+    for banned, why in (
+        ("gBS->Stall", "no fixed delay: a boot that waits on a log line is a black screen"),
+        ("WaitForEvent", "no waiting for input: the driver must never wait for a human"),
+        ("for (;;)", "no unbounded loop: every poll has a limit"),
+    ):
+        check(banned not in code, f"Mt6771SdHostDxe contains no {banned} ({why})")
+
+    check("A3_SD_INIT_BUDGET_US   5000000u" in text,
+          "the whole bring-up shares a 5 s budget (A3_SD_INIT_BUDGET_US)")
+    check("A3_SD_MAX_POLL_US      2000000u" in text,
+          "no single poll exceeds 2 s (A3_SD_MAX_POLL_US)")
+    check("A3SdPollAllowed" in text and "A3SdBudgetExpired" in text,
+          "the poll helpers consult the budget, not just their own limit")
+    check("A3SdFailAt" in text,
+          "failures record a stage name for the screen summary")
+    # Unproven MMIO is how #1170 lost its entire console: the image that first
+    # read topckgen and the MSDC1 top block went silent, which is what a hung bus
+    # access looks like. The MSDC1 top block (0x11e10000) stays out entirely.
+    # topckgen has still never been read successfully in UEFI (#1170 went silent
+    # on it), so the only permitted access is the deferred peek: it must live
+    # inside A3SdReprint(), i.e. after the verdict has been printed, and it must
+    # announce itself first so a hang is attributable. A read from the bring-up
+    # path is what cost a whole console, so it stays forbidden.
+    check("peek topckgen: reading" in text,
+          "the topckgen peek announces itself before touching the address")
+    check("mA3SdPeekDone" in text,
+          "the topckgen peek runs once, from the reprint timer")
+    # History: #1170 read topckgen from the bring-up and lost its console; #1175
+    # read it again from the reprint timer and it was fine. So the page may be
+    # touched, but only deferred and announced.
+    # #1177/#1178 proved the clock tree is not the blocker: powering MSDCPLL
+    # and selecting it as the MSDC1 source did not wake the register window, and
+    # LK's own choice (clk26m) is already a valid identification clock. Those
+    # registers are read-only again - from a bring-up path there must be no write
+    # into either clock page, because a wrong bit there affects every block that
+    # shares the PLL.
+    # Exactly two APMIXED writes are allowed, and only two: PWR_ON and CON1 bit24
+    # (the vendor table's own _en_mask and _pd fields). Each is guarded by a read
+    # so LK's state is never overwritten, and neither goes anywhere near the PCW
+    # field (bits 0..21), which is the frequency.
+    check("CON1 b24 clear, setting it" in text,
+          "CON1 bit24 is written only after a read shows it clear")
+    check("PWR_ON clear, setting it" in text,
+          "PWR_CON0 is written only after a read shows PWR_ON clear")
+    check("0x3FFFFF" not in code,
+          "the CON1 PCW field (bits 0..21) is never written, only reported")
+    check("MmioWrite32 (\n      MT6771_TOPCKGEN_BASE" not in code and
+          "TOPCK_CK_CFG_4_SET" not in code,
+          "no writes into topckgen (mux left as LK programmed it)")
+    check("clock-pll MSDCPLL PWR=" in text and "clock-mux CFG4=" in text,
+          "the clock tree is reported every boot, read only")
+    check("APMIXED_MSDCPLL_PWR" in text,
+          "the peek also reports MSDCPLL power state (apmixed 0x25c)")
+    _top = code.find("MT6771_MSDC1_TOP_BASE")
+    # "mSd.TopBase)" alone was too broad: the clock-top stage prints the address
+    # as a breadcrumb ("clock-top not probed (0x... left alone)") without doing
+    # any I/O, and that log line is the reason the stage exists. What must not
+    # happen is an *access*, so the check looks for the accessors.
+    check("MmioRead32 (mSd.TopBase" not in code and
+          "MmioWrite32 (mSd.TopBase" not in code and
+          "TopRead (" not in code and "TopWrite (" not in code,
+          "the MSDC1 top block is only reached through the deferred peek")
+    check(_top < 0 or _top > code.find("A3SdReprint ("),
+          "MSDC1 top block reads stay inside the deferred peek")
+    # The verdict must survive a timer that never fires.
+    check("A3SdVerdict" in text,
+          "the verdict is composed once and reused (timer and final line)")
+    check("final: %s" in text,
+          "an unconditional final line is printed after the bring-up")
+    check("SetTimer failed" in text,
+          "the reprint timer checks and reports SetTimer failures")
+    # A register read of 0 is ambiguous, and the soft-reset wait cannot tell
+    # "reset finished" from "reads always return 0" because MSDC_CFG.RST is
+    # self-clearing. The liveness probe writes a non-self-clearing register
+    # (MSDC_INTEN) and requires it to read back, which is what #1172 needed.
+    check("MSDC_INTEN, 0x00000001u" in text,
+          "clock-liveness probes the window with a write-readback on MSDC_INTEN")
+    # The screen is one line, so the stage name is the whole diagnosis. These are
+    # the names docs/sdcard.md tells the reader to look for; if one is renamed or
+    # dropped, the documentation and the firmware stop agreeing.
+    for stage in ("pmic-gate", "clock-gate", "clock-pll", "clock-mux",
+                  "clock-liveness", "clock-source",
+                  "clock-reset",
+                  "clock-div", "clock-stable", "clock-top", "card-detect",
+                  "cmd0", "cmd8", "acmd41", "cmd2", "cmd3", "cmd9", "csd",
+                  "cmd7", "cmd16", "acmd51", "data-path", "publish"):
+        check(L' + stage + ' in text,
+              "stage name  + stage +  is reported on screen")
+    # One line, verdict only: no handle list in the driver (A3EmmcInfo does that).
+    check("A3SdCountBlockIo" not in code,
+          "the reprint does not enumerate BlockIo handles "
+          "(A3EmmcInfo.efi prints the list)")
+
+    # Probe A: the window has to be read before the first write, otherwise
+    # "the block was already dead" and "our own gate write killed it" are
+    # indistinguishable on screen (#1180). The ordering is the entire value of
+    # the probe, so it is checked mechanically.
+    check("A3SdProbeBeforeWrite" in text,
+          "the MSDC1 window is read before the first write (probe A)")
+    _pre = code.find("A3SdProbeBeforeWrite ();")
+    _run = code.find("A3SdFullInitialize ();")
+    check(_pre > 0 and _run > _pre,
+          "probe A runs before A3SdFullInitialize(), i.e. before the gate writes")
+    check("A3SdPreProbed" in text,
+          "probe A's result reaches the reprint (it must survive the cls)")
+
+    # The second, independent reader: the Shell application. If the two
+    # disagree, the block is fine and the driver's access path is not.
+    app = (root / "Silicon/MediaTek/MediaTekPkg/Applications/A3EmmcInfo"
+                  "/A3EmmcInfo.c")
+    if not app.is_file():
+        check(False, "A3EmmcInfo.c exists", str(app))
+    else:
+        atext = app.read_text(errors="replace")
+        check("PeekMsdc1" in atext and "PeekMsdc1 ();" in atext,
+              "A3EmmcInfo reads the MSDC1 window on its own (probe B)")
+        check("PcdA3Msdc1MmioRegBase" in atext,
+              "probe B reads the same address as the driver, not a second copy")
+
+    # Safe default: an unadorned build is the probe.
+    check("#ifndef A3_SD_PROBE_ONLY" in text and
+          re.search(r"#define\s+A3_SD_PROBE_ONLY\s+1", text) is not None,
+          "A3_SD_PROBE_ONLY defaults to 1, i.e. a build without the DSC "
+          "plumbing is the probe")
+    check("A3SdHoldScreen" not in code,
+          "the wait-for-key screen hold is gone (it black-screened #1162)")
+
+    # The switch has to reach the compiler, and the DSC is where that happens.
+    dsc = (root / "Platform/OPPO/A3Pkg/a3.dsc").read_text(errors="replace")
+    check("A3_SD_HOST_FULL" in dsc,
+          "a3.dsc defines A3_SD_HOST_FULL (probe vs full, orthogonal to "
+          "A3_ENABLE_SD_HOST)")
+    check("-DA3_SD_PROBE_ONLY=0" in dsc and "-DA3_SD_PROBE_ONLY=1" in dsc,
+          "a3.dsc passes A3_SD_PROBE_ONLY to the module through its "
+          "<BuildOptions> block")
+
+    if hdr.is_file():
+        h = hdr.read_text(errors="replace")
+        for name in ("MT6771_CMD_WAIT_TIMEOUT_US", "MT6771_DAT_WAIT_TIMEOUT_US",
+                     "MT6771_BUSY_WAIT_TIMEOUT_US"):
+            m = re.search(name + r"\s+(\d+)u", h)
+            check(m is not None and int(m.group(1)) <= 2000000,
+                  f"{name} <= 2 s",
+                  "missing or above 2 s")
 
 
 def verify_edk2_patches(root):
@@ -330,6 +515,7 @@ def main():
 
     verify_platform(root, args.usb_mode)
     verify_porting_invariants(root)
+    verify_sd_host_bounded(root)
     verify_edk2_patches(root)
     verify_live_diagnostics(root)
     verify_last_commit_helper(root)

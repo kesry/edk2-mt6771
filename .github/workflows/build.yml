@@ -367,16 +367,19 @@ jobs:
           cp -v Build/boot-uefi-otg.img out/
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
-          # The restart / shut down EFI applications. They are in a3.dsc
-          # [Components] but deliberately NOT in a3.fdf, so they exist only in the
-          # build tree and this is the only place they can be picked up from.
+          # The restart / shut down applications, and A3EmmcInfo. They are in
+          # a3.dsc [Components] but deliberately NOT as files in a3.fdf (A3EmmcInfo
+          # is an FV *module*, which the Shell cannot execute), so they exist only
+          # in the build tree and this is the only place they can be picked up
+          # from. The esp job puts them on the ESP: the first two as rEFInd menu
+          # entries (docs/refind.md 3.2), A3EmmcInfo at the root because
+          # startup.nsh runs it (Platform/OPPO/A3Pkg/startup.nsh).
           # Path shape: Build/<platform>/<target>_<toolchain>/<arch>/<pkg>/
           # Applications/<App>/<App>/DEBUG/<App>.efi - but the trailing components
           # are the build system's business (the last one is literally "DEBUG" even
           # in a RELEASE build), so find them by name and fail loudly instead of
-          # guessing a path that would silently copy nothing. The esp job puts
-          # these into the ESP for the rEFInd menu; see docs/refind.md 3.2.
-          for app in A3Reboot A3Shutdown; do
+          # guessing a path that would silently copy nothing.
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
             efi=$(find Build/a3 -type f -name "$app.efi" | head -1)
             if [ -z "$efi" ]; then
               echo "::error::$app.efi was not built - is MediaTekPkg/Applications/$app/$app.inf still in a3.dsc [Components]?"
@@ -385,6 +388,25 @@ jobs:
             cp -v "$efi" "out/$app.efi"
           done
 
+
+      # ---------------------------------------------------------------------
+      # Safety gate, before anything else is packed: the experimental microSD
+      # (MSDC1) driver must NOT be in the default image. Build #1162 shipped it
+      # by default and black-screened a remotely-operated phone, which could only
+      # be recovered over fastboot, so this is checked mechanically instead of
+      # trusted to review. A3_ENABLE_SD_HOST defaults to FALSE in a3.dsc; this
+      # step fails the job if that ever stops being true.
+      # ---------------------------------------------------------------------
+      - name: Check the default image does not contain the SD host driver
+        run: |
+          set -euo pipefail
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the build tree - cannot verify the image contents"; exit 1; }
+          if python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62; then
+            echo "::error::the default firmware contains the experimental SD driver - A3_ENABLE_SD_HOST must default to FALSE (see a3.dsc [Defines])"
+            exit 1
+          fi
+          echo "OK: $fv does not contain Mt6771SdHostDxe, as intended"
 
       # ---------------------------------------------------------------------
       # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
@@ -426,6 +448,150 @@ jobs:
       # globs out/boot-uefi-*.img, so both files land in boot-uefi-<run> under
       # names that say which is which - one artifact, two images.
 
+      # ---------------------------------------------------------------------
+      # Third image: the experimental microSD (MSDC1) host driver, for one
+      # diagnostic question only.
+      #
+      # Build #1162 shipped this driver in the default image and black-screened a
+      # remote device. This module is now behind A3_ENABLE_SD_HOST (default
+      # FALSE, see a3.dsc [Defines]) and in this build it is a *probe*: the entry
+      # point touches no hardware at all and only prints two lines (see the
+      # A3_SD_PROBE_ONLY comment in Mt6771SdHostDxe.c). The outcome tells the two
+      # candidate causes apart:
+      #   boots + both lines visible -> the earlier black screen came from
+      #                                 hardware access inside the driver;
+      #   boots + no lines           -> ConOut is not bound yet when this driver
+      #                                 runs, i.e. it dispatches too early;
+      #   still black                -> dispatch/Depex, not the driver body.
+      #
+      # Its own artifact, its own filename: nothing here can reach the firmware
+      # people are running.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the microSD host probe
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE "$PLATFORM" 2>&1 | tee build-sd.log
+
+      - name: Stash the microSD probe image
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the SD probe build produced no boot-uefi-otg.img - see build-sd.log"; exit 1; }
+          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd.fd 2>/dev/null || true
+
+          # Positive control for the safety gate above: in *this* build the
+          # module must be in FvMain, otherwise the probe proves nothing about
+          # dispatch timing.
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the SD probe build tree"; exit 1; }
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain - the probe image is meaningless"; exit 1; }
+          ls -l out/
+
+      - name: Upload the microSD probe build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-sd-log-${{ github.run_number }}
+          path: build-sd.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the microSD probe image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # Deliberately its own artifact and its own name: the daily image and
+          # the experimental one must never be confusable at a glance.
+          name: boot-uefi-sd-probe-${{ github.run_number }}
+          path: |
+            out/boot-uefi-otg-sd.img
+            out/A3_UEFI-sd.fd
+          if-no-files-found: error
+          retention-days: 14
+
+      # ---------------------------------------------------------------------
+      # Fourth image: the same module, built for real (A3_SD_HOST_FULL=TRUE ->
+      # -DA3_SD_PROBE_ONLY=0).
+      #
+      # The probe image proved dispatch and the console are fine and touched no
+      # hardware. This one does the bring-up: PMIC VMCH gate, MSDC1 clock, card
+      # identification (CMD0/8/ACMD41/2/3/9/7), CSD, 4-bit data path, BlockIo.
+      #
+      # Every wait in that path is bounded: no Stall, no WaitForEvent, no
+      # "for (;;)", each poll at most 2 s (A3_SD_MAX_POLL_US) and the whole
+      # bring-up at most 5 s (A3_SD_INIT_BUDGET_US), after which the driver
+      # prints where it stopped and returns. A PMIC-gate failure skips MSDC1
+      # entirely. Nothing in it can stop the boot: every path returns
+      # EFI_SUCCESS.
+      #
+      # Its own artifact, its own filename: nothing here can reach the firmware
+      # people are running, and the daily artifact still lists only its own two
+      # images by name.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the full microSD host driver
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE -D A3_SD_HOST_FULL=TRUE "$PLATFORM" 2>&1 | tee build-sd-full.log
+
+      - name: Stash the full microSD image
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the full SD build produced no boot-uefi-otg.img - see build-sd-full.log"; exit 1; }
+          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd-full.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd-full.fd 2>/dev/null || true
+
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the full SD build tree"; exit 1; }
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain"; exit 1; }
+
+          # This image exists to do the bring-up, so prove the bring-up is
+          # actually compiled in. The DSC passes A3_SD_HOST_FULL to the module
+          # through the component's <BuildOptions> block; if that plumbing ever
+          # stops working, the build silently degrades to the probe - which is
+          # safe but useless, and would look like "the card does not work".
+          #   "full build reached"  is inside the #else branch of the entry
+          #                         point, i.e. it exists only when
+          #                         -DA3_SD_PROBE_ONLY=0 reached the compiler.
+          # The strings are collected once instead of piping into "grep -q" on
+          # every iteration: under "set -o pipefail", grep -q exiting early
+          # gives strings a SIGPIPE and the whole pipeline then reports failure
+          # even though the string was found.
+          fv_strings=$(strings -el "$fv" || true)
+          for s in "full build reached" "init failed at" "BlockIo up,"; do
+            if ! grep -qF -- "$s" <<< "$fv_strings"; then
+              echo "::error::'$s' is not in FvMain - A3_SD_HOST_FULL=TRUE did not reach the compiler (this image is a probe build, not a full one)"
+              exit 1
+            fi
+          done
+          echo "OK: the full bring-up is compiled into this image"
+          ls -l out/
+
+      - name: Upload the full microSD build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-sd-full-log-${{ github.run_number }}
+          path: build-sd-full.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the full microSD image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # Own artifact, own filename. "full" says exactly what it is, and it
+          # is deliberately NOT part of the daily artifact's file list.
+          name: boot-uefi-sd-full-${{ github.run_number }}
+          path: |
+            out/boot-uefi-otg-sd-full.img
+            out/A3_UEFI-sd-full.fd
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -455,7 +621,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: boot-uefi-${{ github.run_number }}
-          path: out/boot-uefi-*.img
+          # Listed by name instead of out/boot-uefi-*.img so that the experimental
+          # microSD probe image stays in its own artifact (boot-uefi-sd-probe-<run>)
+          # and cannot be mistaken for a daily image.
+          path: |
+            out/boot-uefi-otg.img
+            out/boot-uefi-otg-acpi.img
           if-no-files-found: error
           retention-days: 14
 
@@ -472,14 +643,16 @@ jobs:
     # its rollback entry, not the one this run builds, so those two still run in
     # parallel.
     #
-    # It does need `build` now, and only for two ~4 KiB files: the restart and
-    # shut down EFI applications (Silicon/MediaTek/MediaTekPkg/Applications/
-    # A3Reboot|A3Shutdown). They are rEFInd menu entries - the volume keys cannot
-    # reach rEFInd's second-row tool icons, so reboot/power off only exist as
-    # ordinary entries - and they are built by a3.dsc but kept out of a3.fdf, so
-    # the *only* copy of each .efi is in that job's build tree. The alternative,
+    # It does need `build` now, and only for three tiny files from
+    # Silicon/MediaTek/MediaTekPkg/Applications: A3Reboot.efi, A3Shutdown.efi and
+    # A3EmmcInfo.efi. The first two are rEFInd menu entries - the volume keys
+    # cannot reach rEFInd's second-row tool icons, so reboot/power off only exist
+    # as ordinary entries; the third is what startup.nsh runs to report the BlockIo
+    # list after the Shell has cleared the screen. All three are built by a3.dsc
+    # and kept out of a3.fdf (A3EmmcInfo is an FV module, which the Shell cannot
+    # execute), so the *only* copies are in that job's build tree. The alternative,
     # re-running ./build.sh (stuart setup + BaseTools + clang cross toolchain) in
-    # this job just to produce two tiny applications, costs more than it saves.
+    # this job just to produce three tiny applications, costs more than it saves.
     needs: build
     env:
       # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
@@ -504,21 +677,25 @@ jobs:
       # only exist as build output. Fetched first, before apt and the Debian ISO,
       # so a missing artifact fails in seconds instead of after twenty minutes of
       # downloads - this is the step that ties the two jobs together.
-      - name: Fetch the restart/shutdown EFI applications from the build job
+      - name: Fetch the A3 applications from the build job
         uses: actions/download-artifact@v4
         with:
           name: mt6771-uefi-${{ github.run_number }}
           path: uefi-build
 
-      - name: Stage the two power applications for mkesp.sh
+      - name: Stage the A3 applications for mkesp.sh
         id: power
         run: |
           set -euo pipefail
           # The artifact holds out/*.efi at its top level; find them by name
           # rather than assuming a layout, because the artifact also carries the
           # firmware .fd and the linker .map tree.
+          #
+          # A3Reboot/A3Shutdown become rEFInd menu entries 5/6; A3EmmcInfo goes to
+          # the ESP root because startup.nsh runs it after the Shell clears the
+          # screen. mkesp.sh refuses to build without any of the three.
           mkdir -p power-efi
-          for app in A3Reboot A3Shutdown; do
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
             src=$(find uefi-build -type f -name "$app.efi" | head -1)
             if [ -z "$src" ]; then
               echo "::error::$app.efi is not in the mt6771-uefi artifact - check the build job's 'Stash OTG artifacts' step"
@@ -529,8 +706,10 @@ jobs:
           ls -l power-efi/
           # Part of the ESP cache key below: the image embeds these exact bytes,
           # so rebuilding them must produce a new key - otherwise the cache hands
-          # back an image built with the previous applications inside.
-          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          # back an image built with the previous applications inside. A3EmmcInfo
+          # is in the digest for the same reason: a changed report must not be
+          # served from a cached ESP.
+          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi power-efi/A3EmmcInfo.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Install ESP tools
         run: |
@@ -608,9 +787,9 @@ jobs:
       # The key also covers the rEFInd inputs: without them a cached
       # esp-refind.img from before the change would be restored and rEFInd
       # would silently not be in it (this project has been bitten twice).
-      # steps.power.outputs.sha covers the two EFI applications copied into
-      # \EFI\tools: they are build products of another job, so no source glob
-      # here can see them - their bytes have to be in the key themselves.
+      # steps.power.outputs.sha covers the applications copied into \EFI\tools
+      # and /A3EmmcInfo.efi: they are build products of another job, so no source
+      # glob here can see them - their bytes have to be in the key themselves.
       - name: Restore built ESP cache
         id: espcache
         uses: actions/cache@v4

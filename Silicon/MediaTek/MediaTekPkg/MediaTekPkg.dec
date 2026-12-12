@@ -42,5 +42,20 @@
   gMediaTekTokenSpaceGuid.PcdMsdcTopMmioRegBase|0x11f50000|UINT32|0x0000a501
   gMediaTekTokenSpaceGuid.PcdMsdcUseTop|TRUE|BOOLEAN|0x0000a502
   gMediaTekTokenSpaceGuid.PcdMsdcSourceClockHz|400000000|UINT32|0x0000a503
+
+  # OPPO A3 / MT6771 microSD (MSDC1), used by Mt6771SdHostDxe only.
+  # Addresses from Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb, node msdc@11240000:
+  #   reg = <0 0x11240000 0 0x10000>, <0 0x11e10000 0 0x1000>
+  #   interrupts = <0 0x4e 8>            (GIC SPI 78)
+  #   bus-width = <4>, index = <1>, clk_src = <4>
+  # The 0x11e10000 window is the vendor's msdc1_top, NOT an eMMC top block
+  # (docs/sdcard.md layer 2, kernel/6.18/patches/0004-a3-msdc1-skip-emmc-top.patch):
+  # it is read for diagnostics and never written.
+  # The 200 MHz source is clk_msdc30 in the mainline board tree
+  # (kernel/6.18/patches/0005-a3-mainline-dts.patch:940-978,
+  # clock-frequency = <0xbebc200>) - MSDC30_CLKSRC_200MHZ.
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1MmioRegBase|0x11240000|UINT32|0x0000a504
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1TopMmioRegBase|0x11e10000|UINT32|0x0000a505
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1SourceClockHz|200000000|UINT32|0x0000a506
   # RTC information
   gMediaTekTokenSpaceGuid.PcdBootShimInfo1|0xb0000000|UINT64|0x00000a601

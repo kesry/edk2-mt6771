@@ -198,6 +198,33 @@ STATIC CHAR16  mLogBuf[USB_LOG_LINES][144];
 STATIC UINTN   mLogUsed;
 STATIC UINTN   mLogReplays;
 STATIC BOOLEAN mPortsPowered;
+STATIC BOOLEAN mPortsReported;
+STATIC BOOLEAN mUsbHcSettled;
+STATIC UINTN   mPowerPolls;
+
+//
+// PORTSC.PP must be written *after* XhciDxe has bound to this controller and
+// reset it: XhcDriverBindingStart() issues an xHCI HCRST (never undone by EDK2,
+// which does not touch PORTSC at all), and an HCRST puts PORTSC back to its
+// reset state, i.e. PP=0 again. Powering the port before that point is silently
+// thrown away and the port then stays unpowered for the whole boot -- PLS reads
+// reserved, CCS never asserts, and no USB device is ever detected.
+//
+// That used to be a fixed 3-second one-shot timer, i.e. a wall-clock guess that
+// the DXE dispatcher plus BDS get XhciDxe bound within 3 s. It is not a safe
+// guess: build #1163's microSD probe image added a 5-second gBS->Stall() in a
+// driver (Mt6771SdHostDxe, depex gEfiSimpleTextOutProtocolGuid) that dispatches
+// a few modules after this one, which pushed BDS -- and with it the first
+// ConnectController that binds XhciDxe -- past the timer. The port got powered
+// at t=3 s, XhciDxe reset the controller at t~6 s, and USB OTG was gone in that
+// image and in that image only.
+//
+// Poll for the condition instead of guessing a deadline: gEfiUsb2HcProtocolGuid
+// is installed by XhcDriverBindingStart() as its last act, so its presence means
+// the HCRST has already happened.
+//
+#define A3_USB_POWER_POLL_PERIOD 1000000u // 100 ms (EFI timer unit = 100 ns)
+#define A3_USB_POWER_POLL_MAX    300u     // ~30 s, then stop for good
 
 STATIC
 VOID
@@ -249,38 +276,77 @@ XhcPowerPorts (
 STATIC
 VOID
 EFIAPI
-UsbLogReplay (
+UsbPortPower (
   IN EFI_EVENT  Event,
   IN VOID       *Context
   )
 {
-  UINT32  Cap0;
-  UINT32  Cap4;
-  UINT32  Caplen;
-  UINT32  MaxPorts;
-  CHAR16  Buf[160];
+  EFI_STATUS  Status;
+  VOID        *UsbHc;
+  UINT32      Cap0;
+  UINT32      Cap4;
+  UINT32      Caplen;
+  UINT32      MaxPorts;
+  UINT32      PortSc;
+  BOOLEAN     Report;
+  CHAR16      Buf[160];
 
   //
-  // One shot. The controller is live by now (XhciDxe bound), so the only thing
-  // left to do is power the ports, because EDK2 never sets PORTSC.PP. After
-  // that this callback cancels itself and stops touching the controller: the
-  // repeated dumps were disturbing a running port and the machine rebooted.
+  // Nothing may touch PORTSC before XhciDxe has bound: its HCRST would clear
+  // the PP bit we just set. See the comment on A3_USB_POWER_POLL_PERIOD for
+  // how build #1163's microSD probe image proved that the hard way.
   //
-  gBS->SetTimer (Event, TimerCancel, 0);
+  UsbHc  = NULL;
+  Status = gBS->LocateProtocol (&gEfiUsb2HcProtocolGuid, NULL, &UsbHc);
+  if (EFI_ERROR (Status) || (UsbHc == NULL)) {
+    if (++mPowerPolls > A3_USB_POWER_POLL_MAX) {
+      gBS->SetTimer (Event, TimerCancel, 0);
+      ScreenLog (L"USB: XhciDxe never bound, ports left unpowered\r\n");
+    }
+    return;
+  }
+
+  //
+  // Wait one more poll after the protocol first appears. A TPL_CALLBACK timer
+  // can preempt XhcDriverBindingStart() between its protocol install and its
+  // return, and there is no reason to program a controller from inside another
+  // driver's Start(); one period of separation costs 100 ms and removes the
+  // question.
+  //
+  if (!mUsbHcSettled) {
+    mUsbHcSettled = TRUE;
+    return;
+  }
 
   Cap0     = MmioRead32 (MT6771_XHCI_BASE + 0x00);
   Cap4     = MmioRead32 (MT6771_XHCI_BASE + 0x04);
   Caplen   = Cap0 & 0xFFu;
   MaxPorts = (Cap4 >> 24) & 0xFFu;
 
+  //
+  // EDK2 never sets PORTSC.PP, so a controller with HCCPARAMS1.PPC=1 keeps its
+  // ports unpowered unless this is written. XhcPowerPorts() only writes the bit
+  // when it reads back as 0, so calling it on every pass is harmless and heals
+  // a port that a controller reset powered off again after the first write.
+  //
+  XhcPowerPorts (Caplen, MaxPorts);
   if (!mPortsPowered) {
-    XhcPowerPorts (Caplen, MaxPorts);
     mPortsPowered = TRUE;
+    //
+    // Let the port come up before it is sampled for the dumps below.
+    //
     MicroSecondDelay (20000);
   }
 
-  if (Caplen != 0) {
-    UINT32  PortSc = MmioRead32 (MT6771_XHCI_BASE + Caplen + 0x400u);
+  //
+  // The three dumps below are printed exactly once, on the pass that first sees
+  // the controller up, and never again: the repeated dumps were disturbing a
+  // running port and the machine rebooted.
+  //
+  Report = (!mPortsReported && (Caplen != 0));
+
+  if (Report) {
+    PortSc = MmioRead32 (MT6771_XHCI_BASE + Caplen + 0x400u);
     UnicodeSPrint (Buf, sizeof (Buf),
       L"USB: port power done, PORTSC1=%08x CCS=%u PED=%u PP=%u\r\n",
       PortSc,
@@ -296,7 +362,7 @@ UsbLogReplay (
   // clock is off and no interrupt endpoint can ever be serviced. ERSTSZ and
   // ERDP tell us whether XhciDxe set up an event ring at all.
   //
-  {
+  if (Report) {
     UINT32  Cap18  = MmioRead32 (MT6771_XHCI_BASE + 0x18u);
     UINT32  RtsOff = Cap18 & 0xFFFFFFE0u;
     UINTN   Rts    = MT6771_XHCI_BASE + RtsOff;
@@ -324,7 +390,7 @@ UsbLogReplay (
   //   HST_DISCON- 1 means the host sees a disconnect
   //   LINE_STATE- raw DP/DM level (J-state means a FS device attached)
   //
-  {
+  if (Report) {
     UINT32  Dmon = MmioRead32 (MT6771_UPHY_DMON1);
     UnicodeSPrint (Buf, sizeof (Buf),
       L"USB: PHY DMON1=%08x AVALID=%u HST_DISCON=%u LINE=%u\r\n",
@@ -333,6 +399,30 @@ UsbLogReplay (
       (Dmon & UPHY_DMON1_HST_DISCON) ? 1u : 0u,
       (Dmon & UPHY_DMON1_LINE_STATE) >> 22);
     gST->ConOut->OutputString (gST->ConOut, Buf);
+  }
+
+  if (Report) {
+    mPortsReported = TRUE;
+  }
+
+  //
+  // Confirm that the write stuck. PORTSC.PP reads back as 1 only while the port
+  // is really powered; a 0 means a controller reset happened after the write
+  // (or the write was ignored), so stay armed and try again on the next poll
+  // instead of leaving the port dead for the rest of the boot. Either way this
+  // stops as soon as the port is powered, and after A3_USB_POWER_POLL_MAX so a
+  // port that cannot be powered does not leave a timer running for ever.
+  //
+  if (Caplen == 0) {
+    gBS->SetTimer (Event, TimerCancel, 0);
+    return;
+  }
+
+  PortSc = MmioRead32 (MT6771_XHCI_BASE + Caplen + 0x400u);
+  if (((PortSc & (UINT32)XHC_PORTSC_PP) != 0) ||
+      (++mPowerPolls > A3_USB_POWER_POLL_MAX))
+  {
+    gBS->SetTimer (Event, TimerCancel, 0);
   }
 }
 
@@ -796,18 +886,25 @@ Mt6771UsbHostDxeInitialize (
   }
 
   {
-    EFI_EVENT  ReplayEvent = NULL;
+    EFI_EVENT  PowerEvent = NULL;
     if (!EFI_ERROR (gBS->CreateEvent (
                       EVT_TIMER | EVT_NOTIFY_SIGNAL,
                       TPL_CALLBACK,
-                      UsbLogReplay,
+                      UsbPortPower,
                       NULL,
-                      &ReplayEvent
+                      &PowerEvent
                       )))
     {
-      // fire once, a few seconds in, so XhciDxe has already bound and
-      // initialised the controller before we power the ports
-      gBS->SetTimer (ReplayEvent, TimerRelative, 30000000u);
+      //
+      // Poll until XhciDxe has bound and reset the controller, then power the
+      // ports and print the three dumps once. This used to be a single 3-second
+      // relative timer ("XhciDxe has bound by then"), which is only true when
+      // the rest of the DXE dispatcher and BDS get there quickly - a 5-second
+      // Stall in any driver dispatched after this one broke it (#1163's microSD
+      // probe image). Polling the protocol makes the port power independent of
+      // how long the boot takes. See A3_USB_POWER_POLL_PERIOD.
+      //
+      gBS->SetTimer (PowerEvent, TimerPeriodic, A3_USB_POWER_POLL_PERIOD);
     }
   }
 

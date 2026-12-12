@@ -1,0 +1,72 @@
+## @file
+#  OPPO A3 (MT6771) microSD (MSDC1) DXE driver.
+#
+#  Publishes the TF card as an EFI_BLOCK_IO_PROTOCOL so the disk stack
+#  (DiskIoDxe -> PartitionDxe -> FAT/rEFInd filesystem drivers) can see it and
+#  rEFInd can load a kernel from the card. See Mt6771SdHostDxe.c for why this is
+#  a separate module from Mt6771MmcHostDxe (MSDC0/eMMC).
+#
+#  Copyright (c) 2026, kesry. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 1.25
+  BASE_NAME                      = Mt6771SdHostDxe
+  FILE_GUID                      = 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = Mt6771SdHostDxeInitialize
+
+[Sources]
+  Mt6771SdHostDxe.c
+  Mt6771SdHostDxe.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MediaTekPkg/MediaTekPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  IoLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gMediaTekPmicWrapperProtocolGuid
+
+[Pcd]
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1MmioRegBase
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1TopMmioRegBase
+  gMediaTekTokenSpaceGuid.PcdA3Msdc1SourceClockHz
+
+[Depex]
+  #
+  # Console only. ConOut must exist before this driver runs, because the screen
+  # is the one channel that survives on a RELEASE build with no wired debug port
+  # (DEBUG() is compiled out, and A3SdLog() is the only diagnostics this module
+  # has).
+  #
+  # Deliberately NOT gated on gMediaTekPmicWrapperProtocolGuid any more. The PMIC
+  # is how the VMCH card-detect gate gets cleared, so it used to look like a
+  # legitimate dependency - but it is a fatal kind of dependency: if
+  # PmicWrapperDxe ever fails to install its protocol (its Initialize() only
+  # installs after reading PWRAP_INIT_DONE2), this driver would never dispatch at
+  # all and the screen would stay completely empty, which looks exactly like "the
+  # module is not in the FV" and costs a flash cycle to tell apart. The protocol is
+  # now looked up at run time instead, a miss is printed on screen, and the
+  # identification sequence still runs - a card that answers anyway is a card that
+  # did not need the fix, and a card that does not is reported as "card detect = 0"
+  # with the reason right above it.
+  #
+  gEfiSimpleTextOutProtocolGuid
