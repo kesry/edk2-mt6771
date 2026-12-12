@@ -23,6 +23,8 @@
 #include <Library/UefiLib.h>
 #include <Library/PrintLib.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/DiskIo.h>
+#include <Protocol/SimpleFileSystem.h>
 #include <Protocol/LoadedImage.h>
 #include <Protocol/DevicePath.h>
 #include <Library/DevicePathLib.h>
@@ -109,6 +111,65 @@ WhichHost (
   return A3_HOST_NONE;
 }
 
+//
+// The two protocols a filesystem driver insists on before it will bind.
+//
+// rEFInd's own drivers check DiskIo as well as BlockIo before they attach
+// (filesystems/fsw_efi.c, fsw_efi_DriverBinding_Supported: "we check for both
+// DiskIO and BlockIO protocols"), and FatPkg does the same. So "BlockIo is
+// there, DiskIo is not" is the one shape that would explain a volume the
+// firmware can partition and enumerate - map -r lists it - but that no
+// filesystem driver can ever read.
+//
+// The read test below is the other half: it is the only place in this
+// application that reads volume data, and it answers "can the firmware read
+// this volume at all", which no register peek can.
+//
+STATIC
+VOID
+ProbeFsStack (
+  IN EFI_HANDLE             Handle,
+  IN EFI_BLOCK_IO_PROTOCOL  *Blk
+  )
+{
+  EFI_DISK_IO_PROTOCOL             *DiskIo;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Sfs;
+  EFI_STATUS                       Status;
+  UINT8                            Buf[512];
+  UINT16                           Magic;
+
+  Status = gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
+  Print (L"  DiskIo: %s", EFI_ERROR (Status) ? L"NO" : L"yes");
+  Status = gBS->HandleProtocol (Handle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Sfs);
+  Print (L", SimpleFileSystem: %s\n", EFI_ERROR (Status) ? L"no" : L"YES");
+
+  if ((Blk->Media == NULL) || (Blk->Media->BlockSize != 512)) {
+    Print (
+      L"  read test: skipped (BlockSize=%u)\n",
+      (Blk->Media != NULL) ? Blk->Media->BlockSize : 0
+      );
+    return;
+  }
+
+  ZeroMem (Buf, sizeof (Buf));
+  Status = Blk->ReadBlocks (Blk, Blk->Media->MediaId, 2, sizeof (Buf), Buf);
+  if (EFI_ERROR (Status)) {
+    Print (L"  read test: LBA 2 FAILED (%r)\n", Status);
+    return;
+  }
+
+  //
+  // An ext4 superblock starts at byte 1024 and its magic (0xEF53) sits at
+  // 0x38 into it, i.e. byte 56 of LBA 2 on a volume with 512-byte blocks.
+  //
+  CopyMem (&Magic, Buf + 56, sizeof (Magic));
+  Print (
+    L"  read test: LBA 2 OK, magic @0x438 = 0x%04x %s\n",
+    Magic,
+    (Magic == 0xEF53) ? L"(ext4 superblock)" : L"(no ext4 superblock here)"
+    );
+}
+
 STATIC
 VOID
 DumpBlockIo (
@@ -138,6 +199,8 @@ DumpBlockIo (
          (UINT64)Blk->Media->LastBlock,
          DivU64x32 (Size, 1024 * 1024),
          Blk->Media->ReadOnly ? "YES" : "NO");
+
+  ProbeFsStack (Handle, Blk);
 }
 
 STATIC
