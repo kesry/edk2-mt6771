@@ -68,6 +68,17 @@ else
     done
 
     if [ -f "$MNT/boot/Image" ]; then
+        # Sparse is a layout problem, not a content problem: mke2fs -d punches
+        # holes for zero runs, the file still reads back correctly, but a driver
+        # without sparse support fails on it. Catch it before the image ships.
+        _size=$(stat -c %s "$MNT/boot/Image")
+        _alloc=$(stat -c %b "$MNT/boot/Image")
+        if [ $((_alloc * 512)) -lt "$_size" ]; then
+            bad "/boot/Image is sparse ($((_alloc * 512)) of $_size bytes allocated) - a driver without sparse support cannot read it"
+        else
+            ok "/boot/Image is dense (all $_size bytes allocated)"
+        fi
+
         exts=$(filefrag -v "$MNT/boot/Image" 2>/dev/null | sed -n 's/^.*: \([0-9][0-9]*\) extents\? found.*$/\1/p' | head -1)
         if [ -z "$exts" ]; then
             bad "cannot count the extents of /boot/Image"

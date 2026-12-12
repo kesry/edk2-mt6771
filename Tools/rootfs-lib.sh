@@ -433,6 +433,31 @@ rfs_pack() {
     if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
         _mnt=$(mktemp -d)
         if mount -o loop "$img" "$_mnt" 2>/dev/null; then
+            #
+            # mke2fs -d punches holes for runs of zero blocks (e2fsprogs 1.47),
+            # whether or not the source file was sparse. A 45 MB kernel contains
+            # a few such runs, so it lands in the image as several extents with
+            # gaps in between - and the content is still correct (verified by
+            # dumping the file back out of the image and comparing md5), but a
+            # filesystem driver that does not implement sparse files trips over
+            # it. Rewriting the file with --sparse=never writes the zeros as real
+            # blocks again, which also removes the gaps.
+            #
+            for _f in "$_mnt/boot/Image" "$_mnt/boot/a3.dtb" "$_mnt/boot/a3-padt00.dtb"; do
+                [ -f "$_f" ] || continue
+                _alloc=$(stat -c %b "$_f")
+                _size=$(stat -c %s "$_f")
+                if [ $((_alloc * 512)) -lt "$_size" ]; then
+                    if cp --sparse=never -f "$_f" "$_f.dense" 2>/dev/null; then
+                        mv -f "$_f.dense" "$_f" && \
+                            rfs_log "wrote $(basename "$_f") densely (mke2fs -d had punched holes)"
+                    else
+                        rm -f "$_f.dense"
+                        rfs_warn "could not de-sparsify $(basename "$_f")"
+                    fi
+                fi
+            done
+
             if ! e4defrag "$_mnt" >/dev/null 2>&1; then
                 rfs_warn "e4defrag reported failures inside the image; large files may stay fragmented"
             fi
