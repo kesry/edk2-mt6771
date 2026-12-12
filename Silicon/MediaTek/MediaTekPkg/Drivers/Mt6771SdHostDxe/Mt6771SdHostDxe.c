@@ -53,17 +53,11 @@
 #include "Mt6771SdHostDxe.h"
 
 //
-// Screen output. One status line per boot is enough to tell "no card", "card
-// identified" and "BlockIo published" apart without a UART, and it is short
-// enough not to scroll the USB diagnostics off the panel. Set to 0 for a build
-// that prints nothing at all.
-//
-#define A3_SD_SCREEN_TRACE    1
-
-//
 // Per-command tracing through DEBUG(). Compiled out in RELEASE builds
 // (MDEPKG_NDEBUG), so it costs nothing in the shipped image but is available
-// the moment somebody builds DEBUG.
+// the moment somebody builds DEBUG. The A3SdLog() lines below are separate from
+// this switch and always compiled in: they are the only diagnostics a RELEASE
+// build has.
 //
 #define A3_SD_VERBOSE         0
 
@@ -98,15 +92,28 @@ STATIC EFI_GUID  gMt6771SdHostDevicePathGuid = {
   0x8f2b1c34, 0x5d7a, 0x4c19, { 0x9e, 0x22, 0x74, 0xb1, 0x0c, 0x3d, 0x55, 0x18 }
 };
 
+//
+// Visible on screen. DEBUG() is compiled out of RELEASE builds (MDEPKG_NDEBUG)
+// and this board has no wired debug port, so ConOut is the only way to see where
+// this driver stopped on a real device. Kept deliberately terse: the screen is
+// the sole debugging channel and it scrolls.
+//
+// The UEFI Shell clears the screen when it starts, so everything printed during
+// BDS would be gone by the time a prompt appears. A3SdHoldScreen() at the end of
+// the entry point is what makes this readable at all: it leaves the text on the
+// panel until a key is pressed, so it can be photographed.
+//
+#define A3_SD_SCREEN_TRACE  1
+
 STATIC
 VOID
-SdPrint (
+A3SdLog (
   IN CONST CHAR16  *Format,
   ...
   )
 {
   VA_LIST  Args;
-  CHAR16   Buffer[160];
+  CHAR16   Line[160];
 
   if (!A3_SD_SCREEN_TRACE) {
     return;
@@ -115,9 +122,94 @@ SdPrint (
     return;
   }
   VA_START (Args, Format);
-  UnicodeVSPrint (Buffer, sizeof (Buffer), Format, Args);
+  UnicodeVSPrint (Line, sizeof (Line), Format, Args);
   VA_END (Args);
-  gST->ConOut->OutputString (gST->ConOut, Buffer);
+  gST->ConOut->OutputString (gST->ConOut, Line);
+}
+
+/**
+  Last thing the driver does: report how many BlockIo handles exist, then park
+  the boot until somebody presses a key.
+
+  Why: this board has no serial console and no scrollback, and the UEFI Shell
+  clears the screen the moment it starts, so output produced during BDS is lost
+  unless BDS waits here. Waiting for a key instead of a fixed delay means the log
+  stays on the panel until it is photographed, however long that takes; the board
+  has volume-up/down/power wired to the console, so any of them releases it.
+  There may be no input device at all this early (gST->ConIn == NULL when the
+  USB keyboard has not bound yet), and in that case it falls back to a fixed
+  pause rather than hanging the firmware forever.
+
+  The handle count is the cheapest end-to-end self check there is: eMMC + eMMC
+  partitions + SD together produce a fixed number, so a screenshot can be
+  compared against a known-good boot of the same firmware.
+
+  Remove this together with the A3SdLog() calls once the card path is known to
+  work: a boot that stops here waits for a human.
+**/
+STATIC
+VOID
+A3SdHoldScreen (
+  VOID
+  )
+{
+  EFI_HANDLE     *Handles;
+  UINTN          Count;
+  UINTN          Index;
+  EFI_INPUT_KEY  Key;
+  EFI_STATUS     Status;
+
+  Handles = NULL;
+  Count   = 0;
+  Status  = gBS->LocateHandleBuffer (
+                   ByProtocol,
+                   &gEfiBlockIoProtocolGuid,
+                   NULL,
+                   &Count,
+                   &Handles
+                   );
+  if (!EFI_ERROR (Status)) {
+    A3SdLog (L"A3 SD: %u BlockIo handle(s) after init\r\n", (UINT32)Count);
+    if (Handles != NULL) {
+      FreePool (Handles);
+    }
+  } else {
+    A3SdLog (L"A3 SD: BlockIo enumeration failed (%r)\r\n", Status);
+  }
+
+  A3SdLog (L"A3 SD: --- press any key to continue ---\r\n");
+
+  if ((gST != NULL) && (gST->ConIn != NULL) &&
+      (gST->ConIn->WaitForKey != NULL))
+  {
+    for (;;) {
+      Index  = 0;
+      Status = gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &Index);
+      if (EFI_ERROR (Status)) {
+        break;
+      }
+      Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+      if (!EFI_ERROR (Status)) {
+        break;
+      }
+    }
+  } else {
+    //
+    // No keyboard yet. ConsoleSplitter only publishes ConIn once a text input
+    // device shows up, and on this board that is the USB keyboard driver, which
+    // may not have bound yet when this driver's Depex (SimpleTextOut) resolves.
+    // Fall back to a fixed pause so the log is still on the panel long enough to
+    // photograph, instead of vanishing at once.
+    //
+    A3SdLog (L"A3 SD: no console input, holding 10s instead\r\n");
+    gBS->Stall (10 * 1000 * 1000);
+  }
+
+  //
+  // Small settle so the keystroke that released this wait is not handed to
+  // whatever runs next (the Shell) as a stray command.
+  //
+  gBS->Stall (200 * 1000);
 }
 
 //
@@ -914,7 +1006,7 @@ SdPmicUngateVmch (
                   );
   if (EFI_ERROR (Status) || (Pwrap == NULL)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: PMIC wrapper not available %r\n", Status));
-    SdPrint (L"A3 SD: PMIC wrapper missing - VMCH gate left closed\r\n");
+    A3SdLog (L"A3 SD: PMIC wrapper missing (%r) - VMCH gate left closed\r\n", Status);
     return Status;
   }
 
@@ -988,6 +1080,13 @@ SdPmicUngateVmch (
     "Mt6771Sd: VMCH_SD_CFG after ungate 0x%04x\n",
     SdCfg
     ));
+
+  //
+  // Screen copy of the same state: bit0 clear in 0x1d70 is the difference
+  // between "slot has power" and "no card will ever answer" (docs/sdcard.md
+  // layer 7).
+  //
+  A3SdLog (L"A3 SD: VMCH gate cleared (0x1d70 -> 0x%04x)\r\n", (UINT32)SdCfg);
 
   return EFI_SUCCESS;
 }
@@ -1120,12 +1219,19 @@ SdProbeCardPresent (
     Status = SdSendCmd (55, 0, SD_RESP_R1, 0, FALSE);
     if (!EFI_ERROR (Status)) {
       mSd.CmdTimeoutUs = MT6771_CMD_WAIT_TIMEOUT_US;
+      //
+      // The one line that separates "empty slot / no power" from "card is
+      // there": CMD55 is the cheapest command every SD card answers, so this is
+      // the earliest proof that the pad, the clock and VMCH all work.
+      //
+      A3SdLog (L"A3 SD: card detect = 1 (CMD55 answered)\r\n");
       return TRUE;
     }
     SdResetHardware ();
     MicroSecondDelay (20000);
   }
   mSd.CmdTimeoutUs = MT6771_CMD_WAIT_TIMEOUT_US;
+  A3SdLog (L"A3 SD: card detect = 0 (no CMD55 response)\r\n");
   return FALSE;
 }
 
@@ -1169,6 +1275,7 @@ SdCardIdentify (
   Status = SdSendCmd (0, 0, SD_RESP_NONE, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD0 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD0 failed (%r)\r\n", Status);
     return Status;
   }
   MicroSecondDelay (2000);
@@ -1185,6 +1292,7 @@ SdCardIdentify (
         "Mt6771Sd: CMD8 echoed 0x%08x, voltage not supported\n",
         mSd.Response[0]
         ));
+      A3SdLog (L"A3 SD: CMD8 echo=0x%08x, no voltage match\r\n", mSd.Response[0]);
       return EFI_UNSUPPORTED;
     }
     IsV2 = TRUE;
@@ -1195,6 +1303,17 @@ SdCardIdentify (
     //
     DEBUG ((DEBUG_INFO, "Mt6771Sd: CMD8 -> %r (assuming v1.x card)\n", Status));
   }
+
+  //
+  // One line for the whole idle/probe phase: CMD55 already answered (otherwise
+  // SdProbeCardPresent would have bailed out), CMD0 reset the card and CMD8
+  // tells v2.0 from v1.x. A failing Status here is the normal v1.x path.
+  //
+  A3SdLog (
+    L"A3 SD: CMD0 ok, CMD55 ok, CMD8 (%r), v2=%u\r\n",
+    Status,
+    (UINT32)IsV2
+    );
 
   //
   // 3. ACMD41: wait for the card to leave its power-up busy state.
@@ -1215,6 +1334,7 @@ SdCardIdentify (
                );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "Mt6771Sd: ACMD41 failed %r\n", Status));
+      A3SdLog (L"A3 SD: ACMD41 failed (%r)\r\n", Status);
       return Status;
     }
     Ocr = mSd.Response[0];
@@ -1223,6 +1343,7 @@ SdCardIdentify (
     }
     if (--Retry == 0) {
       DEBUG ((DEBUG_INFO, "Mt6771Sd: card never powered up, OCR=0x%08x\n", Ocr));
+      A3SdLog (L"A3 SD: ACMD41 never powered up, ocr=0x%08x\r\n", Ocr);
       return EFI_TIMEOUT;
     }
     MicroSecondDelay (10000);
@@ -1235,6 +1356,10 @@ SdCardIdentify (
     Ocr,
     (UINT32)mSd.HighCapacity
     ));
+  //
+  // Bit31 set is the card saying "ready"; bit30 (CCS) is "high capacity".
+  //
+  A3SdLog (L"A3 SD: ACMD41 ocr=0x%08x\r\n", Ocr);
 
   //
   // 4. ALL_SEND_CID (R2): every card answers, needed to put the card in the
@@ -1243,6 +1368,7 @@ SdCardIdentify (
   Status = SdSendCmd (2, 0, SD_RESP_R2, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD2 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD2 (CID) failed (%r)\r\n", Status);
     return Status;
   }
 
@@ -1252,11 +1378,13 @@ SdCardIdentify (
   Status = SdSendCmd (3, 0, SD_RESP_R1, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD3 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD3 (RCA) failed (%r)\r\n", Status);
     return Status;
   }
   mSd.Rca = (mSd.Response[0] >> 16) & 0xFFFFu;
   if (mSd.Rca == 0) {
     DEBUG ((DEBUG_INFO, "Mt6771Sd: CMD3 returned RCA 0\n"));
+    A3SdLog (L"A3 SD: CMD3 returned RCA 0\r\n");
     return EFI_DEVICE_ERROR;
   }
 
@@ -1266,12 +1394,23 @@ SdCardIdentify (
   Status = SdSendCmd (9, mSd.Rca << 16, SD_RESP_R2, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD9 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD9 (CSD) failed (%r)\r\n", Status);
     return Status;
   }
   Status = SdParseCsd ();
   if (EFI_ERROR (Status)) {
+    A3SdLog (L"A3 SD: CSD unusable (%r)\r\n", Status);
     return Status;
   }
+
+  //
+  // Reaching this line proves the whole identification sequence worked: CID
+  // (CMD2), RCA (CMD3), CSD (CMD9) and its capacity fields.
+  //
+  A3SdLog (
+    L"A3 SD: cid ok csd ok, capacity=%u blocks\r\n",
+    (UINT32)mSd.SectorCount
+    );
 
   //
   // 7. SELECT_CARD (R1b): moves the card from standby to transfer state; the
@@ -1280,6 +1419,7 @@ SdCardIdentify (
   Status = SdSendCmd (7, mSd.Rca << 16, SD_RESP_R1B, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD7 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD7 (select) failed (%r)\r\n", Status);
     return Status;
   }
 
@@ -1289,6 +1429,7 @@ SdCardIdentify (
   Status = SdSendCmd (16, MT6771_SD_BLOCK_SIZE, SD_RESP_R1, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD16 failed %r\n", Status));
+    A3SdLog (L"A3 SD: CMD16 (blocklen) failed (%r)\r\n", Status);
     return Status;
   }
 
@@ -1486,14 +1627,21 @@ SdSelectBusTiming (
         Ladder[Step].Width,
         Status
         ));
+      A3SdLog (L"A3 SD: bus %u-bit ACMD6 failed (%r)\r\n", Ladder[Step].Width, Status);
       goto Next;
     }
     Status = SdSetBusWidth (Ladder[Step].Width);
     if (EFI_ERROR (Status)) {
+      A3SdLog (
+        L"A3 SD: host bus %u-bit setup failed (%r)\r\n",
+        Ladder[Step].Width,
+        Status
+        );
       goto Next;
     }
     Status = SdSetClock (Ladder[Step].Hz);
     if (EFI_ERROR (Status)) {
+      A3SdLog (L"A3 SD: clock %u Hz failed (%r)\r\n", Ladder[Step].Hz, Status);
       goto Next;
     }
 
@@ -1506,6 +1654,12 @@ SdSelectBusTiming (
         mSd.BusWidth,
         mSd.SclkHz
         ));
+      A3SdLog (
+        L"A3 SD: bus %u-bit %u Hz (%r)\r\n",
+        mSd.BusWidth,
+        mSd.SclkHz,
+        EFI_SUCCESS
+        );
       return EFI_SUCCESS;
     }
 
@@ -1516,6 +1670,12 @@ SdSelectBusTiming (
       Ladder[Step].Hz,
       Status
       ));
+    A3SdLog (
+      L"A3 SD: bus %u-bit %u Hz data path failed (%r), stepping down\r\n",
+      Ladder[Step].Width,
+      Ladder[Step].Hz,
+      Status
+      );
 
   Next:
     //
@@ -1821,6 +1981,7 @@ SdPublishBlockIo (
                   );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: BlockIo install failed %r\n", Status));
+    A3SdLog (L"A3 SD: BlockIo install failed (%r)\r\n", Status);
     FreePool (Dp);
     return Status;
   }
@@ -1828,11 +1989,11 @@ SdPublishBlockIo (
   mSd.CardReady = TRUE;
 
   SizeMb = RShiftU64 (mSd.SectorCount, 11); /* sectors * 512 / 1 MiB */
-  SdPrint (
-    L"A3 SD: MSDC1 BlockIo up, %u-bit %u Hz, last=%u (%u MB)%s\r\n",
+  A3SdLog (
+    L"A3 SD: BlockIo published, last=%u, %u-bit %u Hz, %u MB%s\r\n",
+    (UINT32)mSdBlkMedia.LastBlock,
     mSd.BusWidth,
     mSd.SclkHz,
-    (UINT32)mSdBlkMedia.LastBlock,
     (UINT32)SizeMb,
     mSd.WriteProtected ? L", write protected" : L""
     );
@@ -1881,6 +2042,11 @@ SdHostInit (
   mSd.BusWidth      = 1;
 
   if ((mSd.MsdcBase == 0) || (mSd.SourceClockHz == 0)) {
+    A3SdLog (
+      L"A3 SD: bad PCD (base=0x%08x clk=%u)\r\n",
+      (UINT32)mSd.MsdcBase,
+      mSd.SourceClockHz
+      );
     return EFI_INVALID_PARAMETER;
   }
 
@@ -1900,6 +2066,16 @@ SdHostInit (
     "Mt6771Sd: INFRA1 CG sta=0x%08x (msdc1 b4, sck b16 expected set)\n",
     MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA)
     ));
+
+  //
+  // Screen copy: MSDC1 CG (bit4) and SCK CG (bit16) must both be set in
+  // INFRA_AO 0x10001094, otherwise the controller runs with no clock and every
+  // command times out for a reason that has nothing to do with the card.
+  //
+  A3SdLog (
+    L"A3 SD: clocks on (STA1=0x%08x)\r\n",
+    MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA)
+    );
 
   DEBUG ((
     DEBUG_INFO,
@@ -1999,16 +2175,25 @@ Mt6771SdHostDxeInitialize (
   EFI_STATUS  Status;
 
   //
+  // Absolute proof that the driver was dispatched at all. This must stay the
+  // first statement: if this line never appears on screen, the Depex did not
+  // resolve (or the FV/handle is not there) and nothing below this point ran.
+  //
+  A3SdLog (L"A3 SD: driver entry\r\n");
+
+  //
   // Everything below is best-effort: this driver must never be able to stop the
   // firmware from reaching the eMMC boot path, so every failure is logged and
   // swallowed. A phone with no card in the slot boots exactly as before.
   //
+  A3SdLog (L"A3 SD: init start\r\n");
   ZeroMem (&mSd, sizeof (mSd));
   mSdPioFails = 0;
 
   Status = SdPmicUngateVmch ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: VMCH ungate failed %r (card will not answer)\n", Status));
+    A3SdLog (L"A3 SD: VMCH ungate failed (%r)\r\n", Status);
   }
 
   //
@@ -2021,7 +2206,8 @@ Mt6771SdHostDxeInitialize (
   Status = SdHostInit ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: MSDC1 init failed %r\n", Status));
-    SdPrint (L"A3 SD: MSDC1 init failed (%r), no BlockIo\r\n", Status);
+    A3SdLog (L"A3 SD: MSDC1 init failed (%r), no BlockIo\r\n", Status);
+    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
@@ -2030,28 +2216,34 @@ Mt6771SdHostDxeInitialize (
     // No card (or no power). Say so once and leave the firmware alone.
     //
     DEBUG ((DEBUG_INFO, "Mt6771Sd: no card answered on MSDC1\n"));
-    SdPrint (L"A3 SD: no card on MSDC1\r\n");
+    A3SdLog (L"A3 SD: no card on MSDC1\r\n");
+    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
+  A3SdLog (L"A3 SD: identifying\r\n");
   Status = SdCardIdentify ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: card identification failed %r\n", Status));
-    SdPrint (L"A3 SD: identification failed (%r)\r\n", Status);
+    A3SdLog (L"A3 SD: identification failed (%r)\r\n", Status);
+    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
   Status = SdSelectBusTiming (mSd.FourBitOk);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: no working bus timing, not publishing BlockIo\n"));
-    SdPrint (L"A3 SD: data path unusable, no BlockIo\r\n");
+    A3SdLog (L"A3 SD: data path unusable, no BlockIo\r\n");
+    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
   Status = SdPublishBlockIo ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: publish failed %r\n", Status));
+    A3SdLog (L"A3 SD: BlockIo publish failed (%r)\r\n", Status);
   }
 
+  A3SdHoldScreen ();
   return EFI_SUCCESS;
 }
