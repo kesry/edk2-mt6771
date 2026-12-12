@@ -334,34 +334,67 @@ CSD 位定义：`CSD_STRUCTURE[127:126]`、v1 的 `C_SIZE[73:62]`/`C_SIZE_MULT[4
 
 ### 怎么验证 UEFI 侧真的看到卡了
 
-1. 屏幕第一眼：驱动在识别成功/失败时各打一行，例如
-   `A3 SD: MSDC1 BlockIo up, 4-bit 25000000 Hz, last=636703 (311 MB)`；
-   空槽是 `A3 SD: no card on MSDC1`。
-   （这行可能被 BDS 清屏，所以最终还是以下面两步为准。）
-2. 进固件自带的 UEFI Shell（`a3.fdf:229`）：
-   ```
-   Shell> map -r
-   fs0: ...
-   blk0: VenHw(4bb9b3e8-5f66-49c9-9a51-67a2038e5c21)     # eMMC
-   blk1: VenHw(8f2b1c34-5d7a-4c19-9e22-74b10c3d5518)    # TF 卡
-   ```
-   `blk1` 出现 = 控制器 → 卡 → BlockIo 全通。
-3. 更细的信息：跑固件里的 `A3EmmcInfo.efi`，它枚举**所有** BlockIo 句柄，
-   并对整盘句柄打印 GPT 和 MBR 分区表（MBR 打印是给这张卡加的）：
-   ```
-   A3EmmcInfo: 1 BlockIo handle(s)      # 只有 eMMC 时
-   A3EmmcInfo: 3 BlockIo handle(s)      # eMMC + 卡整盘 + 卡的分区
-   ...
-   [2]
-     BlockIo: BlockSize=512 LastBlock=636702 Size=310MB RO=NO DP=VenHw(8f2b1c34-...)
-     MBR: disk signature 7b910df3, primary entries:
-       [1] type=83 start=2048 sectors=634368
-   ```
-   分区句柄出现（`LogicalPartition=TRUE`）说明 `PartitionDxe` 认出了卡上的
-   MBR 分区表；MBR 那几行说明卡片数据真的读得出来（ext4 分区固件不挂载，
-   所以 FAT 路径不会打印任何东西，这是正常的）。
-4. eMMC 未被影响的证据：上面两步里 eMMC 那条（`blk0` / fnOS 启动）必须和
-   刷这个固件之前完全一样。
+屏幕是这块板唯一的输出，而它有两层"清屏"：BDS 打印的东西在 UEFI Shell 启动的
+瞬间被 `cls` 掉，Shell 里又每条命令（尤其 `map -r`）再清一次。所以读数有两条
+互相独立的通道，一次刷机可以对着这两处看：
+
+**通道 1：探针驱动自己周期性重播（`A3_SD_PROBE_ONLY=1` 时）**
+
+驱动入口不阻塞、不等按键、不 Stall（早期版本用 5 秒 Stall 和等按键，都让机器
+黑着等，被否掉了），只挂一个 1 秒周期定时器，重播 30 次后自己删除：
+
+```
+A3 SD: probe build reached - driver dispatched
+A3 SD: probe build returning (summary every 1s, 30x)
+A3 SD: [reprint 1/30] BlockIo=3
+A3 SD:   eMMC    VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C) x3
+A3 SD:   microSD VenHw(8F2B1C34-5D7A-4C19-9E22-74B10C3D5518) x1
+```
+
+判读（三选一，都有明确含义）：
+
+| 看到什么 | 结论 |
+|---|---|
+| 连 `A3 SD:` 一行都没有 | 模块根本没 dispatch（FV 里没有，或 Depex 没满足）|
+| 有 `[reprint n/30]`，但提示 `probe entry ran, but no SD BlockIo was published` | 跑了，但没发布 BlockIo（探针版本来就不发布，这是预期的）|
+| `microSD VenHw(8F2B1C34-…)` 出现 | 驱动发布了 BlockIo，控制器→卡→BlockIo 全通 |
+
+每次重播都**重新枚举** BlockIo 句柄，不是缓存第一次的结果，所以"晚发布"也能反映
+出来；回调里不做任何 MMIO，不会扰动控制器。
+
+**通道 2：Shell 启动后自动跑的 `A3EmmcInfo.efi`**
+
+`Platform/OPPO/A3Pkg/startup.nsh`（编进固件 FV，由 `FvSimpleFileSystemDxe` 暴露给
+Shell）在提示符出现后自动执行 ESP 根目录的 `A3EmmcInfo.efi`
+（`Tools/mkesp.sh` 安装，`A3_TOOLS_DIR` 提供构建产物）：
+
+```
+A3EmmcInfo: N BlockIo handle(s)
+
+[0] VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C)  <- eMMC (MSDC0)
+  host: eMMC (MSDC0)
+  BlockIo: BlockSize=512 LastBlock=... Size=...MB RO=NO
+  GPT: ...
+
+[1] VenHw(8F2B1C34-5D7A-4C19-9E22-74B10C3D5518)  <- microSD (MSDC1)
+  host: microSD (MSDC1)
+  BlockIo: BlockSize=512 LastBlock=636702 Size=310MB RO=NO
+  MBR: disk signature 7b910df3, primary entries:
+    [1] type=83 start=2048 sectors=634368
+
+A3EmmcInfo: eMMC handles=1, microSD handles=1
+A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo
+```
+
+最后两行就是结论：`microSD handles=0` / `no 8F2B1C34 node` = 没发布 BlockIo。
+分区句柄出现（`LogicalPartition=TRUE`）说明 `PartitionDxe` 认出了卡上的 MBR 分区
+表；MBR 那几行说明卡片数据真的读得出来（ext4 分区固件不挂载，所以 FAT 路径不会
+打印任何东西，这是正常的）。
+
+**别的方式**：Shell 里手工 `map -r`，`blk0:` = eMMC、`blk1:` = TF 卡（`VenHw(8f2b1c34-…)`）；
+或者手工再跑一次 `A3EmmcInfo`。
+
+**eMMC 未被影响的证据**：上面两条通道里 eMMC 那几行必须和刷这个固件之前完全一样。
 
 ### UEFI 侧的已知未验证项
 

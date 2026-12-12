@@ -41,12 +41,14 @@
 #   REFIND_OUT         where to put it (default: <dir of $OUT>/esp-refind.img)
 #   REFIND_EFI         rEFInd binary (default Tools/prebuilt/refind/refind_aa64.efi)
 #   REFIND_DRIVERS     dir of drivers_aa64 files (default the fetched ones)
-#   A3_TOOLS_DIR       dir holding A3Reboot.efi and A3Shutdown.efi, the two power
-#                      applications that become rEFInd menu entries 5/6.  Built
-#                      by ./build.sh (a3.dsc [Components]), deliberately not in
-#                      the firmware volume (a3.fdf), so they have to be handed in.
-#                      Required for REFIND=1 - Tools/mkesp.sh refuses to write a
-#                      menu entry whose loader is missing.  See docs/refind.md 3.2.
+#   A3_TOOLS_DIR       dir holding A3Reboot.efi, A3Shutdown.efi and
+#                      A3EmmcInfo.efi.  The first two become rEFInd menu entries
+#                      5/6 (required for REFIND=1); A3EmmcInfo.efi goes to the
+#                      ESP root in *both* variants because startup.nsh runs it.
+#                      Built by ./build.sh (a3.dsc [Components]), deliberately not
+#                      files in the firmware volume (a3.fdf), so they have to be
+#                      handed in.  Tools/mkesp.sh refuses to write a menu entry
+#                      whose loader is missing.  See docs/refind.md 3.2.
 #   REFIND_DEFAULT, REFIND_TIMEOUT   see Tools/mkesp.sh
 set -eu
 

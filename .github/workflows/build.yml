@@ -367,16 +367,19 @@ jobs:
           cp -v Build/boot-uefi-otg.img out/
           cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-otg.fd 2>/dev/null || true
 
-          # The restart / shut down EFI applications. They are in a3.dsc
-          # [Components] but deliberately NOT in a3.fdf, so they exist only in the
-          # build tree and this is the only place they can be picked up from.
+          # The restart / shut down applications, and A3EmmcInfo. They are in
+          # a3.dsc [Components] but deliberately NOT as files in a3.fdf (A3EmmcInfo
+          # is an FV *module*, which the Shell cannot execute), so they exist only
+          # in the build tree and this is the only place they can be picked up
+          # from. The esp job puts them on the ESP: the first two as rEFInd menu
+          # entries (docs/refind.md 3.2), A3EmmcInfo at the root because
+          # startup.nsh runs it (Platform/OPPO/A3Pkg/startup.nsh).
           # Path shape: Build/<platform>/<target>_<toolchain>/<arch>/<pkg>/
           # Applications/<App>/<App>/DEBUG/<App>.efi - but the trailing components
           # are the build system's business (the last one is literally "DEBUG" even
           # in a RELEASE build), so find them by name and fail loudly instead of
-          # guessing a path that would silently copy nothing. The esp job puts
-          # these into the ESP for the rEFInd menu; see docs/refind.md 3.2.
-          for app in A3Reboot A3Shutdown; do
+          # guessing a path that would silently copy nothing.
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
             efi=$(find Build/a3 -type f -name "$app.efi" | head -1)
             if [ -z "$efi" ]; then
               echo "::error::$app.efi was not built - is MediaTekPkg/Applications/$app/$app.inf still in a3.dsc [Components]?"
@@ -559,14 +562,16 @@ jobs:
     # its rollback entry, not the one this run builds, so those two still run in
     # parallel.
     #
-    # It does need `build` now, and only for two ~4 KiB files: the restart and
-    # shut down EFI applications (Silicon/MediaTek/MediaTekPkg/Applications/
-    # A3Reboot|A3Shutdown). They are rEFInd menu entries - the volume keys cannot
-    # reach rEFInd's second-row tool icons, so reboot/power off only exist as
-    # ordinary entries - and they are built by a3.dsc but kept out of a3.fdf, so
-    # the *only* copy of each .efi is in that job's build tree. The alternative,
+    # It does need `build` now, and only for three tiny files from
+    # Silicon/MediaTek/MediaTekPkg/Applications: A3Reboot.efi, A3Shutdown.efi and
+    # A3EmmcInfo.efi. The first two are rEFInd menu entries - the volume keys
+    # cannot reach rEFInd's second-row tool icons, so reboot/power off only exist
+    # as ordinary entries; the third is what startup.nsh runs to report the BlockIo
+    # list after the Shell has cleared the screen. All three are built by a3.dsc
+    # and kept out of a3.fdf (A3EmmcInfo is an FV module, which the Shell cannot
+    # execute), so the *only* copies are in that job's build tree. The alternative,
     # re-running ./build.sh (stuart setup + BaseTools + clang cross toolchain) in
-    # this job just to produce two tiny applications, costs more than it saves.
+    # this job just to produce three tiny applications, costs more than it saves.
     needs: build
     env:
       # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
@@ -591,21 +596,25 @@ jobs:
       # only exist as build output. Fetched first, before apt and the Debian ISO,
       # so a missing artifact fails in seconds instead of after twenty minutes of
       # downloads - this is the step that ties the two jobs together.
-      - name: Fetch the restart/shutdown EFI applications from the build job
+      - name: Fetch the A3 applications from the build job
         uses: actions/download-artifact@v4
         with:
           name: mt6771-uefi-${{ github.run_number }}
           path: uefi-build
 
-      - name: Stage the two power applications for mkesp.sh
+      - name: Stage the A3 applications for mkesp.sh
         id: power
         run: |
           set -euo pipefail
           # The artifact holds out/*.efi at its top level; find them by name
           # rather than assuming a layout, because the artifact also carries the
           # firmware .fd and the linker .map tree.
+          #
+          # A3Reboot/A3Shutdown become rEFInd menu entries 5/6; A3EmmcInfo goes to
+          # the ESP root because startup.nsh runs it after the Shell clears the
+          # screen. mkesp.sh refuses to build without any of the three.
           mkdir -p power-efi
-          for app in A3Reboot A3Shutdown; do
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
             src=$(find uefi-build -type f -name "$app.efi" | head -1)
             if [ -z "$src" ]; then
               echo "::error::$app.efi is not in the mt6771-uefi artifact - check the build job's 'Stash OTG artifacts' step"
@@ -616,8 +625,10 @@ jobs:
           ls -l power-efi/
           # Part of the ESP cache key below: the image embeds these exact bytes,
           # so rebuilding them must produce a new key - otherwise the cache hands
-          # back an image built with the previous applications inside.
-          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          # back an image built with the previous applications inside. A3EmmcInfo
+          # is in the digest for the same reason: a changed report must not be
+          # served from a cached ESP.
+          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi power-efi/A3EmmcInfo.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Install ESP tools
         run: |
@@ -695,9 +706,9 @@ jobs:
       # The key also covers the rEFInd inputs: without them a cached
       # esp-refind.img from before the change would be restored and rEFInd
       # would silently not be in it (this project has been bitten twice).
-      # steps.power.outputs.sha covers the two EFI applications copied into
-      # \EFI\tools: they are build products of another job, so no source glob
-      # here can see them - their bytes have to be in the key themselves.
+      # steps.power.outputs.sha covers the applications copied into \EFI\tools
+      # and /A3EmmcInfo.efi: they are build products of another job, so no source
+      # glob here can see them - their bytes have to be in the key themselves.
       - name: Restore built ESP cache
         id: espcache
         uses: actions/cache@v4

@@ -117,6 +117,16 @@ STATIC EFI_GUID  gMt6771SdHostDevicePathGuid = {
 };
 
 //
+// The eMMC driver's vendor node (Mt6771MmcHostDxe.c: gMt6771EmmcHostDevicePathGuid).
+// Duplicated here on purpose, for the probe's screen summary only: it lets one
+// screenshot say "eMMC published, microSD did not" without looking at two lines
+// of output from two different modules.
+//
+STATIC EFI_GUID  gA3EmmcDevicePathGuid = {
+  0x4bb9b3e8, 0x5f66, 0x49c9, { 0x9a, 0x51, 0x67, 0xa2, 0x03, 0x8e, 0x5c, 0x21 }
+};
+
+//
 // Visible on screen. DEBUG() is compiled out of RELEASE builds (MDEPKG_NDEBUG)
 // and this board has no wired debug port, so ConOut is the only way to see where
 // this driver stopped on a real device. Kept deliberately terse: the screen is
@@ -2283,6 +2293,151 @@ A3SdFullInitialize (
   return EFI_SUCCESS;
 }
 
+#if A3_SD_PROBE_ONLY
+//
+// Periodic screen reprint - probe build only.
+//
+// A single print is wasted work: BDS carries on immediately, the UEFI Shell
+// clears the screen the moment it starts, and every command the user types
+// ("map -r" above all) wipes it again. That is why the earlier attempts held the
+// boot still instead (a 5 s Stall, then a wait-for-key) - and a boot that stays
+// dark waiting for a human is far worse than a log line nobody can read (#1165
+// was exactly that mistake, on a phone with no visible panel).
+//
+// So rather than block, reprint: one EVT_TIMER at TPL_CALLBACK, once a second,
+// thirty times, then the event deletes itself. Nothing waits, the budget is
+// fixed, and whatever the screen was used for, the summary is back within a
+// second. The callback does no MMIO at all - it only walks the BlockIo handle
+// list, so it cannot disturb a controller another driver owns.
+//
+// It re-enumerates on every pass instead of caching the first answer, so that a
+// BlockIo published late still shows up, and so that the reader can tell "the
+// driver ran and published nothing" from "the driver never ran" (the latter has
+// no reprint at all).
+//
+#define A3_SD_REPRINT_PERIOD  1000000u   // 1 s (EFI timer unit = 100 ns)
+#define A3_SD_REPRINT_MAX     30u        // then the event deletes itself
+
+STATIC EFI_EVENT  mSdReprintEvent = NULL;
+STATIC UINTN      mSdReprints     = 0;
+
+/**
+  Count the BlockIo handles, and how many of them sit behind one of the two
+  known host drivers' vendor device path nodes.
+
+  Partitions count too - a partitioned eMMC yields one handle per partition,
+  all carrying the same node - so the numbers are "handles", not "disks", and
+  the caller prints them as such.
+**/
+STATIC
+VOID
+A3SdCountBlockIo (
+  OUT UINTN  *Total  OPTIONAL,
+  OUT UINTN  *Emmc   OPTIONAL,
+  OUT UINTN  *Sd     OPTIONAL
+  )
+{
+  EFI_HANDLE  *Handles;
+  UINTN        Count;
+  UINTN        Index;
+  UINTN        EmmcCount;
+  UINTN        SdCount;
+
+  Handles   = NULL;
+  Count     = 0;
+  EmmcCount = 0;
+  SdCount   = 0;
+
+  if (!EFI_ERROR (gBS->LocateHandleBuffer (
+                        ByProtocol,
+                        &gEfiBlockIoProtocolGuid,
+                        NULL,
+                        &Count,
+                        &Handles
+                        )))
+  {
+    for (Index = 0; Index < Count; Index++) {
+      CONST EFI_DEVICE_PATH_PROTOCOL  *Node;
+
+      Node = DevicePathFromHandle (Handles[Index]);
+      for ( ; (Node != NULL) && !IsDevicePathEnd (Node);
+              Node = NextDevicePathNode (Node))
+      {
+        CONST VENDOR_DEVICE_PATH  *Ven;
+
+        if ((DevicePathType (Node) != HARDWARE_DEVICE_PATH) ||
+            (DevicePathSubType (Node) != HW_VENDOR_DP))
+        {
+          continue;
+        }
+        Ven = (CONST VENDOR_DEVICE_PATH *)Node;
+        if (CompareGuid (&Ven->Guid, &gA3EmmcDevicePathGuid)) {
+          EmmcCount++;
+          break;
+        }
+        if (CompareGuid (&Ven->Guid, &gMt6771SdHostDevicePathGuid)) {
+          SdCount++;
+          break;
+        }
+      }
+    }
+    if (Handles != NULL) {
+      FreePool (Handles);
+    }
+  }
+
+  if (Total != NULL) {
+    *Total = Count;
+  }
+  if (Emmc != NULL) {
+    *Emmc = EmmcCount;
+  }
+  if (Sd != NULL) {
+    *Sd = SdCount;
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+A3SdReprint (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  UINTN  Total;
+  UINTN  Emmc;
+  UINTN  Sd;
+
+  if (++mSdReprints > A3_SD_REPRINT_MAX) {
+    gBS->SetTimer (Event, TimerCancel, 0);
+    gBS->CloseEvent (Event);
+    mSdReprintEvent = NULL;
+    return;
+  }
+
+  Total = 0;
+  Emmc  = 0;
+  Sd    = 0;
+  A3SdCountBlockIo (&Total, &Emmc, &Sd);
+
+  A3SdLog (L"A3 SD: [reprint %u/%u] BlockIo=%u\r\n",
+           (UINT32)mSdReprints, (UINT32)A3_SD_REPRINT_MAX, (UINT32)Total);
+  if (Emmc != 0) {
+    A3SdLog (L"A3 SD:   eMMC    VenHw(%g) x%u\r\n",
+             &gA3EmmcDevicePathGuid, (UINT32)Emmc);
+  }
+  if (Sd != 0) {
+    A3SdLog (L"A3 SD:   microSD VenHw(%g) x%u\r\n",
+             &gMt6771SdHostDevicePathGuid, (UINT32)Sd);
+  } else {
+    A3SdLog (L"A3 SD: probe entry ran, but no SD BlockIo was published\r\n");
+    A3SdLog (L"A3 SD: (this line reprints every second for 30s)\r\n");
+  }
+}
+
+#endif
+
 EFI_STATUS
 EFIAPI
 Mt6771SdHostDxeInitialize (
@@ -2300,76 +2455,41 @@ Mt6771SdHostDxeInitialize (
   // ConOut here would turn the diagnostic into a crash.
   //
 #if A3_SD_PROBE_ONLY
+  //
+  // Immediate proof that the module dispatched, then arm the reprint timer.
+  // Neither of the two blocks: a boot must never wait on a log line. The timer
+  // is what survives the Shell's clear-screen, see A3_SD_REPRINT_PERIOD above.
+  //
+  // Reading the outcome from the screen:
+  //   no "A3 SD:" line at all, ever     -> this module did not dispatch;
+  //   "[reprint n/30] BlockIo=.." plus
+  //   "no SD BlockIo was published"     -> it dispatched and published nothing;
+  //   the "microSD VenHw(8F2B1C34-...)" line -> it published a BlockIo.
+  //
   if ((gST != NULL) && (gST->ConOut != NULL)) {
     gST->ConOut->OutputString (
                    gST->ConOut,
                    L"A3 SD: probe build reached - driver dispatched\r\n"
                    );
-
-    //
-    // Wait for a key instead of for a fixed delay: the UEFI Shell clears the
-    // screen the moment it starts, so a five-second window is easy to miss on a
-    // panel that can only be photographed. The board's volume and power keys
-    // both reach the console through KeypadDxe, so any of them releases this.
-    //
-    // The wait is capped at 60 s, never unbounded: an unattended boot must keep
-    // moving. gBS->WaitForEvent() has no timeout of its own, so a periodic timer
-    // joins the event array - index 0 is the key, index 1 is "another 100 ms
-    // have gone by".
-    //
     gST->ConOut->OutputString (
                    gST->ConOut,
-                   L"A3 SD: press any key, or wait 60s, to continue\r\n"
+                   L"A3 SD: probe build returning (summary every 1s, 30x)\r\n"
                    );
+  }
 
-    if ((gST->ConIn != NULL) && (gST->ConIn->WaitForKey != NULL)) {
-      EFI_EVENT  Timer;
-      UINTN      Tick;
-
-      Timer = NULL;
-      if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Timer))) {
-        gBS->SetTimer (Timer, TimerPeriodic, 1000000u);   // 100 ms per tick
-        for (Tick = 0; Tick < 600; Tick++) {              // 600 * 100 ms = 60 s
-          EFI_EVENT      Events[2];
-          UINTN          Index;
-          EFI_INPUT_KEY  Key;
-
-          Events[0] = gST->ConIn->WaitForKey;
-          Events[1] = Timer;
-          Index     = 0;
-          if (!EFI_ERROR (gBS->WaitForEvent (2, Events, &Index)) && (Index == 0)) {
-            //
-            // Only a real keystroke ends the wait: a signalled WaitForKey whose
-            // ReadKeyStroke returns EFI_NOT_READY is not a reason to continue
-            // early, it just means the next tick is due.
-            //
-            if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
-              break;
-            }
-          }
-        }
-        gBS->CloseEvent (Timer);
-      } else {
-        //
-        // No timer event means no way to bound WaitForEvent(), so fall back to a
-        // short fixed pause rather than a wait that could never end.
-        //
-        gBS->Stall (10 * 1000 * 1000);
-      }
+  if (mSdReprintEvent == NULL) {
+    if (!EFI_ERROR (gBS->CreateEvent (
+                      EVT_TIMER | EVT_NOTIFY_SIGNAL,
+                      TPL_CALLBACK,
+                      A3SdReprint,
+                      NULL,
+                      &mSdReprintEvent
+                      )))
+    {
+      gBS->SetTimer (mSdReprintEvent, TimerPeriodic, A3_SD_REPRINT_PERIOD);
     } else {
-      //
-      // No console input at all yet (ConSplitter has published no text input
-      // device). Fall back to the same bounded pause, so the two lines are still
-      // readable instead of vanishing at once.
-      //
-      gBS->Stall (60 * 1000 * 1000);
+      mSdReprintEvent = NULL;
     }
-
-    gST->ConOut->OutputString (
-                   gST->ConOut,
-                   L"A3 SD: probe build returning, boot should continue\r\n"
-                   );
-    gBS->Stall (200 * 1000);
   }
 
   //
