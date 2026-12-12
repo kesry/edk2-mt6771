@@ -36,6 +36,13 @@
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiLoadedImageProtocolGuid
+  #
+  # ProbeFsStack() asks for these two to answer "which filesystem drivers could
+  # ever bind to this volume": rEFInd and FatPkg both require DiskIo next to
+  # BlockIo before they attach (filesystems/fsw_efi.c:281-286).
+  #
+  gEfiDiskIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
 
 [Pcd]
   #
