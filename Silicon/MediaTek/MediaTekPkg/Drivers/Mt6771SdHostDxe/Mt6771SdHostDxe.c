@@ -225,6 +225,15 @@ STATIC BOOLEAN        mA3SdClockNames  = FALSE;
 //
 STATIC UINT32         mA3SdDiagCgSta   = 0;   // INFRA_AO + 0x94, INFRA1 gate status
 STATIC UINT32         mA3SdDiagCgSta3  = 0;   // INFRA_AO + 0xc8, INFRA3 gate status
+
+//
+// Deferred, read-only peek at the two clock sources. Deliberately NOT part of
+// the bring-up: the verdict line has to be on the screen before anything touches
+// an address this firmware has never read, because a bus hang there costs the
+// whole console (that is exactly what #1170 looked like). So the peek runs from
+// the reprint timer, at the second tick, one breadcrumb line before each read.
+//
+STATIC BOOLEAN        mA3SdPeekDone   = FALSE;
 STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
 // (the topckgen values were dropped with the reads: unproven MMIO, see clock-source)
 
@@ -2370,10 +2379,15 @@ SdHostInit (
   MicroSecondDelay (1000);
   mA3SdDiagCgSta  = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA);
   mA3SdDiagCgSta3 = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA3_CG_STA);
-  A3SdLog (L"A3 SD: clock-gate CGSTA1=0x%08x CGSTA3=0x%08x want 0x%08x/0x%08x\r\n",
+  //
+  // One register per line on purpose: the panel is narrow, and a single long
+  // line has already cost one diagnosis (#1173: CGSTA3 was cut off the end).
+  //
+  A3SdLog (L"A3 SD: clock-gate CG1=0x%08x want 0x%08x\r\n",
            mA3SdDiagCgSta,
+           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT));
+  A3SdLog (L"A3 SD: clock-gate CG3=0x%08x want 0x%08x\r\n",
            mA3SdDiagCgSta3,
-           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT),
            (UINT32)INFRA3_MSDC1_SELF_BIT);
   if (((mA3SdDiagCgSta & (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) !=
        (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) ||
@@ -2426,17 +2440,13 @@ SdHostInit (
     IntEnBack = SdRead (MSDC_INTEN);
     SdWrite (MSDC_INTEN, 0);
 
-    A3SdLog (
-      L"A3 SD: clock-liveness base=0x%08x src=%u CFG=0x%08x PS=0x%08x SDC_CFG=0x%08x STS=0x%08x INTEN=%08x->%08x\r\n",
-      (UINT32)mSd.MsdcBase,
-      mSd.SourceClockHz,
-      Cfg,
-      Ps,
-      SdcCfg,
-      SdcSts,
-      IntEn,
-      IntEnBack
-      );
+    A3SdLog (L"A3 SD: liveness base=0x%08x src=%u\r\n",
+             (UINT32)mSd.MsdcBase, mSd.SourceClockHz);
+    A3SdLog (L"A3 SD: liveness CFG=0x%08x PS=0x%08x SDC_CFG=0x%08x STS=0x%08x\r\n",
+             Cfg, Ps, SdcCfg, SdcSts);
+    A3SdLog (L"A3 SD: liveness INTEN=%08x->%08x CG1=0x%08x\r\n",
+             IntEn, IntEnBack, mA3SdDiagCgSta);
+    A3SdLog (L"A3 SD: liveness CG3=0x%08x\r\n", mA3SdDiagCgSta3);
 
     if (IntEnBack == 0) {
       //
@@ -2866,6 +2876,45 @@ A3SdReprint (
   A3SdVerdict (Verdict, sizeof (Verdict));
   A3SdLog (L"A3 SD [%u/%u]: %s\r\n",
            (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX, Verdict);
+
+  //
+  // Second tick: the verdict is on the screen, so now the two clock sources can
+  // be read. APMIXED first - its page is already in use by Mt6771UsbHostDxe (it
+  // programs APMIXED+0x20), so a read there is proven safe. topckgen last and
+  // with a breadcrumb in front, because that page has never been read by this
+  // firmware and a hang would take the console with it.
+  //
+  if ((Tick == 2) && !mA3SdPeekDone) {
+    UINT32  PllCon0;
+    UINT32  PllCon1;
+    UINT32  PllPwr;
+
+    mA3SdPeekDone = TRUE;
+
+    PllCon0 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON0);
+    PllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
+    PllPwr  = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
+    A3SdLog (L"A3 SD: peek MSDCPLL CON0=0x%08x CON1=0x%08x\r\n",
+             PllCon0, PllCon1);
+    A3SdLog (L"A3 SD: peek MSDCPLL PWR=0x%08x pwron=%u (pwron must be 1 for msdcpll_d2 = 200 MHz)\r\n",
+             PllPwr, (PllPwr & APMIXED_PLL_PWR_ON) ? 1u : 0u);
+
+    A3SdLog (L"A3 SD: peek topckgen: reading 0x%08x next (if the screen stops here, this address is not readable in UEFI)\r\n",
+             (UINT32)(MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4));
+    {
+      UINT32  Cfg4;
+      UINT32  Upd;
+      UINT32  Mux;
+
+      Cfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
+      Upd  = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_UPDATE);
+      Mux  = (Cfg4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK;
+      A3SdLog (L"A3 SD: peek topckgen CK_CFG_4=0x%08x msdc30_1_sel=%u upd=0x%08x\r\n",
+               Cfg4, Mux, Upd);
+      A3SdLog (L"A3 SD: peek msdc30_1_sel=%u (0=26M 1=univpll_d3_d2 2=syspll_d3_d2 3=syspll_d7 4=msdcpll_d2=200M)\r\n",
+               Mux);
+    }
+  }
 }
 
 EFI_STATUS

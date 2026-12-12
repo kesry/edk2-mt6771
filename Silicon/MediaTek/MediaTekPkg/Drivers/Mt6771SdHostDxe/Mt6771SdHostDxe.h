@@ -216,12 +216,40 @@
 //   base: kernel/6.18/patches/0005-a3-mainline-dts.patch:998-1000
 //     topckgen@10000000 { reg = <0x00 0x10000000 0x00 0x1000>; }
 //
+//
+// Both addresses below are confirmed from the device tree LK ships
+// (Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb):
+//   topckgen@10000000     [mediatek,mt6765-topckgen syscon] reg = 0x10000000
+//   apmixed@1000c000      [mediatek,apmixed syscon]          reg = 0x1000c000
+// and the offsets from the vendor clock driver,
+// kernel/6.18/vpu/vendor/clk/clk-mt6771.c:
+//   :220-224  CK_CFG_4 = 0x80, CK_CFG_4_SET = 0x84, CK_CFG_4_CLR = 0x88
+//   :78       CK_CFG_UPDATE = cksys + 0x004
+//   :808-810  MUX_CLR_SET_UPD(TOP_MUX_MSDC30_1, ..., CK_CFG_4, ...,
+//                              16, 3, 23, CLK_CFG_UPDATE, 18)
+//             -> mux field bits 16..18, update strobe = CK_CFG_UPDATE bit 18
+//   :579-586  msdc30_1_parents = clk26m, univpll_d3_d2, syspll_d3_d2,
+//             syspll_d7, msdcpll_d2   (index 4 = 200 MHz, vendor
+//             dt-bindings/mmc/mt6771-msdc.h: MSDC30_CLKSRC_200MHZ = 4)
+//   :1937     PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, 0, 0,
+//             22, 0x0254, 24, 0x0, 0x0254, 0)
+//             -> CON0 = apmixed + 0x250, CON1 = +0x254, PWR_CON0 = +0x25C
+// LK's own DTB also names clk_msdcpll as a 400 MHz fixed clock, so
+// msdcpll_d2 (mux index 4) is the 200 MHz source this driver assumes.
+//
 #define MT6771_TOPCKGEN_BASE     0x10000000u
 #define TOPCK_CK_CFG_UPDATE      0x0004u
 #define TOPCK_CK_CFG_4           0x0080u
 #define TOPCK_MSDC30_1_SHIFT     16u
 #define TOPCK_MSDC30_1_MASK      0x7u
 #define TOPCK_UPDATE_MSDC30_1    BIT18
+#define TOPCK_MSDC30_1_200MHZ    4u
+
+#define MT6771_APMIXED_BASE      0x1000c000u
+#define APMIXED_MSDCPLL_CON0     0x0250u
+#define APMIXED_MSDCPLL_CON1     0x0254u
+#define APMIXED_MSDCPLL_PWR      0x025cu
+#define APMIXED_PLL_PWR_ON       BIT0
 #define INFRA1_MSDC1_CG_BIT     BIT4
 #define INFRA1_MSDC1_SCK_BIT    BIT16
 #define INFRA3_MSDC1_SELF_BIT   BIT1

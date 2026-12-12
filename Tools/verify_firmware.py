@@ -338,10 +338,22 @@ def verify_sd_host_bounded(root):
           "failures record a stage name for the screen summary")
     # Unproven MMIO is how #1170 lost its entire console: the image that first
     # read topckgen and the MSDC1 top block went silent, which is what a hung bus
-    # access looks like. Neither address has ever been touched by this firmware,
-    # so neither may come back without hardware evidence that it is safe.
-    check("MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG" not in code,
-          "no MMIO to topckgen (unproven on this board; it cost #1170 its console)")
+    # access looks like. The MSDC1 top block (0x11e10000) stays out entirely.
+    # topckgen has still never been read successfully in UEFI (#1170 went silent
+    # on it), so the only permitted access is the deferred peek: it must live
+    # inside A3SdReprint(), i.e. after the verdict has been printed, and it must
+    # announce itself first so a hang is attributable. A read from the bring-up
+    # path is what cost a whole console, so it stays forbidden.
+    check("peek topckgen: reading" in text,
+          "the topckgen peek announces itself before touching the address")
+    check("mA3SdPeekDone" in text,
+          "the topckgen peek runs once, from the reprint timer")
+    _reprint = code.find("A3SdReprint (")
+    _topck = code.find("MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG")
+    check(_reprint >= 0 and _topck > _reprint,
+          "topckgen is only read inside the deferred peek, never in the bring-up")
+    check("APMIXED_MSDCPLL_PWR" in text,
+          "the peek also reports MSDCPLL power state (apmixed 0x25c)")
     check("mSd.TopBase)" not in code and "MmioRead32 (mSd.TopBase" not in code,
           "no MMIO to the MSDC1 top block 0x11e10000 (DEBUG-only before)")
     # The verdict must survive a timer that never fires.

@@ -524,6 +524,34 @@ got_div=0 CGSTA1=0x00010054`——门控真的开了（bit4=MSDC1_CG、bit16=MSD
 （`Mt6771MmcHostDxe.c:308-320`），不碰 INFRA/PERI 的复位控制器。既然 MSDC0 这样就能
 工作，MSDC1 缺的就不是某个"外设解复位"步骤——这也把"复位"这条线收窄了。
 
+### MSDC1 的时钟树（全部有出处，不再有猜的）
+
+`#1173` 实测 `window dead`（`INTEN` 写 1 读回 0），而 `CG1=0x00010054` 证明 INFRA1 门控
+确实开着。这块板「未时钟化的块读全 0、写无效」的同类案例已经在 `kernel/6.18/vpu/
+compat/apmixed/a3-apmixed.c` 里记录过（VDEC/VENC：PLL 没起来，寄存器读回全 0、写不
+落地），所以下一步只能查时钟树本身。
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| topckgen 基址 | `0x10000000` | **LK 自己的 DTB**：`Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb` 里 `topckgen@10000000 [mediatek,mt6765-topckgen syscon]` |
+| MSDC1 卡时钟 mux | `CK_CFG_4` = topckgen **`+0x080`**，字段 **bits 16..18** | `clk-mt6771.c:808-810`（`MUX_CLR_SET_UPD(TOP_MUX_MSDC30_1, ..., CK_CFG_4, ..., 16, 3, 23, CLK_CFG_UPDATE, 18)`）|
+| mux set / clr 影子 | `+0x084` / `+0x088` | `clk-mt6771.c:220-224` |
+| mux 生效触发位 | `CK_CFG_UPDATE` = `+0x004` 的 **bit18** | `clk-mt6771.c:78`、`:810` |
+| mux 父时钟 | 0=`clk26m`(26 MHz) 1=`univpll_d3_d2` 2=`syspll_d3_d2` 3=`syspll_d7` **4=`msdcpll_d2`(200 MHz)** | `clk-mt6771.c:579-586`；`dt-bindings/mmc/mt6771-msdc.h`：`MSDC30_CLKSRC_200MHZ = 4` |
+| topckgen 侧分频 | **没有**，分频由控制器 `MSDC_CFG.CKDIV` 自己做 | 同上文件没有 msdc30 的 div 表 |
+| MSDCPLL | apmixed(`0x1000c000`) `CON0=+0x250`、`CON1=+0x254`、`PWR_CON0=+0x25C`，使能位 bit0 | `clk-mt6771.c:1937`（`PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, ...)`）|
+| MSDCPLL 速率 | LK DTB 里 `clk_msdcpll` = `0x17d78400` = 400 MHz → `msdcpll_d2` = 200 MHz | `lk-vendor.dtb` 的 `clocks/clk_msdcpll` |
+
+**为什么先只读**：`#1170` 就是在 init 路径里读了 topckgen 之后整块控制台消失的。所以
+topckgen 的读取现在被挪到**重播定时器的第 2 拍**（结论已经打到屏幕上之后），而且读之前
+先打一行 `peek topckgen: reading 0x10000080 next ...`——挂了也能从屏幕最后一行看出是
+哪个地址。APMIXED 那几读放在前面，因为它所在的页 `Mt6771UsbHostDxe` 已经在用
+（写 `APMIXED+0x20`），是已验证可访问的块。
+
+**等读回来之后再写 mux**（本轮一行都不写）：拿到 `msdc30_1_sel != 4` 且 MSDCPLL 已
+上电时，用读-改-写 `CK_CFG_4`（只动 bits 16..18，保留 msdc50/msdc30_2 字段）再置
+`CK_CFG_UPDATE` bit18 即可；若 MSDCPLL 的 `pwron=0`，则先按 `PLL()` 表的使能位把
+MSDCPLL 打开（APMIXED 页，已验证可访问）。
 **门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
 `kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113` 的 `GATE_INFRA1` 表给的是
 MSDC0_CG=2、**MSDC1_CG=4**、MSDC0_SCK_CG=6、**MSDC1_SCK_CG=16**；`:975-979` 的
