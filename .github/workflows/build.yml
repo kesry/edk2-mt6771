@@ -950,13 +950,15 @@ jobs:
           - flavor: debian
             script: Tools/build-rootfs-debian.sh
             out: out-rootfs
-            max_mb: "800"
+            # Empty = no threshold: rfs_pack sizes the image from the tree it
+            # just built (content + 20% + 64 MiB, rounded to 4 MiB).
+            max_mb: ""
             image: a3-rootfs-debian
             cache_path: out-rootfs/a3-rootfs-debian.*
           - flavor: alpine
             script: Tools/build-rootfs-alpine.sh
             out: out-rootfs
-            max_mb: "300"
+            max_mb: ""
             image: a3-rootfs-alpine
             cache_path: out-rootfs/a3-rootfs-alpine.*
     runs-on: ubuntu-24.04

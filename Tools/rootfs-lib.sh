@@ -379,13 +379,32 @@ rfs_pack() {
     # in an aarch64 image and it would confuse anyone inspecting /usr/bin.
     rm -f "$root/usr/bin/qemu-aarch64-static"
 
+    #
+    # Size the image from what is actually in the tree, every build: the three
+    # flavours differ by a factor of ten (alpine ~200 MiB, debian ~900 MiB) and a
+    # hardcoded number is either waste or a truncated rootfs. 20% headroom covers
+    # ext4 metadata and first-boot growth, +64 MiB is the floor for a fresh
+    # package manager run, and the result is rounded up to a 4 MiB boundary so the
+    # number is stable in logs and reproducible.
+    #
+    # cap_mb is a warning threshold, not a limit: an image that does not fit would
+    # fail at mke2fs or drop files, which is worse than a big image. An empty cap
+    # (no threshold, what CI passes for fnnas) must not turn into a shell error -
+    # `[ 200 -gt "" ]` aborts with "integer expression expected".
+    #
     used_kb=$(du -sk "$root" | cut -f1)
     used_mb=$(( used_kb / 1024 ))
-    # 20% headroom for ext4 metadata and first-boot growth, minimum 64 MiB.
-    size_mb=$(( used_kb / 1024 * 120 / 100 + 64 ))
-    if [ "$size_mb" -gt "$cap_mb" ]; then
-        rfs_warn "content is ${used_mb} MiB, image would be ${size_mb} MiB (cap ${cap_mb} MiB) - keeping ${size_mb} MiB so the image stays valid"
-    fi
+    size_mb=$(( used_kb * 120 / 100 / 1024 + 64 ))
+    size_mb=$(( (size_mb + 3) / 4 * 4 ))
+    case "${cap_mb:-}" in
+        ''|*[!0-9]*|0)
+            : ;;                                   # no threshold
+        *)
+            if [ "$size_mb" -gt "$cap_mb" ]; then
+                rfs_warn "content is ${used_mb} MiB, image is ${size_mb} MiB (expected up to ${cap_mb} MiB) - sized to fit, not truncated"
+            fi
+            ;;
+    esac
 
     img="$out/$name.img"
     simg="$out/$name.simg"

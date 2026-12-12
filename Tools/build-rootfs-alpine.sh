@@ -45,7 +45,7 @@ KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
 # content*1.2+64 formula from "comfortably under" to "within a few tens of MiB"
 # of 300. 400 is the value that matches this package set; see docs/wifi.md
 # section 11 for the arithmetic.
-IMG_MAX_MB=${IMG_MAX_MB:-300}
+IMG_MAX_MB=${IMG_MAX_MB:-}
 ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 
 # kmod rather than busybox modprobe: the bundle ships a full modules.dep and

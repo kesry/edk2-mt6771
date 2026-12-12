@@ -21,7 +21,8 @@
 #   WORK         scratch dir             (default $PWD/work-rootfs-debian)
 #   OUT          output dir              (default $PWD/out-rootfs)
 #   KERNEL_BUNDLE prebuilt a3-kernel-boot.tar.gz
-#   IMG_MAX_MB   soft cap on image size  (default 800)
+#   IMG_MAX_MB   warning threshold on image size (default: none - the image is
+#                sized from the tree that was just built)
 #   ROOT_PASSWORD root password          (default a3)
 set -euo pipefail
 
@@ -32,7 +33,7 @@ SUITE=${SUITE:-trixie}
 WORK=${WORK:-$PWD/work-rootfs-debian}
 OUT=${OUT:-$PWD/out-rootfs}
 KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
-IMG_MAX_MB=${IMG_MAX_MB:-800}
+IMG_MAX_MB=${IMG_MAX_MB:-}
 ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 
 # Core packages: without any of these the image does not boot or cannot be
