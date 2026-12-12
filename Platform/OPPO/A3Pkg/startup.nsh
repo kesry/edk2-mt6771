@@ -24,7 +24,9 @@
 # so try the usual few instead of guessing one. "exist" is quiet when the file
 # is not there, and the file is absent on any ESP built without A3_TOOLS_DIR.
 #
-echo A3 UEFI ready. On-demand: map -r / A3EmmcInfo -v / dh / diskinfo
+# Quoted on purpose: the Shell echo parses "-r" and "-v" as its own flags and
+# prints "echo: Unknown flag - '-'" instead of the text.
+echo "A3 UEFI ready. On-demand: map -r / A3EmmcInfo -v / dh / diskinfo"
 if exist fs0:\A3EmmcInfo.efi then
   fs0:\A3EmmcInfo.efi
 endif
