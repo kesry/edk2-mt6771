@@ -458,7 +458,8 @@ use_nvram false
 #   loaders, so no kernel is discovered on any volume - our kernels are "Image"
 #   with no extension.  The remaining .efi files on this ESP are rEFInd itself
 #   (skipped) and \EFI\tools\* (skipped by rEFInd's own EFI\tools exemption),
-#   so the menu is exactly the hand-written entries.
+#   so the menu is exactly the hand-written entries plus, without the
+#   dont_scan_files line below, /A3EmmcInfo.efi.
 #
 # manual = the stanzas below, internal = EFI programs on this ESP, external =
 # USB sticks, optical = CD/DVD.  No "firmware": the Boot#### list is not useful
@@ -469,6 +470,18 @@ scanfor manual,internal,external,optical
 # extension-less kernel rEFInd found would arrive without our command line -
 # no dtb=, no console= - and boot to a panic.
 scan_all_linux_kernels false
+
+# The one file rEFInd would still turn into a boot entry of its own:
+# /A3EmmcInfo.efi sits in the ESP root, and with "internal" in scanfor rEFInd
+# scans every volume's root directory for EFI executables (scan.c:1129,
+# ScanLoaderDir(Volume, L"\\", MatchPatterns)) - so it showed up as
+# "Boot a3emmcinfo.efi from A3ESP".  It is a Shell diagnostic that startup.nsh
+# runs by path; it must not be a menu entry.
+#
+# \EFI\tools\* needs no line here: rEFInd skips that directory by name
+# (scan.c:1136), which is exactly why the reboot/shutdown applications live
+# there.  The rEFInd binary itself is skipped as the running image.
+dont_scan_files + A3EmmcInfo.efi
 
 # ---------------------------------------------------------------------------
 # 1) Default: the kernel installed in the root filesystem /boot.  Needs a filesystem driver for the rootfs

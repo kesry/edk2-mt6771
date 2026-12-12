@@ -119,6 +119,11 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
       || bad "  scan_all_linux_kernels is not false: kernels would be auto-discovered without a command line"
     # log_level cannot work on a fresh ESP (RotateLogFile fails, StartLogging
     # then skips opening the file), so its presence is a mistake, not a feature.
+    # /A3EmmcInfo.efi sits in the ESP root, so "internal" scanning would turn it
+    # into a boot entry of its own; it has to be excluded by name.
+    grep -q '^dont_scan_files .*A3EmmcInfo.efi' "$f" \
+      && ok "  dont_scan_files excludes /A3EmmcInfo.efi" \
+      || bad "  A3EmmcInfo.efi is not excluded: it appears as a boot entry"
     grep -q '^log_level' "$f" \
       && bad "  log_level present: it cannot create refind.log on a fresh ESP" \
       || ok "  no log_level (dead option on this firmware)"
