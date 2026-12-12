@@ -408,6 +408,7 @@ rfs_pack() {
 
     img="$out/$name.img"
     simg="$out/$name.simg"
+
     rm -f "$img" "$simg"
 
     rfs_log "packing ${size_mb} MiB ext4 (content ${used_mb} MiB, label $label)"
@@ -459,6 +460,17 @@ rfs_pack() {
             rfs_warn "resize2fs -M failed; keeping the build-time size"
         fi
         e2fsck -fy "$img" >/dev/null 2>&1 || true
+    fi
+
+    #
+    # Verify before converting and before anything is published: a broken image
+    # that only fails on a phone costs a flash cycle and an evening.
+    #
+    _tools=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+    if [ -f "$_tools/check-rootfs-img.sh" ]; then
+        sh "$_tools/check-rootfs-img.sh" "$img" || rfs_die "the packed image failed verification - not publishing it"
+    else
+        rfs_warn "check-rootfs-img.sh not found in $_tools; packing unverified"
     fi
 
     if command -v img2simg >/dev/null 2>&1; then
