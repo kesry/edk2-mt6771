@@ -348,21 +348,29 @@ def verify_sd_host_bounded(root):
           "the topckgen peek announces itself before touching the address")
     check("mA3SdPeekDone" in text,
           "the topckgen peek runs once, from the reprint timer")
-    # topckgen went from "never touch" to "touch with evidence": #1175 read it
-    # successfully (CK_CFG_4 = 0, msdc30_1_sel = 0, MSDCPLL unpowered), so the
-    # bring-up now powers MSDCPLL and writes the mux. Both writes are preceded by
-    # a breadcrumb line, because a hang there is the one failure that costs the
-    # whole console - that is what #1170 looked like.
-    check("clock-mux writing CLR/SET/UPDATE" in text,
-          "the topckgen mux write announces itself before the first write")
-    check("clock-pll before PWR=" in text and "clock-pll after PWR=" in text,
-          "the MSDCPLL power change is logged before and after, with readback")
-    check("APMIXED_PLL_PWR_ON" in text and "APMIXED_PLL_EN" in text,
-          "MSDCPLL is powered with PWR_ON/ISO_EN/EN, not a blind bit write")
+    # History: #1170 read topckgen from the bring-up and lost its console; #1175
+    # read it again from the reprint timer and it was fine. So the page may be
+    # touched, but only deferred and announced.
+    # #1177/#1178 proved the clock tree is not the blocker: powering MSDCPLL
+    # and selecting it as the MSDC1 source did not wake the register window, and
+    # LK's own choice (clk26m) is already a valid identification clock. Those
+    # registers are read-only again - from a bring-up path there must be no write
+    # into either clock page, because a wrong bit there affects every block that
+    # shares the PLL.
+    check("MmioWrite32 (MT6771_APMIXED_BASE" not in code,
+          "no writes into APMIXED from the bring-up (PLLs are LK's business)")
+    check("MmioWrite32 (\n      MT6771_TOPCKGEN_BASE" not in code and
+          "TOPCK_CK_CFG_4_SET" not in code,
+          "no writes into topckgen (mux left as LK programmed it)")
+    check("clock-pll MSDCPLL PWR=" in text and "clock-mux CFG4=" in text,
+          "the clock tree is reported every boot, read only")
     check("APMIXED_MSDCPLL_PWR" in text,
           "the peek also reports MSDCPLL power state (apmixed 0x25c)")
-    check("mSd.TopBase)" not in code and "MmioRead32 (mSd.TopBase" not in code,
-          "no MMIO to the MSDC1 top block 0x11e10000 (DEBUG-only before)")
+    _top = code.find("MT6771_MSDC1_TOP_BASE")
+    check("mSd.TopBase)" not in code,
+          "the MSDC1 top block is only reached through the deferred peek ")
+    check(_top < 0 or _top > code.find("A3SdReprint ("),
+          "MSDC1 top block reads stay inside the deferred peek")
     # The verdict must survive a timer that never fires.
     check("A3SdVerdict" in text,
           "the verdict is composed once and reused (timer and final line)")

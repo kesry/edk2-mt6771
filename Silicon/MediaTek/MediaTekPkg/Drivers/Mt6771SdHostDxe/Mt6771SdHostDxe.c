@@ -234,6 +234,14 @@ STATIC UINT32         mA3SdDiagCgSta3  = 0;   // INFRA_AO + 0xc8, INFRA3 gate st
 // the reprint timer, at the second tick, one breadcrumb line before each read.
 //
 STATIC BOOLEAN        mA3SdPeekDone   = FALSE;
+
+//
+// What the bring-up read back from the clock tree (read-only since #1179).
+//
+STATIC UINT32         mA3SdMsdcPllPwr = 0;
+STATIC UINT32         mA3SdMsdcPllCon1 = 0;
+STATIC UINT32         mA3SdMuxCfg4    = 0;
+STATIC UINT32         mA3SdMuxSel     = 0xFFFFFFFFu;
 STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
 // (the topckgen values were dropped with the reads: unproven MMIO, see clock-source)
 
@@ -2406,154 +2414,51 @@ SdHostInit (
   }
 
   //
-  // ---- clock-pll --------------------------------------------------------
+  // ---- clock-pll / clock-mux: read back, write nothing ------------------
   //
-  // #1175 read the PLL for the first time: CON0 = 0x031c0000 (the divider
-  // fields are programmed) but PWR_CON0 = 0x00000000, i.e. MSDCPLL is simply
-  // not powered, so msdcpll_d2 - the 200 MHz source this driver assumes - does
-  // not exist. The vendor PLL table gives the register and the enable mask
-  // (clk-mt6771.c:1937: PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, ...)),
-  // and APMIXED is a page this firmware already drives (Mt6771UsbHostDxe
-  // programs APMIXED+0x20 for SSUSB26M), so it is safe to write here.
+  // Three builds of history, and the conclusion is that this is not where the
+  // problem is:
   //
-  // PWR_CON0 bits, MTK's own PLL sequence: PLL_PWR_ON bit0, PLL_ISO_EN bit1,
-  // PLL_EN bit4. Power on, release isolation, enable - in one read-modify-write
-  // so nothing else in the register is touched.
+  //   #1175  read MSDCPLL PWR_CON0 = 0x00000000 *before* any of our writes, so
+  //          LK had never powered MSDCPLL; nothing we did overwrote its setup.
+  //   #1177  powered it and selected msdcpll_d2 (msdc30_1_sel = 4) - the window
+  //          still read 0.
+  //   #1178  CON1 showed the PLL never locks (bit31 clear on MSDCPLL, set on the
+  //          working mainpll) and a bit pattern we cannot name: this tree has no
+  //          clk-mtk.h, so CON1 bit24/bit31 have no in-tree definition. Writing
+  //          them changes PLL behaviour we cannot verify, on a clock the eMMC may
+  //          depend on.
+  //
+  // The decisive point is elsewhere: LK's own state for this mux is clk26m
+  // (msdc30_1_sel = 0, read in #1175 before we touched anything), and 26 MHz is
+  // perfectly adequate - 400 kHz identification is 26 MHz / (4*16), and a
+  // 25 MHz card clock is the default-speed ceiling anyway. The window was dead
+  // *with* that clock, so the clock tree is not what kills it. Both stages stay
+  // as read-only reporting, and the real hunt continues on the block itself.
+  //
+  // Source clock: LK leaves MSDC30_1 on clk26m, so the divider math below runs
+  // off 26 MHz instead of the 200 MHz the PCD assumes. Using the wrong rate
+  // only makes the card slower than asked (52 kHz instead of 400 kHz for
+  // identification), which is legal and harmless; a comment here because a
+  // future change to the mux would silently make the dividers wrong, and the
+  // deferred peek reports the mux every boot so that would be visible.
   //
   A3SdPassedStage (L"clock-pll");
-  {
-    UINT32  Pwr;
-    UINT32  PwrWant;
-    UINT32  PwrBack;
-    UINT32  PllCon1;
-    UINTN   Wait;
+  mA3SdMsdcPllPwr = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
+  mA3SdMsdcPllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
+  A3SdLog (L"A3 SD: clock-pll MSDCPLL PWR=0x%08x CON1=0x%08x (read only)\r\n",
+           mA3SdMsdcPllPwr, mA3SdMsdcPllCon1);
 
-    Pwr     = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
-    PwrWant = (Pwr | (UINT32)APMIXED_PLL_PWR_ON | (UINT32)APMIXED_PLL_EN)
-              & ~(UINT32)APMIXED_PLL_ISO_EN;
-    A3SdLog (L"A3 SD: clock-pll before PWR=0x%08x want=0x%08x\r\n", Pwr, PwrWant);
-    MmioWrite32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR, PwrWant);
-
-    //
-    // PWR_ON alone does not start the VCO: this PLL also has a power-down bit
-    // in CON1. The vendor table names it -
-    //   PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, 0, 0, 22,
-    //       0x0254, 24, 0x0, 0x0254, 0)
-    // i.e. _pd_reg = 0x0254, _pd_shift = 24 - and mainline's
-    // mtk_clk_pll_prepare() clears exactly this bit right after setting PWR_ON.
-    // #1177 read CON1 = 0x031D89DB, PD = 1: the divider was programmed but the
-    // PLL was still held in power-down, which is consistent with the VCO never
-    // running and with MSDCPLL's PWR reading bit31 that the working PLLs do not
-    // have.
-    //
-    PllCon1 = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1);
-    if ((PllCon1 & APMIXED_PLL_CON1_PD) != 0) {
-      A3SdLog (L"A3 SD: clock-pll CON1=0x%08x PD set, clearing it now\r\n", PllCon1);
-      MmioWrite32 (
-        MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1,
-        PllCon1 & ~(UINT32)APMIXED_PLL_CON1_PD
-        );
-      A3SdLog (L"A3 SD: clock-pll CON1 after 0x%08x\r\n",
-               MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_CON1));
-    } else {
-      A3SdLog (L"A3 SD: clock-pll CON1=0x%08x PD already clear\r\n", PllCon1);
-    }
-
-    //
-    // Bounded settle: the vendor table carries no lock bit for MSDCPLL
-    // (flags = 0, no rst_bar), so poll PWR_ON for up to 100 ms and then give it
-    // another 20 ms. Never more than that.
-    //
-    PwrBack = 0;
-    for (Wait = 0; Wait < 100; Wait++) {
-      PwrBack = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
-      if ((PwrBack & APMIXED_PLL_PWR_ON) != 0) {
-        break;
-      }
-      MicroSecondDelay (1000);
-    }
-    MicroSecondDelay (20000);
-    PwrBack = MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MSDCPLL_PWR);
-    A3SdLog (L"A3 SD: clock-pll after PWR=0x%08x pwron=%u iso=%u en=%u\r\n",
-             PwrBack,
-             (PwrBack & APMIXED_PLL_PWR_ON) ? 1u : 0u,
-             (PwrBack & APMIXED_PLL_ISO_EN) ? 1u : 0u,
-             (PwrBack & APMIXED_PLL_EN) ? 1u : 0u);
-    if ((PwrBack & APMIXED_PLL_PWR_ON) == 0) {
-      A3SdFailAtDetail (
-        L"clock-pll",
-        EFI_DEVICE_ERROR,
-        L"PWR 0x%08x->0x%08x pwron=0 (MSDCPLL stays off, msdcpll_d2 dead)",
-        Pwr,
-        PwrBack
-        );
-      return EFI_DEVICE_ERROR;
-    }
-  }
-
-  //
-  // ---- clock-mux --------------------------------------------------------
-  //
-  // #1175 also read the mux: CK_CFG_4 = 0x00000000, i.e. msdc30_1_sel = 0 =
-  // clk26m. The field is bits 16..18 (clk-mt6771.c:808-810) and 4 selects
-  // msdcpll_d2 (dt-bindings/mmc/mt6771-msdc.h: MSDC30_CLKSRC_200MHZ = 4).
-  //
-  // MTK mux fields are written through the set/clr shadows: write 1s to the CLR
-  // register for the field bits, then the wanted value to the SET register, then
-  // pulse the update strobe in CK_CFG_UPDATE. Everything else in CK_CFG_4
-  // (msdc50_hclk / msdc50_0 / msdc30_2) is untouched by construction.
-  //
   A3SdPassedStage (L"clock-mux");
-  {
-    UINT32  Cfg4;
-    UINT32  Update;
-    UINT32  Sel;
-
-    Cfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
-    A3SdLog (L"A3 SD: clock-mux before CFG4=0x%08x sel=%u\r\n",
-             Cfg4,
-             (Cfg4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK);
-
+  mA3SdMuxCfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
+  mA3SdMuxSel  = (mA3SdMuxCfg4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK;
+  A3SdLog (L"A3 SD: clock-mux CFG4=0x%08x msdc30_1_sel=%u (read only)\r\n",
+           mA3SdMuxCfg4, mA3SdMuxSel);
+  if (mA3SdMuxSel == 0) {
     //
-    // Breadcrumb before the first write into this page ever. #1170 lost its
-    // console somewhere around here, so if the screen stops after this line,
-    // the write is what dies - the reads themselves are proven (#1175).
+    // clk26m: the always-on crystal, and LK's own choice for this mux.
     //
-    A3SdLog (L"A3 SD: clock-mux writing CLR/SET/UPDATE at 0x%08x now\r\n",
-             (UINT32)(MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4));
-    MmioWrite32 (
-      MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4_CLR,
-      (UINT32)(TOPCK_MSDC30_1_MASK << TOPCK_MSDC30_1_SHIFT)
-      );
-    MmioWrite32 (
-      MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4_SET,
-      (UINT32)(TOPCK_MSDC30_1_200MHZ << TOPCK_MSDC30_1_SHIFT)
-      );
-    Update = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_UPDATE);
-    MmioWrite32 (
-      MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_UPDATE,
-      Update | (UINT32)TOPCK_UPDATE_MSDC30_1
-      );
-
-    Cfg4 = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
-    Sel  = (Cfg4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK;
-    A3SdLog (L"A3 SD: clock-mux after CFG4=0x%08x sel=%u\r\n", Cfg4, Sel);
-    if (Sel != TOPCK_MSDC30_1_200MHZ) {
-      //
-      // Two possibilities, and both are worth saying out loud: the write did not
-      // stick (page not writable from UEFI), or the field came back as something
-      // else. Either way MSDC1 keeps clk26m, which is alive but not what this
-      // driver assumed, so stop instead of guessing.
-      //
-      A3SdFailAtDetail (
-        L"clock-mux",
-        EFI_DEVICE_ERROR,
-        L"CFG4=0x%08x sel=%u (want 4 = msdcpll_d2); write did not stick",
-        Cfg4,
-        Sel
-        );
-      return EFI_DEVICE_ERROR;
-    }
+    mSd.SourceClockHz = 26000000;
   }
 
   //
@@ -3081,11 +2986,34 @@ A3SdReprint (
     A3SdLog (L"A3 SD: peek control MSDC0 CFG=0x%08x PS=0x%08x\r\n",
              MmioRead32 (MT6771_MSDC0_BASE + MSDC_CFG),
              MmioRead32 (MT6771_MSDC0_BASE + MSDC_PS));
-    A3SdLog (L"A3 SD: peek MSDC1top 0x%08x/0x%08x/0x%08x/0x%08x\r\n",
+    //
+    // The MSDC1 top block answers (#1178 saw 0x00018000 at +0x0C) while the main
+    // window answers 0, which is the shape of "the block is held, not clocked
+    // off". Print the whole first 16 words so the next look has them all; the
+    // kernel patch 0004 measured 0xA000 / 0x800 at +0x00/+0x04 in Linux with the
+    // block live, which is the only reference value that exists.
+    //
+    A3SdLog (L"A3 SD: peek MSDC1top +00..0c %08x %08x %08x %08x\r\n",
              MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x00),
              MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x04),
              MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x08),
              MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x0c));
+    A3SdLog (L"A3 SD: peek MSDC1top +10..1c %08x %08x %08x %08x\r\n",
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x10),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x14),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x18),
+             MmioRead32 (MT6771_MSDC1_TOP_BASE + 0x1c));
+    //
+    // All four INFRA gate groups, in one place. The driver only ever writes
+    // INFRA1 and INFRA3; reading all four is the cheapest way to spot a gate
+    // that is open somewhere unexpected (or shut where we assumed it open).
+    // INFRA0 0x80/0x90, INFRA1 0x88/0x94, INFRA2 0xA4/0xAC, INFRA3 0xC0/0xC8.
+    //
+    A3SdLog (L"A3 SD: peek INFRA CG sta0=%08x sta1=%08x sta2=%08x sta3=%08x\r\n",
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0090u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x0094u),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x00acu),
+             MmioRead32 (MT6771_INFRA_AO_BASE + 0x00c8u));
     //
     // Which PLL is actually alive? CK_CFG_4 reports msdc50_0_sel = 1, and index
     // 1 of msdc50_0_parents is msdcpll_ck (clk-mt6771.c:579-590) - the eMMC runs

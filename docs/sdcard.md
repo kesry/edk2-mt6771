@@ -542,6 +542,39 @@ compat/apmixed/a3-apmixed.c` 里记录过（VDEC/VENC：PLL 没起来，寄存�
 | MSDCPLL | apmixed(`0x1000c000`) `CON0=+0x250`、`CON1=+0x254`、`PWR_CON0=+0x25C`，使能位 bit0 | `clk-mt6771.c:1937`（`PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, ...)`）|
 | MSDCPLL 速率 | LK DTB 里 `clk_msdcpll` = `0x17d78400` = 400 MHz → `msdcpll_d2` = 200 MHz | `lk-vendor.dtb` 的 `clocks/clk_msdcpll` |
 
+### #1178 结论：时钟树不是瓶颈，寄存器窗口才是
+
+把 MSDCPLL 上电、并把 `msdc30_1_sel` 写到 4（=msdcpll_d2）之后，实机读数：
+
+```
+MSDCPLL   PWR=0x80000001  CON1=0x021D09DB   b24=0 b31=0   ← 不锁定
+mainpll   PWR=0x80000001  CON1=0x81150000   b24=1 b31=1   ← 在跑（系统靠它）
+univ2pll  PWR=0x80000001  CON1=0x001B0000   b24=0 b31=0
+MSDC0     CFG=0x02000499  PS=0x81FF0002                   ← eMMC 寄存器读得到
+MSDC1top  +00..0c = 0 / 0 / 0 / 0x00018000                ← top 块能读
+```
+
+四条结论：
+
+1. **`PWR_CON0` 不区分死活**：三个 PLL 都是 `0x80000001`，所以 bit0/bit31 都不是"已上电"的判据。
+2. **`CON1` 位没有仓库内定义**：本树没有 `clk-mtk.h`/`clk-pll.h`，`CON1` 的 bit24/bit31 无权威命名。
+   实测差异只有"在跑的 mainpll 有 bit24|bit31，而 MSDCPLL 两个都没有"；univ2pll 也没有 bit31，
+   所以 bit31 更像"锁定/使能状态"，但这是推断，不足以据它去写位。
+3. **LK 从来没有给 MSDCPLL 上电**：`#1175` 在任何写之前读到 `PWR=0x00000000`。
+   所以不是我们把 LK 的配置搞坏了，而是这块 PLL 一直是关的；
+   要让它输出 400 MHz 得自己算 PCW/分频（`clk_set_rate` 那一套），风险和工作量都不小。
+4. **而 LK 给 MSDC1 选的是 `clk26m`（`msdc30_1_sel=0`，26 MHz 常开晶振）** ——
+   这对识别完全够用（400 kHz = 26 MHz/(4×16)），默认速度上限 25 MHz 也够。
+   **窗口在 `clk26m` 状态下就是死的**，所以时钟源不是病因。
+
+于是驱动改成：
+
+- `clock-pll` / `clock-mux` **恢复只读**（不再写 APMIXED / topckgen），只把读到的值打到屏幕；
+- 源时钟按 LK 的实际选择取 26 MHz（`msdc30_1_sel==0` 时），分频算出来的卡时钟会偏慢但合法；
+- 探针继续只读地 dump：MSDC1 top 块 `+00..1c`、四组 INFRA 门控状态、六个 PLL 的 `PWR`。
+
+真正要查的是「MSDC1 主窗口读全 0，而它的 top 块能读到 `0x18000`」——这是**块被按住/没被开门**的样子，
+不是驱动读写方式的问题（同一套代码读 MSDC0 得到 `0x02000499`）。下一步在复位组和 top 块的使能位上。
 ### 时钟 ID 交叉验证：`msdc30_1_sel` 确实属于 MSDC1
 
 担心的是「200 MHz 会不会是 eMMC 的、TF 不该用这个 mux」。用三份互相独立的证据排除：
