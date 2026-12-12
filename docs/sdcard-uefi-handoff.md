@@ -253,3 +253,51 @@ LK 能初始化这张卡。LK DTB 里 `msdc@11240000` 只给了两个时钟
 | `docs/sdcard.md` | Linux 侧七层根因与寄存器细节（UEFI 侧对应章节在文末） |
 | `docs/otg.md` | USB 端口上电时序与 #1163 事故 |
 | `kernel/6.18/patches/0004` `0005` `0006` `0008` | mtk-sd 侧的关键修改与寄存器注释 |
+
+
+---
+
+## 结论（microSD 从"完全不可用"到可用）
+
+**根因：驱动自己的 5 秒 bring-up 预算把之后所有 BlockIo 读都判成了超时。**
+
+```c
+// SdPioRead() 入口
+Limit = MT6771_DAT_WAIT_TIMEOUT_US;
+if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted before a data read\r\n");
+    return EFI_TIMEOUT;          // 连读都不读
+}
+```
+
+`A3SdPollAllowed()` 返回 `!A3SdBudgetExpired()`，而那个预算
+（`A3_SD_INIT_BUDGET_US = 5000000`）是 bring-up 的**总额**。于是：
+
+| 时刻 | 谁在读 | 结果 |
+|---|---|---|
+| bring-up 后几毫秒 | `PartitionDxe` 读分区表 | ✅ 在窗口内，所以 `map -r` 有 `HD(1,…)` |
+| 5 秒之后 | rEFInd 的 ext4 驱动 / `FatDxe` 扫目录 | ❌ 每个读立刻 `EFI_TIMEOUT` |
+| Shell 里 | `A3EmmcInfo` 的 read test | ❌ 同上 |
+
+这条 bug 让排查走了一大圈弯路，因为**每一层的表现都像那一层自己的问题**：
+GPT 尾部坏（扩容卡的假容量）、`needs_recovery`、`64bit`/`metadata_csum`、
+缺 `DiskIo`、分区名/GUID 不对……全都被逐一排除，而它们确实都不是原因。
+
+**修复**：发布 BlockIo 成功后解除预算（`mA3SdBudgetReady = FALSE`）。
+每次等待仍受 `MT6771_*_WAIT_TIMEOUT_US`（2 秒，且被 `A3_SD_MAX_POLL_US` 夹住）
+限制，所以"死卡不能拖住启动"这个安全性没有丢。
+
+**验证结果**：修复后 rEFInd 立刻识别到卡上 FAT 分区里的内核，`Timeout while
+scanning boot` 消失，`A3 SD: budget exhausted before a data read` 不再出现。
+
+### 卡上的可用布局
+
+FAT 分区放内核、ext4 分区放根文件系统（rEFInd `volume TFBOOT` 匹配 FAT 卷标）：
+
+```
+p1  512MB  FAT32 label TFBOOT   \\boot\\Image + \\boot\\a3.dtb
+p2  其余   ext4                  root=/dev/mmcblk1p2
+```
+
+读路径修好之后单分区 ext4 布局（`volume <GPT 分区名>`）也应该可用，只是内核在
+ext4 上时 rEFInd 需要 `ext4_aa64.efi` 把卷挂上——现在它不会因为预算超时而失败了。

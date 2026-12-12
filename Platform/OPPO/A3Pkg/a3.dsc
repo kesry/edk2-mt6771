@@ -46,10 +46,7 @@
   # -D A3_SD_SCREEN_TRACE=TRUE when a card is not detected and the driver needs
   # to say where it stopped.
   #
-  # TEMPORARY: on while the microSD read path is being diagnosed - rEFInd
-  # reports "Timeout while scanning boot" from the card's FAT, so the driver has
-  # to say which LBA and which wait fails. Set back to FALSE once that is known.
-  A3_SD_SCREEN_TRACE             = TRUE
+  A3_SD_SCREEN_TRACE             = FALSE
 
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
