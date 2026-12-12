@@ -113,16 +113,18 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
     grep -q '^scanfor .*internal' "$f" \
       && ok "  scanfor keeps internal (the menu can never end up empty)" \
       || bad "  scanfor without 'internal': an empty menu makes rEFInd exit to the Shell"
-    # Every entry is hand-written; a scan could only add option-less duplicates
-    # of kernels whose command lines we already know.
-    grep -q '^scan_all_linux_kernels false' "$f" \
-      && ok "  scan_all_linux_kernels false (hand-written entries only)" \
-      || bad "  scan_all_linux_kernels is not false: kernels would be discovered without a command line"
-    # The card's entry names the card by its GPT partition GUID - the same value
-    # the kernel calls PARTUUID. Losing it costs the card boot entirely.
-    grep -q 'volume TFBOOT' "$f" \
-      && ok "  microSD entry present (volume TFBOOT = the card's FAT label)" \
-      || bad "  no microSD entry for volume TFBOOT: the card cannot boot"
+    # Discovery has to be on: it is the only way to reach a kernel on the card.
+    grep -q '^scan_all_linux_kernels true' "$f" \
+      && ok "  scan_all_linux_kernels true (the card's kernel is discovered)" \
+      || bad "  scan_all_linux_kernels is not true: no kernel on the card can be reached"
+    # ... and the eMMC rootfs stays out of that scan, or its kernel appears twice.
+    grep -q '^dont_scan_volumes .*6FCE83A6-5273-4748-1145-C205EBB4B8AD' "$f" \
+      && ok "  dont_scan_volumes excludes the eMMC rootfs" \
+      || bad "  dont_scan_volumes does not exclude the eMMC rootfs: duplicate entry"
+    # No fixed microSD stanza any more: the card is discovered, not named.
+    grep -q 'volume TFBOOT\|volume TF_SYSTEM\|volume 47D37725' "$f" \
+      && bad "  a fixed microSD volume entry is back; the card is discovered, not named" \
+      || ok "  no fixed microSD entry (the card is discovered)"
     # log_level cannot work on a fresh ESP (RotateLogFile fails, StartLogging
     # then skips opening the file), so its presence is a mistake, not a feature.
     # /A3EmmcInfo.efi sits in the ESP root, so "internal" scanning would turn it

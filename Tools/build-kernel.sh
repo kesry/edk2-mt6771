@@ -620,6 +620,19 @@ cp "$OUR_PADT00_DTB" "$STAGE/boot/a3-padt00.dtb"
 echo "== mainline board tree: $OUR_PADT00_DTB -> boot/a3-padt00.dtb =="
 ls -l "$STAGE/boot/a3-padt00.dtb"
 
+#
+# rEFInd's option file for kernels it discovers itself. rEFInd reads this from the
+# kernel's own directory (config.c:1221, ReadLinuxOptionsFile), so it has to sit
+# next to /boot/Image. Two lines because the same rootfs image runs from the eMMC
+# and from a card, where the kernel's device name differs; rEFInd shows them as a
+# submenu under the discovered kernel.
+#
+cat > "$STAGE/boot/refind_linux.conf" <<'REFINDOPTS'
+"Boot (card, mmcblk1p1)" "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+"Boot (eMMC rootfs)" "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+REFINDOPTS
+ls -l "$STAGE/boot/refind_linux.conf"
+
 # Two device trees ship now: boot/a3.dtb (vendor blob + LK merge) and
 # boot/a3-padt00.dtb (mainline tree, untouched by the merge). The a3-mainline /
 # a3-otg / a3-host / a3-stock / a3-custom variants used to be staged here as
@@ -732,6 +745,11 @@ if [ -f "$R/boot/Image" ] && [ ! -f "$R/boot/Image.prev" ]; then
 fi
 cp -v boot/Image          "$R/boot/Image"
 cp -v boot/a3.dtb         "$R/boot/a3.dtb"
+# Next to the kernel: rEFInd only looks there (config.c:1221). Without it a
+# discovered kernel boots with "ro root=..." - no dtb=, no console= - and panics.
+if [ -f boot/refind_linux.conf ]; then
+  cp -v boot/refind_linux.conf "$R/boot/refind_linux.conf"
+fi
 # The mainline-ized tree, kept in its own file: menu entry A1 boots it, entry A
 # does not look at it, so a bad mainline tree can never take the working boot
 # path with it. Same backup rule as the kernel above (.prev is only written when

@@ -234,6 +234,25 @@ mcopy -i "$OUT" "$DTB"               ::/a3.dtb
 if [ -n "$A3KERNEL" ] && [ -f "$A3KERNEL" ]; then
   mcopy -o -i "$OUT" "$A3KERNEL" ::/a3-Image || { echo "mcopy a3-Image failed" >&2; exit 1; }
   echo "   ESP carries the A3 kernel: $(basename "$A3KERNEL")"
+
+  #
+  # The ESP's kernel is the released one, i.e. the ROLLBACK pair, and its
+  # command line is not the one the kernel bundle ships for the installed
+  # kernel: a3_kernel=rollback, dtb beside it, and root/. This file has to be
+  # regenerated whenever that kernel is replaced - the bundle's own
+  # boot/refind_linux.conf says a3_kernel=prod and must not be reused here.
+  #
+  # It sits at the ESP root, next to \a3-Image, which is where rEFInd looks for
+  # a kernel's option file. Entry 2 boots this pair with explicit options either
+  # way; the file matters if the kernel is ever discovered instead of listed.
+  #
+  cat > "$WORK/refind_linux.conf" <<'ESPOPTS'
+"Boot (rollback, ESP kernel)" "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+"Boot (rollback, eMMC rootfs)" "a3_kernel=rollback dtb=a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+ESPOPTS
+  mcopy -o -i "$OUT" "$WORK/refind_linux.conf" ::/refind_linux.conf \
+    || { echo "mcopy refind_linux.conf failed" >&2; exit 1; }
+  echo "   ESP carries refind_linux.conf for the rollback kernel (a3_kernel=rollback)"
 fi
 if [ -n "$A3DTB" ] && [ -f "$A3DTB" ]; then
   mcopy -o -i "$OUT" "$A3DTB" ::/a3.dtb || { echo "mcopy a3.dtb failed" >&2; exit 1; }
@@ -466,11 +485,21 @@ use_nvram false
 # here and duplicates entries.
 scanfor manual,internal,external,optical
 
-# Only *.efi files count as loaders, i.e. no kernel is discovered on any
-# volume. Every entry on this ESP is written by hand: the two kernels we boot
-# live on ext4 volumes, and their command lines are known exactly, so there is
-# nothing for a scan to add - it could only produce option-less duplicates.
-scan_all_linux_kernels false
+# Kernels without an extension ("Image", "vmlinuz*", "kernel*") are discovered
+# too. That is the whole mechanism now: every entry on this ESP except 1, 2, 5 and
+# 6 comes from the scanner, which runs after LoadDrivers() and therefore walks the
+# microSD card with ext4_aa64.efi (or FatDxe) loaded - the one thing a hand-written
+# "volume" line cannot do for a non-FAT volume.
+#
+# The command line for a discovered kernel comes from the file next to it, that is
+# \boot\refind_linux.conf: Tools/build-kernel.sh puts it into the kernel bundle and
+# install.sh copies it into the rootfs /boot.
+scan_all_linux_kernels true
+
+# Keep the eMMC root filesystem out of the kernel scan: its kernel is entry 1, with
+# the command line we want, and discovering it again would add a duplicate. This is
+# the fnOS rootfs GPT partition GUID.
+dont_scan_volumes + 6FCE83A6-5273-4748-1145-C205EBB4B8AD
 
 # The one file rEFInd would still turn into a boot entry of its own:
 # /A3EmmcInfo.efi sits in the ESP root, and with "internal" in scanfor rEFInd
@@ -571,38 +600,24 @@ REFINDCONF
   # file and spliced with sed's r/d because it is several lines and a s|||
   # replacement would have to escape them.
   cat > "$WORK/tf_entry.txt" <<'TFENTRY'
-# 3) Alpine: kernel and device tree on the card's FAT partition, root filesystem
-#    on the card's ext4 partition.
+# 3) and 4) are gone on purpose.
 #
-#    Why the kernel is on FAT: rEFInd can only bind a hand-written "volume" to a
-#    volume that is already readable while refind.conf is parsed, and at that
-#    moment the only drivers loaded are the firmware's own - i.e. FAT. The card's
-#    ext4 volume is not readable to rEFInd on this board (the same ext4 driver
-#    reads the eMMC's ext4 fine, so the difference is on the block-IO side), and
-#    the firmware's FatDxe needs no rEFInd driver at all: the volume label is
-#    known at parse time.
+# rEFInd discovers the microSD kernel itself: ScanForBootloaders() runs after
+# LoadDrivers(), so it walks the card with ext4_aa64.efi (or FatDxe) loaded and
+# binds the volume it found the kernel on - no "volume" line needed, and nothing
+# breaks when the card is repartitioned or renamed.
 #
-#    Layout on the card:
-#      p1  512 MB  FAT32, label TFBOOT   -> \boot\Image, \boot\a3.dtb
-#      p2  rest    ext4                  -> the root filesystem
+# Its command line comes from the file next to the kernel,
+#   \boot\refind_linux.conf
+# (config.c:1221, ReadLinuxOptionsFile - the first source it tries), which the
+# kernel bundle now ships as boot/refind_linux.conf and install.sh copies into
+# the rootfs /boot. Without that file rEFInd falls back to /etc/fstab and then to
+# the Discoverable Partitions spec, both of which only ever produce "ro root=..."
+# - no dtb=, no console=, which panics on this board.
 #
-#    The label is the FAT one (mkfs.vfat -n TFBOOT), not the GPT partition name:
-#    rEFInd matches VolName, which the firmware's FAT driver reports.
-#
-#    "dtb=" is resolved by the kernel's own EFI stub on the volume the kernel
-#    came from, hence \boot\a3.dtb next to \boot\Image on the FAT partition.
-menuentry "3) Alpine: kernel from the card's FAT, root on the card" {
-    icon /EFI/BOOT/icons/os_alpine.png
-    volume TFBOOT
-    loader \boot\Image
-    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p2 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-}
-
-menuentry "4) Alpine: kernel from the ESP, root on the card" {
-    icon /EFI/BOOT/icons/os_alpine.png
-    loader \a3-Image
-    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p2 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-}
+# Fixed entries for the card were removed with them: a hand-written "volume" can
+# only name a volume that is already readable while refind.conf is parsed, which
+# restricts it to FAT (or a GPT identity), and the card layout is free to change.
 TFENTRY
 
   # The @REFIND_TEXTONLY@ line is the only trace of the mode in the file: with
