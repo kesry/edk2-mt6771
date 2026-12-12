@@ -385,14 +385,12 @@ timeout @REFIND_TIMEOUT@
 # which are ordinary entries here).
 default_selection "@REFIND_DEFAULT@"
 
-# Always keep a log.  rEFInd writes it next to its binary - EFI/BOOT/refind.log
-# on this ESP - and rotates the previous one to refind.log-old (log.c,
-# StartLogging(); log.h:34 LOGFILE).  It is UTF-16LE, so read it with
-#   iconv -f UTF-16LE -t UTF-8 refind.log     (or: tr -d '\0' < refind.log)
-# Level 3 is the level that records volume identification and every scan
-# directory, which is exactly what is needed when an entry does not show up.
-# It costs one small file write per boot; the ESP is writable.
-log_level 3
+# No log_level here on purpose.  rEFInd 0.14.2 cannot create the file from
+# scratch: StartLogging() calls RotateLogFile() first, which returns
+# EFI_NOT_FOUND when refind.log does not exist yet, and the code only opens the
+# file when that call SUCCEEDS (log.c, StartLogging).  On a fresh ESP that means
+# no log is ever written, so the option would be dead weight.  Diagnostics are
+# done with "textonly" (see the graphics note below) instead.
 
 # Never write rEFInd's own variables (PreviousBoot, HiddenTags, ...) to NVRAM.
 # This board has a plain variable store and nothing to gain from the writes;
@@ -446,27 +444,30 @@ use_nvram false
 #use_graphics_for +linux
 @REFIND_TEXTONLY@
 
-# Automatic scanning is OFF: "manual" only, i.e. exactly the stanzas below and
-# nothing else.
+# Which classes of volumes to scan.  NOT "manual" alone:
 #
-# Why: every entry rEFInd discovers on its own arrives without our command line.
-# It has no dtb= (rEFInd 0.14.2 has no such token; the kernel's EFI stub reads
-# it from the cmdline) and no console=, and its fallbacks can only ever produce
-# "ro root=<something>" - see config.c GenerateOptionsFromEtcFstab() and
-# GenerateOptionsFromPartTypes(), both of which write "ro root=..." and nothing
-# else.  On this board that boots to a panic, so the entries are written by hand
-# here instead, where the command line is known exactly.
+#   A manual-only scan leaves the menu holding nothing but the stanzas below,
+#   and when those entries cannot be resolved (the microSD one cannot - see the
+#   volume note further down) rEFInd ends up with an empty menu and simply
+#   returns to the firmware, which then falls back to its built-in UEFI Shell.
+#   That is exactly what a "scanfor manual" build did on hardware: no rEFInd at
+#   all, straight to the Shell.  internal/external keep the menu non-empty.
 #
-# The three scan classes that are NOT listed:
-#   internal / external  would add a duplicate, option-less entry for every
-#                        kernel and .efi file on the eMMC and on the card;
-#   optical              nothing to scan (the installer ISO path is gone);
-#   firmware             the Boot#### list is not useful here and duplicates.
-scanfor manual
+#   What keeps the *automatic* entries out is the line below, not this one:
+#   with scan_all_linux_kernels false rEFInd only ever treats *.efi files as
+#   loaders, so no kernel is discovered on any volume - our kernels are "Image"
+#   with no extension.  The remaining .efi files on this ESP are rEFInd itself
+#   (skipped) and \EFI\tools\* (skipped by rEFInd's own EFI\tools exemption),
+#   so the menu is exactly the hand-written entries.
+#
+# manual = the stanzas below, internal = EFI programs on this ESP, external =
+# USB sticks, optical = CD/DVD.  No "firmware": the Boot#### list is not useful
+# here and duplicates entries.
+scanfor manual,internal,external,optical
 
-# Belt and braces: with "scanfor manual" this is already moot, but if somebody
-# adds "internal" back on the ESP, kernels still have to be named *.efi to be
-# picked up - our kernels are "Image" with no extension.
+# Only *.efi files count as loaders (see above).  Do not turn this on: every
+# extension-less kernel rEFInd found would arrive without our command line -
+# no dtb=, no console= - and boot to a panic.
 scan_all_linux_kernels false
 
 # ---------------------------------------------------------------------------
