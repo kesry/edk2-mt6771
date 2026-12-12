@@ -2304,19 +2304,22 @@ A3SdFullInitialize (
 // dark waiting for a human is far worse than a log line nobody can read (#1165
 // was exactly that mistake, on a phone with no visible panel).
 //
-// So rather than block, reprint: one EVT_TIMER at TPL_CALLBACK, once a second,
-// thirty times, then the event deletes itself. Nothing waits, the budget is
-// fixed, and whatever the screen was used for, the summary is back within a
-// second. The callback does no MMIO at all - it only walks the BlockIo handle
-// list, so it cannot disturb a controller another driver owns.
+// So rather than block, reprint: one EVT_TIMER at TPL_CALLBACK, six times at
+// ten-second intervals, then the event deletes itself. Nothing waits and the
+// budget is fixed. Ten seconds, not one, because a per-second reprint fights the
+// screen: it interleaves with whatever the Shell is drawing and reads as a
+// flicker (#1166). Ten seconds lands after the Shell has finished its own
+// start-up output and stays readable. The callback does no MMIO at all - it only
+// walks the BlockIo handle list, so it cannot disturb a controller another
+// driver owns.
 //
 // It re-enumerates on every pass instead of caching the first answer, so that a
 // BlockIo published late still shows up, and so that the reader can tell "the
 // driver ran and published nothing" from "the driver never ran" (the latter has
 // no reprint at all).
 //
-#define A3_SD_REPRINT_PERIOD  1000000u   // 1 s (EFI timer unit = 100 ns)
-#define A3_SD_REPRINT_MAX     30u        // then the event deletes itself
+#define A3_SD_REPRINT_PERIOD  100000000u  // 10 s (EFI timer unit = 100 ns)
+#define A3_SD_REPRINT_MAX     6u          // 6 * 10 s = 60 s, then stop
 
 STATIC EFI_EVENT  mSdReprintEvent = NULL;
 STATIC UINTN      mSdReprints     = 0;
@@ -2328,13 +2331,26 @@ STATIC UINTN      mSdReprints     = 0;
   Partitions count too - a partitioned eMMC yields one handle per partition,
   all carrying the same node - so the numbers are "handles", not "disks", and
   the caller prints them as such.
+
+  The microSD handle's geometry is returned as well, so the screen can show
+  that a *card* answered (LastBlock) and not merely that a driver installed a
+  protocol object. It comes from EFI_BLOCK_IO_MEDIA, i.e. from what the SD
+  driver published, so it needs no register access here.
+
+  @param  Total        Optional; number of BlockIo handles.
+  @param  Emmc         Optional; handles carrying the eMMC vendor node.
+  @param  Sd           Optional; handles carrying the microSD vendor node.
+  @param  SdLastBlock  Optional; LastBlock of the first microSD handle.
+  @param  SdBlockSize  Optional; BlockSize of the first microSD handle.
 **/
 STATIC
 VOID
 A3SdCountBlockIo (
-  OUT UINTN  *Total  OPTIONAL,
-  OUT UINTN  *Emmc   OPTIONAL,
-  OUT UINTN  *Sd     OPTIONAL
+  OUT UINTN    *Total        OPTIONAL,
+  OUT UINTN    *Emmc         OPTIONAL,
+  OUT UINTN    *Sd           OPTIONAL,
+  OUT EFI_LBA  *SdLastBlock  OPTIONAL,
+  OUT UINTN    *SdBlockSize  OPTIONAL
   )
 {
   EFI_HANDLE  *Handles;
@@ -2376,6 +2392,27 @@ A3SdCountBlockIo (
           break;
         }
         if (CompareGuid (&Ven->Guid, &gMt6771SdHostDevicePathGuid)) {
+          if ((SdCount == 0) &&
+              ((SdLastBlock != NULL) || (SdBlockSize != NULL)))
+          {
+            EFI_BLOCK_IO_PROTOCOL  *Blk;
+
+            Blk = NULL;
+            if (!EFI_ERROR (gBS->HandleProtocol (
+                                  Handles[Index],
+                                  &gEfiBlockIoProtocolGuid,
+                                  (VOID **)&Blk
+                                  )) &&
+                (Blk != NULL) && (Blk->Media != NULL))
+            {
+              if (SdLastBlock != NULL) {
+                *SdLastBlock = Blk->Media->LastBlock;
+              }
+              if (SdBlockSize != NULL) {
+                *SdBlockSize = Blk->Media->BlockSize;
+              }
+            }
+          }
           SdCount++;
           break;
         }
@@ -2405,9 +2442,13 @@ A3SdReprint (
   IN VOID       *Context
   )
 {
-  UINTN  Total;
-  UINTN  Emmc;
-  UINTN  Sd;
+  UINTN    Total;
+  UINTN    Emmc;
+  UINTN    Sd;
+  EFI_LBA  LastBlock;
+  UINTN    BlockSize;
+  UINT64   Bytes;
+  UINTN    Tick;
 
   if (++mSdReprints > A3_SD_REPRINT_MAX) {
     gBS->SetTimer (Event, TimerCancel, 0);
@@ -2415,24 +2456,44 @@ A3SdReprint (
     mSdReprintEvent = NULL;
     return;
   }
+  Tick = mSdReprints;
 
-  Total = 0;
-  Emmc  = 0;
-  Sd    = 0;
-  A3SdCountBlockIo (&Total, &Emmc, &Sd);
+  //
+  // Re-enumerate on every pass rather than caching the first answer: a BlockIo
+  // published later still shows up, and an empty list is itself the evidence
+  // that nothing was published - which is why nothing here is remembered.
+  //
+  Total     = 0;
+  Emmc      = 0;
+  Sd        = 0;
+  LastBlock = 0;
+  BlockSize = 0;
+  A3SdCountBlockIo (&Total, &Emmc, &Sd, &LastBlock, &BlockSize);
 
-  A3SdLog (L"A3 SD: [reprint %u/%u] BlockIo=%u\r\n",
-           (UINT32)mSdReprints, (UINT32)A3_SD_REPRINT_MAX, (UINT32)Total);
+  A3SdLog (L"A3 SD [%u/%u]: BlockIo=%u handle(s)\r\n",
+           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX, (UINT32)Total);
   if (Emmc != 0) {
-    A3SdLog (L"A3 SD:   eMMC    VenHw(%g) x%u\r\n",
+    A3SdLog (L"A3 SD [%u/%u]:   VenHw(%g) eMMC x%u\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
              &gA3EmmcDevicePathGuid, (UINT32)Emmc);
   }
   if (Sd != 0) {
-    A3SdLog (L"A3 SD:   microSD VenHw(%g) x%u\r\n",
+    A3SdLog (L"A3 SD [%u/%u]:   VenHw(%g) microSD x%u  <- this line = published\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
              &gMt6771SdHostDevicePathGuid, (UINT32)Sd);
+    Bytes = (BlockSize != 0)
+              ? MultU64x32 ((UINT64)LastBlock + 1, (UINT32)BlockSize)
+              : 0;
+    A3SdLog (L"A3 SD [%u/%u]: microSD BlockIo OK: LastBlock=%lu, %u MB of %u B\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
+             (UINT64)LastBlock,
+             (UINT32)DivU64x32 (Bytes, 1024 * 1024),
+             (UINT32)BlockSize);
   } else {
-    A3SdLog (L"A3 SD: probe entry ran, but no SD BlockIo was published\r\n");
-    A3SdLog (L"A3 SD: (this line reprints every second for 30s)\r\n");
+    A3SdLog (L"A3 SD [%u/%u]: SD BlockIo NOT published\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
+    A3SdLog (L"A3 SD [%u/%u]:   (the probe driver installs none by design)\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
   }
 }
 
@@ -2473,7 +2534,7 @@ Mt6771SdHostDxeInitialize (
                    );
     gST->ConOut->OutputString (
                    gST->ConOut,
-                   L"A3 SD: probe build returning (summary every 1s, 30x)\r\n"
+                   L"A3 SD: probe build returning (summary every 10s, 6x)\r\n"
                    );
   }
 

@@ -340,27 +340,38 @@ CSD 位定义：`CSD_STRUCTURE[127:126]`、v1 的 `C_SIZE[73:62]`/`C_SIZE_MULT[4
 
 **通道 1：探针驱动自己周期性重播（`A3_SD_PROBE_ONLY=1` 时）**
 
-驱动入口不阻塞、不等按键、不 Stall（早期版本用 5 秒 Stall 和等按键，都让机器
-黑着等，被否掉了），只挂一个 1 秒周期定时器，重播 30 次后自己删除：
+驱动入口不阻塞、不等按键、不 Stall（早期版本用 5 秒 Stall、等按键、1 秒重播，
+分别造成黑屏等待和屏幕闪烁，都被否掉了），只挂一个 **10 秒**周期定时器，重播 **6 次**
+（约 60 秒）后自己删除。10 秒不是 1 秒：1 秒会和 Shell 自己的输出抢屏，看起来就是闪；
+10 秒落在 Shell 启动输出结束之后。
 
 ```
 A3 SD: probe build reached - driver dispatched
-A3 SD: probe build returning (summary every 1s, 30x)
-A3 SD: [reprint 1/30] BlockIo=3
-A3 SD:   eMMC    VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C) x3
-A3 SD:   microSD VenHw(8F2B1C34-5D7A-4C19-9E22-74B10C3D5518) x1
+A3 SD: probe build returning (summary every 10s, 6x)
+A3 SD [1/6]: BlockIo=4 handle(s)
+A3 SD [1/6]:   VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C) eMMC x3
+A3 SD [1/6]:   VenHw(8F2B1C34-5D7A-4C19-9E22-74B10C3D5518) microSD x1  <- this line = published
+A3 SD [1/6]: microSD BlockIo OK: LastBlock=636702, 310 MB of 512 B
+```
+
+没发布时（探针版的设计就是这样）：
+
+```
+A3 SD [1/6]: SD BlockIo NOT published
+A3 SD [1/6]:   (the probe driver installs none by design)
 ```
 
 判读（三选一，都有明确含义）：
 
 | 看到什么 | 结论 |
 |---|---|
-| 连 `A3 SD:` 一行都没有 | 模块根本没 dispatch（FV 里没有，或 Depex 没满足）|
-| 有 `[reprint n/30]`，但提示 `probe entry ran, but no SD BlockIo was published` | 跑了，但没发布 BlockIo（探针版本来就不发布，这是预期的）|
-| `microSD VenHw(8F2B1C34-…)` 出现 | 驱动发布了 BlockIo，控制器→卡→BlockIo 全通 |
+| 连 `A3 SD` 一行都没有 | 模块根本没 dispatch（FV 里没有，或 Depex 没满足）|
+| 有 `[n/6]`，但结论是 `SD BlockIo NOT published` | 跑了，但没发布 BlockIo（探针版本来就不发布，这是预期的）|
+| `microSD … <- this line = published` 出现 | 驱动发布了 BlockIo，控制器→卡→BlockIo 全通；`LastBlock` 就是卡的真实容量 |
 
 每次重播都**重新枚举** BlockIo 句柄，不是缓存第一次的结果，所以"晚发布"也能反映
-出来；回调里不做任何 MMIO，不会扰动控制器。
+出来；`LastBlock`/`BlockSize` 取自 `EFI_BLOCK_IO_MEDIA`，不碰寄存器；回调里不做
+任何 MMIO，不会扰动控制器。
 
 **通道 2：Shell 启动后自动跑的 `A3EmmcInfo.efi`**
 
