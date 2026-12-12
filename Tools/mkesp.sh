@@ -466,25 +466,11 @@ use_nvram false
 # here and duplicates entries.
 scanfor manual,internal,external,optical
 
-# Kernels WITHOUT an extension are discovered too ("Image", "vmlinuz*",
-# "kernel*").  This is the only mechanism that can reach a kernel on an ext4
-# volume: the scanner runs after LoadDrivers(), so it walks the volume with the
-# ext4 driver loaded and binds it itself - a hand-written "volume" cannot do
-# that (see the microSD note below).
-#
-# It is safe here because the kernels it can find are handled:
-#   - the card's \boot\Image: wanted, and its command line comes from
-#     \boot\refind_linux.conf on the card (without that file it would boot with
-#     "ro root=..." and panic - no dtb=, no console=);
-#   - the eMMC rootfs \boot\Image: excluded by dont_scan_volumes below.
-# The Debian installer kernel that used to sit at the ESP root is gone with GRUB.
-scan_all_linux_kernels true
-
-# Keep the eMMC root filesystem out of the kernel scan: its kernel is entry 1
-# (hand-written, with the command line we want), and discovering it again would
-# add a duplicate entry with the wrong options. This is the fnOS rootfs GPT
-# partition GUID - the same value entry 1 uses for volume.
-dont_scan_volumes + 6FCE83A6-5273-4748-1145-C205EBB4B8AD
+# Only *.efi files count as loaders, i.e. no kernel is discovered on any
+# volume. Every entry on this ESP is written by hand: the two kernels we boot
+# live on ext4 volumes, and their command lines are known exactly, so there is
+# nothing for a scan to add - it could only produce option-less duplicates.
+scan_all_linux_kernels false
 
 # The one file rEFInd would still turn into a boot entry of its own:
 # /A3EmmcInfo.efi sits in the ESP root, and with "internal" in scanfor rEFInd
@@ -585,30 +571,35 @@ REFINDCONF
   # file and spliced with sed's r/d because it is several lines and a s|||
   # replacement would have to escape them.
   cat > "$WORK/tf_entry.txt" <<'TFENTRY'
-# No hand-written entry for the microSD card, and none is possible.
+# 3) Alpine: kernel and root filesystem on the microSD card.
 #
-# A hand-written "volume <x>" can never address a non-FAT volume. rEFInd parses
-# refind.conf once, before it loads its own filesystem drivers (main.c:499 vs
-# main.c:506), and the volume token only takes effect when the volume is already
-# readable with a RootDir (config.c:983-988). At that moment the firmware's FAT
-# driver is the only one loaded, so an ext4 volume has RootDir == NULL and the
-# token is silently ignored - the entry falls back to SelfVolume (this ESP) and
-# reports "Not found while loading Image". A correct GPT partition GUID, a
-# partition name or an ext4 label make no difference; the whole class of
-# identities is unusable there.
+#    Hand-written on purpose: entry 1 above is the same shape - "volume <GPT
+#    partition GUID>" plus "loader \boot\Image" - and it boots the eMMC's ext4
+#    rootfs, so the mechanism works for ext4 on this firmware. This entry is the
+#    card's equivalent.
 #
-# The card's kernel is reached the other way round: ScanForBootloaders() runs
-# AFTER LoadDrivers() and the second ScanVolumes() (main.c:506-526), so it walks
-# the card's ext4 with the ext4 driver loaded and binds the volume itself. That
-# is why scan_all_linux_kernels is true above. Its command line comes from
-#   \boot\refind_linux.conf      on the card, next to the kernel
-# (config.c:1221, ReadLinuxOptionsFile - first source it tries). Without that
-# file rEFInd falls back to /etc/fstab and then to the Discoverable Partitions
-# spec, both of which only ever produce "ro root=..." - no dtb=, no console=,
-# which panics on this board.
+#    The GUID is the card's GPT partition unique GUID, i.e. exactly what the
+#    kernel reports as PARTUUID:
+#      blkid -o value -s PARTUUID /dev/mmcblk1p1
+#    An msdos table carries neither a name nor a per-partition GUID, and a
+#    filesystem label is not readable while refind.conf is parsed (no ext4
+#    driver yet), so the card has to stay GPT. Re-creating its partition table
+#    changes this value and the line below has to follow.
 #
-# The eMMC rootfs is excluded with dont_scan_volumes above so the only kernel
-# discovered this way is the card's.
+#    The card must carry \boot\Image with \boot\a3.dtb beside it: "dtb=" is
+#    resolved by the kernel's own EFI stub, on the volume the kernel came from.
+menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
+    volume 47D37725-F63D-4CD1-9F88-EA40911AF0B9
+    loader \boot\Image
+    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+}
+
+menuentry "4) Alpine: kernel from the ESP, root filesystem on the microSD card" {
+    icon /EFI/BOOT/icons/os_alpine.png
+    loader \a3-Image
+    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+}
 TFENTRY
 
   # The @REFIND_TEXTONLY@ line is the only trace of the mode in the file: with
