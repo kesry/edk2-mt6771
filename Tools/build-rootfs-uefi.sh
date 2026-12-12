@@ -24,7 +24,12 @@ set -eu
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-$PWD/work-rootfs}
 OUT=${OUT:-$PWD/out-rootfs}
+# Packing is shared with the debian/alpine builders now: the image has to be
+# sized from its content, defragmented and de-sparsified, because rEFInd's ext4
+# driver cannot open a boot/Image that mke2fs -d left sparse. See rfs_pack().
+. "${SELF_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}/Tools/rootfs-lib.sh"
 IMG_SIZE_G=${IMG_SIZE_G:-8}
+IMG_MAX_MB=${IMG_MAX_MB:-}
 MAINLINE_DIR=${MAINLINE_DIR:-$WORK/mainline}
 mkdir -p "$WORK" "$OUT"
 
@@ -455,25 +460,12 @@ else
   echo "WARNING: not running as root; the image will have wrong ownership" >&2
 fi
 
-IMG="$OUT/a3-rootfs-uefi.img"
-SIMG="$OUT/a3-rootfs-uefi.simg"
-rm -f "$IMG" "$SIMG"
-echo "== packing ${IMG_SIZE_G}G ext4 =="
-truncate -s "${IMG_SIZE_G}G" "$IMG"
-mke2fs -q -t ext4 -F -d "$ROOT" -L fnos-root "$IMG"
-e2fsck -fy "$IMG" >/dev/null 2>&1 || true
-
-if command -v img2simg >/dev/null 2>&1; then
-  echo "== converting to sparse (simg) =="
-  img2simg "$IMG" "$SIMG"
-  ls -lh "$SIMG"
-  md5sum "$SIMG"
-  # fastboot only accepts the sparse image; keeping the 8G raw around just
-  # bloats the artifact, so drop it once the conversion succeeded.
-  rm -f "$IMG"
-else
-  echo "WARNING: img2simg missing, only the raw image was produced" >&2
-  ls -lh "$IMG"
-fi
-
+#
+# One code path for all three rootfs images (see rfs_pack in Tools/rootfs-lib.sh):
+# size from content, mke2fs -d, rewrite boot/* densely, e4defrag, shrink to the
+# minimum, verify, then convert to sparse. This script used to truncate a fixed
+# `IMG_SIZE_G` GiB file, which shipped mostly empty space and skipped the
+# defragmentation that rEFInd needs.
+#
+rfs_pack "$ROOT" "$OUT" "a3-rootfs-uefi" "fnos-root" "$IMG_MAX_MB" 0
 echo "done"

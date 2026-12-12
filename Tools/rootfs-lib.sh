@@ -1,13 +1,15 @@
 #!/bin/sh
 # Shared helpers for the A3 rootfs builders.
 #
-# Sourced by Tools/build-rootfs-debian.sh and Tools/build-rootfs-alpine.sh so the
-# two distributions cannot drift apart on the parts that must stay identical:
-# how the kernel bundle is installed, how the console is wired up, and how the
-# ext4/sparse image is packed.
+# Sourced by all three rootfs builders - Tools/build-rootfs-debian.sh,
+# Tools/build-rootfs-alpine.sh and Tools/build-rootfs-uefi.sh - so they cannot
+# drift apart on the parts that must stay identical: how the kernel bundle is
+# installed, how the console is wired up, and how the ext4/sparse image is packed.
 #
-# Not used by Tools/build-rootfs-uefi.sh: that one delegates to the mainline
-# fnOS script, which does its own packing.
+# The packing in particular is not optional: rfs_pack is what keeps boot/Image
+# dense and contiguous, and rEFInd's ext4 driver cannot open the sparse file that
+# mke2fs -d produces on its own. build-rootfs-uefi.sh used to truncate a fixed
+# 8 GiB image and skip all of it.
 #
 # Every function takes explicit arguments and writes only under the paths it is
 # given, so the callers stay readable.
