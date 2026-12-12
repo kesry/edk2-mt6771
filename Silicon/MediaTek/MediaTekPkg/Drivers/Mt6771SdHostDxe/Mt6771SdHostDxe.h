@@ -250,6 +250,12 @@
 #define APMIXED_MSDCPLL_CON1     0x0254u
 #define APMIXED_MSDCPLL_PWR      0x025cu
 //
+// Control PLLs, same PLL() table (clk-mt6771.c:1925-1936): mainpll CON0 0x220
+// PWR 0x22C, univ2pll CON0 0x230 PWR 0x23C. Both must be up for the SoC to run.
+//
+#define APMIXED_MAINPLL_PWR      0x022cu
+#define APMIXED_UNIV2PLL_PWR     0x023cu
+//
 // PWR_CON0 bits, from MTK.clk.s own PLL sequence (clk-mtk-v1.h): PWR_ON bit0,
 // ISO_EN bit1, PLL_EN bit4. The vendor table.s enable mask for MSDCPLL is
 // 0x1 (clk-mt6771.c:1937), and the canonical power-up is: set PWR_ON, clear

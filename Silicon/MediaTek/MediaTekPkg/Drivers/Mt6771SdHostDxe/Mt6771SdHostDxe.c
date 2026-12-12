@@ -3038,7 +3038,25 @@ A3SdReprint (
                Cfg4, Mux, Upd);
       A3SdLog (L"A3 SD: peek msdc30_1_sel=%u (0=26M 1=univpll_d3_d2 2=syspll_d3_d2 3=syspll_d7 4=msdcpll_d2=200M)\r\n",
                Mux);
+      //
+      // Same register, the other three fields (clk-mt6771.c:803-812). These are
+      // the control: msdc50_0_sel feeds the eMMC and the eMMC works, so if this
+      // reads 0 as well, then CK_CFG_4 reading 0 means "the page answers 0", not
+      // "MSDC1 is unconfigured" - which would make the mux question moot.
+      //
+      A3SdLog (L"A3 SD: peek cfg4 fields: msdc50_hclk=%u msdc50_0=%u msdc30_2=%u\r\n",
+               (Cfg4 >> 0) & 0x3u,
+               (Cfg4 >> 8) & 0x7u,
+               (Cfg4 >> 24) & 0x7u);
     }
+    //
+    // Control PLLs: mainpll and univ2pll must be up for the SoC to run at all,
+    // so their PWR_CON0 is a known-good sample of the same read path that said
+    // MSDCPLL is off. Both live in APMIXED, a page this firmware already drives.
+    //
+    A3SdLog (L"A3 SD: peek control mainpll PWR=0x%08x univ2pll PWR=0x%08x\r\n",
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_MAINPLL_PWR),
+             MmioRead32 (MT6771_APMIXED_BASE + APMIXED_UNIV2PLL_PWR));
   }
 }
 

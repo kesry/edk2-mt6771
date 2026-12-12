@@ -542,6 +542,35 @@ compat/apmixed/a3-apmixed.c` 里记录过（VDEC/VENC：PLL 没起来，寄存�
 | MSDCPLL | apmixed(`0x1000c000`) `CON0=+0x250`、`CON1=+0x254`、`PWR_CON0=+0x25C`，使能位 bit0 | `clk-mt6771.c:1937`（`PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, ...)`）|
 | MSDCPLL 速率 | LK DTB 里 `clk_msdcpll` = `0x17d78400` = 400 MHz → `msdcpll_d2` = 200 MHz | `lk-vendor.dtb` 的 `clocks/clk_msdcpll` |
 
+### 时钟 ID 交叉验证：`msdc30_1_sel` 确实属于 MSDC1
+
+担心的是「200 MHz 会不会是 eMMC 的、TF 不该用这个 mux」。用三份互相独立的证据排除：
+
+1. **LK DTB 的时钟 ID**（`Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb`）：
+   `msdc@11240000  clocks = <0x15 0x29 0x15 0x1e>`、`clock-names = [msdc1-clock, msdc1-hclock]`。
+   phandle `0x15` 解析出来是 **`infracfg_ao@10001000`**（不是 topckgen），
+   而 `0x29`=41、`0x1e`=30 在 `dt-bindings/clock/mt6771-clk.h:202,213` 里正是
+   **`INFRACFG_AO_MSDC1_SCK_CG`** 和 **`INFRACFG_AO_MSDC1_CG`**。
+   → MSDC1 在 LK 的树里只挂这两个**门控**，一个 topckgen 时钟都没有。
+2. **门控的父时钟**（`clk-mt6771.c:1090,1112`）：
+   `MSDC1_CG` 的父是 `axi_sel`（总线），`MSDC1_SCK_CG` 的父是 **`msdc30_1_sel`**；
+   而 `MSDC0_SCK_CG` 的父是 `msdc50_0_sel`。SD 与 eMMC 的卡时钟 mux **在这一层就分开了**。
+3. **同一寄存器的四个字段**（`:803-812`）：`CK_CFG_4` 里
+   bits 0..1 = `msdc50_hclk_sel`、bits 8..10 = `msdc50_0_sel`（eMMC）、
+   bits 16..18 = `msdc30_1_sel`（SD）、bits 24..26 = `msdc30_2_sel`。
+   所以「读错寄存器」的可能不存在：两路 mux 在同一个寄存器里，只是字段不同。
+
+另外为了判断「`CK_CFG_4` 读回 0 到底是真值还是整页死读」，探针里加了两组对照：
+
+- `CK_CFG_4` 的另外三个字段（`msdc50_hclk` / `msdc50_0` / `msdc30_2`）——eMMC 在用
+  `msdc50_0`，如果它也读 0，说明这一页返回 0 是「读不到」而不是「没配」；
+- APMIXED 里的 `mainpll` / `univ2pll` 的 `PWR_CON0`（`0x22C` / `0x23C`）——这两个 PLL
+  必须在上电状态，是同一读路径的已知良样本。
+
+eMMC 那一侧：`msdc@11230000  clocks = <0x110 0x2c>`，phandle `0x110` = `clocks/clk_msdcpll`
+（LK 当成 400 MHz 固定时钟），`clock-names` 却是 `[source, hclk]`——LK 的 DTB 在这里少给
+了一个 specifier，所以它只能当参考，不能当「eMMC 的源就是 MSDCPLL」的证据；
+对照组读数才能定这件事。
 ### #1175 读数与据此的修复
 
 第 2 拍的只读探针（topckgen 这一页在 UEFI 里**能读**，没有挂死）给出：
