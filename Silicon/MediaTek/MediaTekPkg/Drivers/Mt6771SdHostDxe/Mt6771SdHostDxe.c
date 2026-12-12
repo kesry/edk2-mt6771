@@ -125,14 +125,11 @@ STATIC EFI_GUID  gMt6771SdHostDevicePathGuid = {
 };
 
 //
-// The eMMC driver's vendor node (Mt6771MmcHostDxe.c: gMt6771EmmcHostDevicePathGuid).
-// Duplicated here on purpose, for the probe's screen summary only: it lets one
-// screenshot say "eMMC published, microSD did not" without looking at two lines
-// of output from two different modules.
+// The driver's own vendor node, gMt6771SdHostDevicePathGuid below, is what
+// identifies the microSD disk in "map" output and in rEFInd/GRUB volume lists.
+// The eMMC one is not duplicated here any more: the reprint reports a verdict,
+// not a handle list, and A3EmmcInfo.efi prints the full list from the Shell.
 //
-STATIC EFI_GUID  gA3EmmcDevicePathGuid = {
-  0x4bb9b3e8, 0x5f66, 0x49c9, { 0x9a, 0x51, 0x67, 0xa2, 0x03, 0x8e, 0x5c, 0x21 }
-};
 
 //
 // Visible on screen. DEBUG() is compiled out of RELEASE builds (MDEPKG_NDEBUG)
@@ -207,6 +204,29 @@ STATIC CONST CHAR16  *mA3SdStage       = NULL;
 STATIC EFI_STATUS     mA3SdLastStatus  = EFI_SUCCESS;
 STATIC BOOLEAN        mA3SdAttempted   = FALSE;
 STATIC BOOLEAN        mA3SdSucceeded   = FALSE;
+
+//
+// Extra detail for the failure line: "which register read what". The reprint is
+// one line, so this has to be short - but on this board the screen is the only
+// channel, and "clock-stable timed out" alone costs a flash cycle to interpret.
+//
+STATIC CHAR16         mA3SdFailDetail[136];
+
+//
+// TRUE while SdHostInit() is bringing the clock up, so SdSetClock() can name its
+// own sub-stages (clock-div / clock-stable) there, without renaming the data-path
+// ladder's failures later.
+//
+STATIC BOOLEAN        mA3SdClockNames  = FALSE;
+
+//
+// Values the reprint reports when the clock path fails. Cleared at the start of
+// every bring-up; nothing here is read from a register the driver does not own.
+//
+STATIC UINT32         mA3SdDiagCgSta   = 0;   // INFRA_AO + 0x94, gate status
+STATIC UINT32         mA3SdDiagCfg     = 0;   // MSDC_CFG, the controller's own view
+STATIC UINT32         mA3SdDiagTop4    = 0;   // topckgen CK_CFG_4, MSDC30_1 mux
+STATIC UINT32         mA3SdDiagTopUpd  = 0;   // topckgen CK_CFG_UPDATE
 
 /**
   Start the budget. Safe to call more than once; the first call wins.
@@ -295,6 +315,33 @@ A3SdFailAt (
   mA3SdLastStatus = Status;
   mA3SdSucceeded  = FALSE;
   A3SdLog (L"A3 SD: init failed at %s (%r)\r\n", Stage, Status);
+  if (mA3SdFailDetail[0] != 0) {
+    A3SdLog (L"A3 SD:   %s\r\n", mA3SdFailDetail);
+  }
+}
+
+/**
+  Record a failure together with the registers it died on.
+
+  @param  Stage   Stage name (a literal in this file).
+  @param  Status  What the failing call returned.
+  @param  Format  PrintLib format for the values, e.g. L"CFG=0x%08x CGSTA1=0x%08x".
+**/
+STATIC
+VOID
+A3SdFailAtDetail (
+  IN CONST CHAR16  *Stage,
+  IN EFI_STATUS    Status,
+  IN CONST CHAR16  *Format,
+  ...
+  )
+{
+  VA_LIST  Args;
+
+  VA_START (Args, Format);
+  UnicodeVSPrint (mA3SdFailDetail, sizeof (mA3SdFailDetail), Format, Args);
+  VA_END (Args);
+  A3SdFailAt (Stage, Status);
 }
 
 /**
@@ -622,12 +669,52 @@ SdSetClock (
   Cfg &= ~(0xfffu << MSDC_CFG_CKDIV_SHIFT);
   Cfg |= (Mode << MSDC_CFG_CKMD_SHIFT) | (Div << MSDC_CFG_CKDIV_SHIFT);
 
+  if (mA3SdClockNames) {
+    A3SdPassedStage (L"clock-div");
+  }
   SdClearBits (MSDC_CFG, MSDC_CFG_CCKPD);
   SdWrite (MSDC_CFG, Cfg);
 
+  //
+  // Read it back: if the block has no clock at all, the write goes nowhere and
+  // the register reads 0 (or 0xffffffff on an aborted access) - which is a
+  // different failure from "wrote fine, clock never stabilised".
+  //
+  {
+    UINT32  ReadBack = SdRead (MSDC_CFG);
+    UINT32  ReadDiv  = (ReadBack >> MSDC_CFG_CKDIV_SHIFT) & 0xfffu;
+
+    if (mA3SdClockNames && (ReadDiv != (Div & 0xfffu))) {
+      A3SdFailAtDetail (
+        L"clock-div",
+        EFI_DEVICE_ERROR,
+        L"CFG=0x%08x want_div=%u got_div=%u CGSTA1=0x%08x",
+        ReadBack,
+        Div & 0xfffu,
+        ReadDiv,
+        mA3SdDiagCgSta
+        );
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  if (mA3SdClockNames) {
+    A3SdPassedStage (L"clock-stable");
+  }
   Status = SdWaitBitsSet (MSDC_CFG, MSDC_CFG_CCKSB, MT6771_BUSY_WAIT_TIMEOUT_US);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_INFO, "Mt6771Sd: clock not stable, MSDC_CFG=0x%08x\n", SdRead (MSDC_CFG)));
+    mA3SdDiagCfg = SdRead (MSDC_CFG);
+    if (mA3SdClockNames) {
+      A3SdFailAtDetail (
+        L"clock-stable",
+        Status,
+        L"CFG=0x%08x CGSTA1=0x%08x TOP4=0x%08x",
+        mA3SdDiagCfg,
+        mA3SdDiagCgSta,
+        mA3SdDiagTop4
+        );
+    }
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: clock not stable, MSDC_CFG=0x%08x\n", mA3SdDiagCfg));
     return Status;
   }
 
@@ -2249,31 +2336,61 @@ SdHostInit (
   }
 
   //
-  // Open the MSDC1 gates. LK may leave them closed, and a controller without
-  // clocks never answers a command. Same register as the eMMC driver uses for
-  // MSDC0, write-1-to-set, so the MSDC0 bits are not disturbed.
+  // ---- clock-gate -------------------------------------------------------
   //
+  // Open the MSDC1 gates: INFRA1 bit4 (MSDC1_CG, the bus clock) and bit16
+  // (MSDC1_SCK_CG, the card clock). Both come from the vendor clock driver's
+  // table, not from a guess - kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113:
+  //
+  //   GATE_INFRA1(INFRACFG_AO_MSDC0_CG,     "infra_msdc0",     ...,  2)
+  //   GATE_INFRA1(INFRACFG_AO_MSDC1_CG,     "infra_msdc1",     ...,  4)
+  //   GATE_INFRA1(INFRACFG_AO_MSDC0_SCK_CG, "infra_msdc0_sck", ...,  6)
+  //   GATE_INFRA1(INFRACFG_AO_MSDC1_SCK_CG, "infra_msdc1_sck", ..., 16)
+  //
+  // and infra1_cg_regs (clk-mt6771.c:975-979) puts set/clear/status at
+  // 0x88/0x8c/0x94 of the INFRA_AO block, which is what the eMMC driver uses
+  // for MSDC0 too. If the status bits do not come up, nothing downstream can
+  // work, so this is checked instead of assumed.
+  //
+  A3SdPassedStage (L"clock-gate");
   MmioWrite32 (
     MT6771_INFRA_AO_BASE + INFRA1_CG_SET,
     (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
     );
   MicroSecondDelay (1000);
-
-  DEBUG ((
-    DEBUG_INFO,
-    "Mt6771Sd: INFRA1 CG sta=0x%08x (msdc1 b4, sck b16 expected set)\n",
-    MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA)
-    ));
+  mA3SdDiagCgSta = MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA);
+  A3SdLog (L"A3 SD: clock-gate CGSTA1=0x%08x want 0x%08x\r\n",
+           mA3SdDiagCgSta,
+           (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT));
+  if ((mA3SdDiagCgSta & (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)) !=
+      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT))
+  {
+    A3SdFailAtDetail (
+      L"clock-gate",
+      EFI_DEVICE_ERROR,
+      L"CGSTA1=0x%08x want=0x%08x",
+      mA3SdDiagCgSta,
+      (UINT32)(INFRA1_MSDC1_CG_BIT | INFRA1_MSDC1_SCK_BIT)
+      );
+    return EFI_DEVICE_ERROR;
+  }
 
   //
-  // Screen copy: MSDC1 CG (bit4) and SCK CG (bit16) must both be set in
-  // INFRA_AO 0x10001094, otherwise the controller runs with no clock and every
-  // command times out for a reason that has nothing to do with the card.
+  // ---- clock-source -----------------------------------------------------
   //
-  A3SdLog (
-    L"A3 SD: clocks on (STA1=0x%08x)\r\n",
-    MmioRead32 (MT6771_INFRA_AO_BASE + INFRA1_CG_STA)
-    );
+  // Read-only. The card clock comes from topckgen TOP_MUX_MSDC30_1 (vendor
+  // clk-mt6771.c:808-810, field bits 16..18 of CK_CFG_4, update strobe bit 18).
+  // Reported, never written: a wrong topckgen write takes the whole SoC down,
+  // and every parent in the mux list would clock 400 kHz identification fine,
+  // so the value is evidence, not a pass/fail condition.
+  //
+  A3SdPassedStage (L"clock-source");
+  mA3SdDiagTop4   = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_4);
+  mA3SdDiagTopUpd = MmioRead32 (MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG_UPDATE);
+  A3SdLog (L"A3 SD: clock-source TOPCK_CFG4=0x%08x msdc30_1_sel=%u upd=0x%08x\r\n",
+           mA3SdDiagTop4,
+           (mA3SdDiagTop4 >> TOPCK_MSDC30_1_SHIFT) & TOPCK_MSDC30_1_MASK,
+           mA3SdDiagTopUpd);
 
   DEBUG ((
     DEBUG_INFO,
@@ -2285,13 +2402,23 @@ SdHostInit (
     ));
 
   //
-  // Reset the controller first, then configure it: MSDC_CFG_RST is a full
-  // controller reset, so anything written before it can be lost. (The eMMC
-  // driver writes PIO before its reset and works, but there is no reason to
-  // depend on that ordering.)
+  // ---- clock-reset ------------------------------------------------------
   //
+  // The reset bit must clear itself. It cannot while the controller has no bus
+  // clock, so this is the first place "the gate said it opened but the block is
+  // dead" becomes visible - and the read-back value says which.
+  //
+  A3SdPassedStage (L"clock-reset");
   Status = SdResetHardware ();
   if (EFI_ERROR (Status)) {
+    mA3SdDiagCfg = SdRead (MSDC_CFG);
+    A3SdFailAtDetail (
+      L"clock-reset",
+      Status,
+      L"CFG=0x%08x (RST bit2 never cleared) CGSTA1=0x%08x",
+      mA3SdDiagCfg,
+      mA3SdDiagCgSta
+      );
     return Status;
   }
   SdWrite (MSDC_INTEN, 0);
@@ -2337,29 +2464,42 @@ SdHostInit (
   //
   LkSclk = 0;
   if (!EFI_ERROR (SdAdoptLkClock (&LkSclk))) {
-    DEBUG ((DEBUG_INFO, "Mt6771Sd: LK left the MSDC1 card clock at %u Hz\n", LkSclk));
+    A3SdLog (L"A3 SD: LK left the MSDC1 card clock at %u Hz\r\n", LkSclk);
   }
 
+  //
+  // ---- clock-div / clock-stable ----------------------------------------
+  //
+  // SdSetClock() programs the divider (clock-div) and then waits for the
+  // controller to report the clock stable (clock-stable, MSDC_CFG bit7). Those
+  // two sub-stage names are only recorded while mA3SdClockNames is set, so the
+  // data-path ladder later keeps its own name.
+  //
+  mA3SdClockNames = TRUE;
   Status = SdSetClock (A3_SD_IDENT_CLOCK_HZ);
+  mA3SdClockNames = FALSE;
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+
+  A3SdPassedStage (L"clock-top");
+  if (mSd.TopBase != 0) {
+    A3SdLog (L"A3 SD: clock-top 0x%08x=0x%08x/0x%08x (read only)\r\n",
+             (UINT32)mSd.TopBase,
+             MmioRead32 (mSd.TopBase),
+             MmioRead32 (mSd.TopBase + 4));
   }
 
   Status = SdSetBusWidth (1);
   if (EFI_ERROR (Status)) {
+    A3SdFailAt (L"clock-buswidth", Status);
     return Status;
   }
 
-  DEBUG ((
-    DEBUG_INFO,
-    "Mt6771Sd: regs after CFG=0x%08x SDC_CFG=0x%08x ADV=0x%08x top=0x%08x/0x%08x\n",
-    SdRead (MSDC_CFG),
-    SdRead (SDC_CFG),
-    SdRead (SDC_ADV_CFG0),
-    (mSd.TopBase != 0) ? MmioRead32 (mSd.TopBase) : 0,
-    (mSd.TopBase != 0) ? MmioRead32 (mSd.TopBase + 4) : 0
-    ));
-
+  mA3SdDiagCfg = SdRead (MSDC_CFG);
+  A3SdLog (L"A3 SD: clock ok CFG=0x%08x sclk=%u Hz\r\n",
+           mA3SdDiagCfg,
+           mSd.SclkHz);
   return EFI_SUCCESS;
 }
 
@@ -2390,9 +2530,10 @@ A3SdFullInitialize (
   //     to end this function is gone (it is what black-screened #1162); the
   //     reprint timer reports the result instead.
   //
-  mA3SdAttempted = TRUE;
-  mA3SdSucceeded = FALSE;
-  mA3SdStage     = L"start";
+  mA3SdAttempted   = TRUE;
+  mA3SdSucceeded   = FALSE;
+  mA3SdStage       = L"start";
+  mA3SdFailDetail[0] = 0;
   A3SdLog (L"A3 SD: init start (full build)\r\n");
   ZeroMem (&mSd, sizeof (mSd));
   mSdPioFails = 0;
@@ -2430,10 +2571,16 @@ A3SdFullInitialize (
   //    clock. SdHostInit() reaches the hardware only through SdWaitBitsClear()/
   //    SdWaitBitsSet(), which are capped per poll and check the budget.
   //
-  A3SdPassedStage (L"clock");
+  //
+  // SdHostInit() names its own sub-stages (clock-gate / clock-source /
+  // clock-reset / clock-div / clock-stable / clock-top) and records the register
+  // values that made it stop, so nothing is overwritten here - only the status
+  // is carried along for the reprint.
+  //
   Status = SdHostInit ();
   if (EFI_ERROR (Status)) {
-    A3SdFailAt (L"clock", Status);
+    mA3SdLastStatus = Status;
+    mA3SdSucceeded  = FALSE;
     A3SdLog (L"A3 SD: MSDC1 setup failed, no BlockIo\r\n");
     return EFI_SUCCESS;
   }
@@ -2528,115 +2675,13 @@ A3SdFullInitialize (
 STATIC EFI_EVENT  mSdReprintEvent = NULL;
 STATIC UINTN      mSdReprints     = 0;
 
-/**
-  Count the BlockIo handles, and how many of them sit behind one of the two
-  known host drivers' vendor device path nodes.
-
-  Partitions count too - a partitioned eMMC yields one handle per partition,
-  all carrying the same node - so the numbers are "handles", not "disks", and
-  the caller prints them as such.
-
-  The microSD handle's geometry is returned as well, so the screen can show
-  that a *card* answered (LastBlock) and not merely that a driver installed a
-  protocol object. It comes from EFI_BLOCK_IO_MEDIA, i.e. from what the SD
-  driver published, so it needs no register access here.
-
-  @param  Total        Optional; number of BlockIo handles.
-  @param  Emmc         Optional; handles carrying the eMMC vendor node.
-  @param  Sd           Optional; handles carrying the microSD vendor node.
-  @param  SdLastBlock  Optional; LastBlock of the first microSD handle.
-  @param  SdBlockSize  Optional; BlockSize of the first microSD handle.
-**/
-STATIC
-VOID
-A3SdCountBlockIo (
-  OUT UINTN    *Total        OPTIONAL,
-  OUT UINTN    *Emmc         OPTIONAL,
-  OUT UINTN    *Sd           OPTIONAL,
-  OUT EFI_LBA  *SdLastBlock  OPTIONAL,
-  OUT UINTN    *SdBlockSize  OPTIONAL
-  )
-{
-  EFI_HANDLE  *Handles;
-  UINTN        Count;
-  UINTN        Index;
-  UINTN        EmmcCount;
-  UINTN        SdCount;
-
-  Handles   = NULL;
-  Count     = 0;
-  EmmcCount = 0;
-  SdCount   = 0;
-
-  if (!EFI_ERROR (gBS->LocateHandleBuffer (
-                        ByProtocol,
-                        &gEfiBlockIoProtocolGuid,
-                        NULL,
-                        &Count,
-                        &Handles
-                        )))
-  {
-    for (Index = 0; Index < Count; Index++) {
-      CONST EFI_DEVICE_PATH_PROTOCOL  *Node;
-
-      Node = DevicePathFromHandle (Handles[Index]);
-      for ( ; (Node != NULL) && !IsDevicePathEnd (Node);
-              Node = NextDevicePathNode (Node))
-      {
-        CONST VENDOR_DEVICE_PATH  *Ven;
-
-        if ((DevicePathType (Node) != HARDWARE_DEVICE_PATH) ||
-            (DevicePathSubType (Node) != HW_VENDOR_DP))
-        {
-          continue;
-        }
-        Ven = (CONST VENDOR_DEVICE_PATH *)Node;
-        if (CompareGuid (&Ven->Guid, &gA3EmmcDevicePathGuid)) {
-          EmmcCount++;
-          break;
-        }
-        if (CompareGuid (&Ven->Guid, &gMt6771SdHostDevicePathGuid)) {
-          if ((SdCount == 0) &&
-              ((SdLastBlock != NULL) || (SdBlockSize != NULL)))
-          {
-            EFI_BLOCK_IO_PROTOCOL  *Blk;
-
-            Blk = NULL;
-            if (!EFI_ERROR (gBS->HandleProtocol (
-                                  Handles[Index],
-                                  &gEfiBlockIoProtocolGuid,
-                                  (VOID **)&Blk
-                                  )) &&
-                (Blk != NULL) && (Blk->Media != NULL))
-            {
-              if (SdLastBlock != NULL) {
-                *SdLastBlock = Blk->Media->LastBlock;
-              }
-              if (SdBlockSize != NULL) {
-                *SdBlockSize = Blk->Media->BlockSize;
-              }
-            }
-          }
-          SdCount++;
-          break;
-        }
-      }
-    }
-    if (Handles != NULL) {
-      FreePool (Handles);
-    }
-  }
-
-  if (Total != NULL) {
-    *Total = Count;
-  }
-  if (Emmc != NULL) {
-    *Emmc = EmmcCount;
-  }
-  if (Sd != NULL) {
-    *Sd = SdCount;
-  }
-}
+//
+// A3SdCountBlockIo() used to live here: the reprint enumerated every BlockIo
+// handle and printed its device path so that eMMC and microSD could be told
+// apart. With up to dozens of eMMC partitions that list buried the verdict, so
+// the reprint now states the outcome only and this driver performs no live
+// enumeration at all - A3EmmcInfo.efi is the one place that lists handles.
+//
 
 STATIC
 VOID
@@ -2646,13 +2691,7 @@ A3SdReprint (
   IN VOID       *Context
   )
 {
-  UINTN    Total;
-  UINTN    Emmc;
-  UINTN    Sd;
-  EFI_LBA  LastBlock;
-  UINTN    BlockSize;
-  UINT64   Bytes;
-  UINTN    Tick;
+  UINTN  Tick;
 
   if (++mSdReprints > A3_SD_REPRINT_MAX) {
     gBS->SetTimer (Event, TimerCancel, 0);
@@ -2663,62 +2702,40 @@ A3SdReprint (
   Tick = mSdReprints;
 
   //
-  // Re-enumerate on every pass rather than caching the first answer: a BlockIo
-  // published later still shows up, and an empty list is itself the evidence
-  // that nothing was published - which is why nothing here is remembered.
+  // One line, verdict only. Deliberately no handle enumeration and no device
+  // paths: a partitioned eMMC produces dozens of them and buries the one thing
+  // the screen is for ("did it work, and if not, where did it stop"). The Shell
+  // application A3EmmcInfo.efi prints the full BlockIo list on demand; the
+  // driver does not repeat it.
   //
-  Total     = 0;
-  Emmc      = 0;
-  Sd        = 0;
-  LastBlock = 0;
-  BlockSize = 0;
-  A3SdCountBlockIo (&Total, &Emmc, &Sd, &LastBlock, &BlockSize);
+  // What is reported is what the bring-up recorded - a BlockIo that was
+  // published and then disappeared is not worth a live re-scan here.
+  //
+  if (mA3SdSucceeded) {
+    A3SdLog (L"A3 SD [%u/%u]: OK  %lu blocks (%u MB), microSD BlockIo published\r\n",
+             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
+             (UINT64)(mSd.SectorCount - 1),
+             (UINT32)RShiftU64 (mSd.SectorCount, 11));
+    return;
+  }
 
-  A3SdLog (L"A3 SD [%u/%u]: BlockIo=%u handle(s)\r\n",
-           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX, (UINT32)Total);
-  if (Emmc != 0) {
-    A3SdLog (L"A3 SD [%u/%u]:   VenHw(%g) eMMC x%u\r\n",
+  if (mA3SdAttempted) {
+    A3SdLog (L"A3 SD [%u/%u]: FAIL at %s (%r)%s%s\r\n",
              (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-             &gA3EmmcDevicePathGuid, (UINT32)Emmc);
+             (mA3SdStage != NULL) ? mA3SdStage : L"init",
+             mA3SdLastStatus,
+             (mA3SdFailDetail[0] != 0) ? L" " : L"",
+             (mA3SdFailDetail[0] != 0) ? mA3SdFailDetail : L"");
+    return;
   }
-  if (Sd != 0) {
-    A3SdLog (L"A3 SD [%u/%u]:   VenHw(%g) microSD x%u  <- this line = published\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-             &gMt6771SdHostDevicePathGuid, (UINT32)Sd);
-    Bytes = (BlockSize != 0)
-              ? MultU64x32 ((UINT64)LastBlock + 1, (UINT32)BlockSize)
-              : 0;
-    A3SdLog (L"A3 SD [%u/%u]: microSD BlockIo OK: LastBlock=%lu, %u MB of %u B\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-             (UINT64)LastBlock,
-             (UINT32)DivU64x32 (Bytes, 1024 * 1024),
-             (UINT32)BlockSize);
-  } else {
-    //
-    // Nothing published. Say *why*, because the two reasons need opposite
-    // fixes: the probe build installs nothing on purpose, the full build got as
-    // far as the stage it names.
-    //
+
 #if A3_SD_PROBE_ONLY
-    A3SdLog (L"A3 SD [%u/%u]: SD BlockIo NOT published\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
-    A3SdLog (L"A3 SD [%u/%u]:   (the probe driver installs none by design)\r\n",
-             (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
+  A3SdLog (L"A3 SD [%u/%u]: probe build, no BlockIo by design\r\n",
+           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
 #else
-    if (mA3SdAttempted && !mA3SdSucceeded) {
-      A3SdLog (L"A3 SD [%u/%u]: init failed at %s (%r)\r\n",
-               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
-               (mA3SdStage != NULL) ? mA3SdStage : L"init",
-               mA3SdLastStatus);
-    } else if (!mA3SdAttempted) {
-      A3SdLog (L"A3 SD [%u/%u]: bring-up never ran\r\n",
-               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
-    } else {
-      A3SdLog (L"A3 SD [%u/%u]: bring-up succeeded but no BlockIo is visible\r\n",
-               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
-    }
+  A3SdLog (L"A3 SD [%u/%u]: bring-up never ran\r\n",
+           (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
 #endif
-  }
 }
 
 EFI_STATUS

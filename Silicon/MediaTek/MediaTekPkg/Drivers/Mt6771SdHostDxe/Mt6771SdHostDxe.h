@@ -175,13 +175,36 @@
 
 //
 // Clock gates. Same register as the eMMC driver but bits 4 / 16 instead of
-// 2 / 6: vendor clk-mt6771.c maps INFRACFG_AO_MSDC1_CG and
+// 2 / 6 (MSDC0) and 4 / 16 (MSDC1): vendor clk-mt6771.c maps INFRACFG_AO_MSDC1_CG and
 // INFRACFG_AO_MSDC1_SCK_CG into the infra1 gate group. infra1 set/sta are
 // 0x88 / 0x94 inside INFRA_AO (0x10001000), see Mt6771MmcHostDxe.c:55-59.
 //
 #define MT6771_INFRA_AO_BASE    0x10001000u
 #define INFRA1_CG_SET           0x0088u
 #define INFRA1_CG_STA           0x0094u
+
+//
+// TOPCKGEN: the source mux of the MSDC1 card clock. Read-only here - this driver
+// never programs the top clocks, because a wrong write to topckgen takes the
+// whole SoC's clocks with it. The values are still worth reporting, because
+// "the gate is open but the mux has no live parent" looks exactly like "the
+// controller is dead".
+//
+//   register map: kernel/6.18/vpu/vendor/clk/clk-mt6771.c
+//     CK_CFG_UPDATE = cksys + 0x004          (self-clearing update strobe)
+//     CK_CFG_4      = cksys + 0x080
+//     MUX_CLR_SET_UPD(TOP_MUX_MSDC30_1, ..., CK_CFG_4, ..., 16, 3, 23,
+//                     CK_CFG_UPDATE, 18)     -> mux field bits 16..18, update bit 18
+//     GATE_INFRA1(INFRACFG_AO_MSDC1_SCK_CG, "infra_msdc1_sck", "msdc30_1_sel", 16)
+//   base: kernel/6.18/patches/0005-a3-mainline-dts.patch:998-1000
+//     topckgen@10000000 { reg = <0x00 0x10000000 0x00 0x1000>; }
+//
+#define MT6771_TOPCKGEN_BASE     0x10000000u
+#define TOPCK_CK_CFG_UPDATE      0x0004u
+#define TOPCK_CK_CFG_4           0x0080u
+#define TOPCK_MSDC30_1_SHIFT     16u
+#define TOPCK_MSDC30_1_MASK      0x7u
+#define TOPCK_UPDATE_MSDC30_1    BIT18
 #define INFRA1_MSDC1_CG_BIT     BIT4
 #define INFRA1_MSDC1_SCK_BIT    BIT16
 

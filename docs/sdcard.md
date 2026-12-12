@@ -436,15 +436,37 @@ A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo
 4. **PMIC 门控失败就跳过 SD**：VMCH 打不开时不碰 MSDC1，只打一行。
 5. **失败绝不影响启动**：每个失败分支都 `return EFI_SUCCESS`，只记录阶段名。
 
-阶段名（重播里会原样出现）：`pmic-gate` / `clock` / `card-detect` / `cmd0` /
-`cmd8` / `acmd41` / `cmd2` / `cmd3` / `cmd9` / `csd` / `cmd7` / `cmd16` /
-`acmd51` / `data-path` / `publish`。完整版失败时屏幕上是：
+阶段名（重播里会原样出现，一行说完，不再枚举 BlockIo 句柄）：
+
+- `pmic-gate` —— MT6358 VMCH 门控（失败即跳过 MSDC1，不碰控制器）
+- 时钟线索拆成六个子阶段，因为"clock 超时"这一个词没法排查：
+  `clock-gate`（写 INFRA1 `0x88` bit4|bit16 后**回读** `0x94`）/
+  `clock-source`（只读 topckgen `CK_CFG_4` 的 msdc30_1 mux + `CK_CFG_UPDATE`）/
+  `clock-reset`（`MSDC_CFG.RST` 自清）/ `clock-div`（写分频后**回读**比对）/
+  `clock-stable`（等 `MSDC_CFG` bit7 CKSTB）/ `clock-top`（只读 `0x11e10000`）
+- 识别：`card-detect` / `cmd0` / `cmd8` / `acmd41` / `cmd2` / `cmd3` /
+  `cmd9` / `csd` / `cmd7` / `cmd16` / `acmd51` / `clock-buswidth`
+- 收尾：`data-path` / `publish`
+
+成功与失败各一行（第三次重播时屏幕上是这样）：
 
 ```
-A3 SD [3/6]: BlockIo=3 handle(s)
-A3 SD [3/6]:   VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C) eMMC x3
-A3 SD [3/6]: init failed at cmd9 (%r)
+A3 SD [3/6]: OK  636702 blocks (310 MB), microSD BlockIo published
+A3 SD [3/6]: FAIL at clock-stable (Timeout) CFG=0x00000082 CGSTA1=0x00010010 TOP4=0x00030000
 ```
+
+失败行里跟的是该阶段读到的寄存器值（每个子阶段不同：`CGSTA1` / `want` /
+`CFG` / `want_div` / `got_div` / `TOP4`）。要完整的 BlockIo 句柄列表时，去
+Shell 里跑 `A3EmmcInfo`（它本来就会自动跑一次），驱动不再重复打印那份列表。
+
+**INFRA1 门控位号的出处**（原来是"用户给的实机事实"，现在有源码了）：
+`kernel/6.18/vpu/vendor/clk/clk-mt6771.c:1088-1113` 的 `GATE_INFRA1` 表给的是
+MSDC0_CG=2、**MSDC1_CG=4**、MSDC0_SCK_CG=6、**MSDC1_SCK_CG=16**；`:975-979` 的
+`infra1_cg_regs` 给的是 set/clr/sta = `0x88/0x8c/0x94`。也就是说驱动用的
+bit4|bit16 + `0x88/0x94` 与 vendor 完全一致，**不是猜的**。
+MSDC1 的卡时钟源是 topckgen 的 `TOP_MUX_MSDC30_1`（`:808-810`，`CK_CFG_4`
+位 16..18，update 位 18）；topckgen 基址 `0x10000000` 见
+`kernel/6.18/patches/0005-a3-mainline-dts.patch:998-1000`。驱动只读不写它。
 
 ### UEFI 侧的已知未验证项
 

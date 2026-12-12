@@ -336,6 +336,19 @@ def verify_sd_host_bounded(root):
           "the poll helpers consult the budget, not just their own limit")
     check("A3SdFailAt" in text,
           "failures record a stage name for the screen summary")
+    # The screen is one line, so the stage name is the whole diagnosis. These are
+    # the names docs/sdcard.md tells the reader to look for; if one is renamed or
+    # dropped, the documentation and the firmware stop agreeing.
+    for stage in ("pmic-gate", "clock-gate", "clock-source", "clock-reset",
+                  "clock-div", "clock-stable", "clock-top", "card-detect",
+                  "cmd0", "cmd8", "acmd41", "cmd2", "cmd3", "cmd9", "csd",
+                  "cmd7", "cmd16", "acmd51", "data-path", "publish"):
+        check(L' + stage + ' in text,
+              "stage name  + stage +  is reported on screen")
+    # One line, verdict only: no handle list in the driver (A3EmmcInfo does that).
+    check("A3SdCountBlockIo" not in code,
+          "the reprint does not enumerate BlockIo handles "
+          "(A3EmmcInfo.efi prints the list)")
 
     # Safe default: an unadorned build is the probe.
     check("#ifndef A3_SD_PROBE_ONLY" in text and
