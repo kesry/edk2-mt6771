@@ -120,9 +120,9 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
       || bad "  scan_all_linux_kernels is not false: kernels would be discovered without a command line"
     # The card's entry names the card by its GPT partition GUID - the same value
     # the kernel calls PARTUUID. Losing it costs the card boot entirely.
-    grep -q 'volume 47D37725-F63D-4CD1-9F88-EA40911AF0B9' "$f" \
-      && ok "  microSD entry present (volume = the card's GPT partition GUID)" \
-      || bad "  no microSD entry for the card's partition GUID: the card cannot boot"
+    grep -q 'volume BOOT' "$f" \
+      && ok "  microSD entry present (volume BOOT = the card's GPT partition name)" \
+      || bad "  no microSD entry for volume BOOT: the card cannot boot"
     # log_level cannot work on a fresh ESP (RotateLogFile fails, StartLogging
     # then skips opening the file), so its presence is a mistake, not a feature.
     # /A3EmmcInfo.efi sits in the ESP root, so "internal" scanning would turn it

@@ -573,29 +573,27 @@ REFINDCONF
   cat > "$WORK/tf_entry.txt" <<'TFENTRY'
 # 3) Alpine: kernel and root filesystem on the microSD card.
 #
-#    "volume" takes the card's GPT partition unique GUID - the same value the
-#    kernel reports as PARTUUID (blkid -o value -s PARTUUID /dev/mmcblk1p1).
-#    That is the identity that exists today: the card is GPT, the partition
-#    handle carries the GUID (map -r shows HD(1,GPT,47D37725-...)), and rEFInd
-#    matches it in VolumeMatchesDescription(). Re-creating the card's partition
-#    table changes the GUID and this line has to follow.
+#    "volume" matches the GPT partition NAME here: rEFInd compares the string
+#    against the volume's label, its GPT partition name and its partition GUID
+#    (VolumeMatchesDescription), and the name is read straight out of the GPT
+#    entry rEFInd parses itself (lib.c:1048-1051), so it needs no filesystem
+#    driver to exist when refind.conf is parsed.
+#
+#    Name the card's partition once, data untouched:
+#      sgdisk -c 1:BOOT /dev/mmcblk1
+#      sgdisk -p /dev/mmcblk1          # Name 列应为 BOOT
+#
+#    The GUID from blkid works just as well and needs no change to the card at
+#    all - swap the volume line for this one if the name is ever lost:
+#      volume 47D37725-F63D-4CD1-9F88-EA40911AF0B9
+#    (that is blkid -o value -s PARTUUID /dev/mmcblk1p1; re-creating the
+#    partition table changes it.)
 #
 #    The card must carry \boot\Image with \boot\a3.dtb beside it: "dtb=" is
 #    resolved by the kernel's own EFI stub, on the volume the kernel came from.
-#
-#    If the card is ever repartitioned as p1 FAT32 (label A3TF, kernel+dtb) plus
-#    p2 ext4 (root), replace the volume line with "volume A3TF", point loader at
-#    the FAT copy and root= at /dev/mmcblk1p2 - a FAT volume needs no filesystem
-#    driver, so that variant does not depend on ext4_aa64.efi at all:
-#
-#      menuentry "3) Alpine: kernel from the card's FAT partition" {
-#          volume A3TF
-#          loader \boot\Image
-#          options "... dtb=boot/a3.dtb root=/dev/mmcblk1p2 ..."
-#      }
 menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
-    volume 47D37725-F63D-4CD1-9F88-EA40911AF0B9
+    volume BOOT
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
