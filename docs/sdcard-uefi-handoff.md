@@ -301,3 +301,96 @@ p2  其余   ext4                  root=/dev/mmcblk1p2
 
 读路径修好之后单分区 ext4 布局（`volume <GPT 分区名>`）也应该可用，只是内核在
 ext4 上时 rEFInd 需要 `ext4_aa64.efi` 把卷挂上——现在它不会因为预算超时而失败了。
+
+---
+
+## 最终结论（2026-12-13）：microSD 从"完全不可用"到能启动
+
+两晚的排查收敛成两个独立的 bug，都在我们自己的代码里。
+
+### bug 1：5 秒 bring-up 预算把之后所有读都判成超时
+
+```c
+// SdPioRead() 入口
+if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted before a data read\r\n");
+    return EFI_TIMEOUT;          // 连读都不读
+}
+```
+
+`A3SdPollAllowed()` 返回 `!A3SdBudgetExpired()`，那个预算是 bring-up 的**总额**
+（`A3_SD_INIT_BUDGET_US = 5000000`）。于是 bring-up 后几毫秒的分区表读成功
+（所以 `map -r` 有 `HD(1,…)`、GPT 解析正常），**5 秒之后每个读立刻 EFI_TIMEOUT**。
+
+表现：ext4 挂不上、`FatDxe` 扫目录报 `Timeout while scanning boot`、
+`A3EmmcInfo` 的 read test 在每个 LBA 都超时。
+
+修复：发布 BlockIo 成功后解除预算（`mA3SdBudgetReady = FALSE`），每次等待仍受
+`MT6771_*_WAIT_TIMEOUT_US`（2 秒，且被 `A3_SD_MAX_POLL_US` 夹住）限制。
+
+### bug 2：内核在镜像里是稀疏文件，rEFInd 的 ext4 驱动打不开
+
+`mke2fs -d`（e2fsprogs 1.47）会**按内容里的零块打洞**，与源文件是否稀疏无关。
+45MB 的内核有几段大零块，于是落进镜像时变成带洞的若干 extent：
+
+```
+0..4520, 4528..4649, 4653..4939, …
+```
+
+内容是**对的**（把文件从镜像里 dump 出来，md5 与源一致），但 rEFInd 的
+`ext4_aa64.efi` 打不开它：
+
+```
+launch_efi.c:153  RootDir->Open(RootDir, &FileHandle, "\boot\Image", READ)   ← 失败
+                  → return LOADER_TYPE_INVALID
+StartEFIImage:    if (LoaderType == EFI || GZIP) { …LoadImage… }              ← 整块跳过
+                  → return ReturnStatus（函数开头初始化的 EFI_NOT_FOUND）
+                  → "Not found while loading Image"
+```
+
+而**扫描阶段一切正常**（只读目录块），所以菜单里能看到条目 —— 这个"能识别但打不开"
+的组合是这类问题的签名。
+
+**铁证**：同一份 45MB 内核字节，从 eMMC（6 extent、无洞）`cp` 到卡上 → **能启动**；
+用镜像自带的那份（2 extent、带洞）→ `Not found while loading Image`。
+所以判据是**有没有洞**，不是 extent 数量。
+
+修复（`rfs_pack`）：`mke2fs -d` 之后、`e4defrag` 之前，在 loop 挂载的镜像里用
+`cp --sparse=never` 重写 `boot/Image` 和两个 dtb，把零块写成真实块；随后
+`e4defrag` 整理、`resize2fs -M` 收缩。
+
+### 出包前自检
+
+`Tools/check-rootfs-img.sh`（由 `rfs_pack` 调用，失败即中止构建）验证：
+
+- `e2fsck -fn` 干净、超级块无 `needs_recovery`
+- `boot/Image`、`boot/a3.dtb`、`boot/refind_linux.conf` 存在
+- **`boot/Image` 是 dense（无洞）** ← 关键
+- `boot/Image` 的 extent 数 ≤ 8（eMMC 上能启动的那份是 6）
+
+CI 日志里应当出现：
+
+```
+ok   /boot/Image is dense (all 46828032 bytes allocated)
+ok   /boot/Image is contiguous enough (4 extents, limit 8)
+a3-rootfs-alpine.img: OK (7 checks)
+```
+
+### 已有卡出问题时的修法
+
+```sh
+resize2fs /dev/mmcblk1p1          # 先腾出连续空间
+mount /dev/mmcblk1p1 /mnt
+cp --sparse=never /mnt/boot/Image /mnt/boot/Image.dense && \
+  mv -f /mnt/boot/Image.dense /mnt/boot/Image
+e4defrag /mnt/boot/Image
+filefrag /mnt/boot/Image          # ≤ 8 extents，且 stat 的 alloc==size
+sync && umount /mnt
+```
+
+### 走过的弯路（记下来避免重犯）
+
+- 扩容假卡（62.9GB）留下的 GPT 备份头损坏 → 与此无关，rEFInd 只读主表、只用来取分区名
+- `needs_recovery` / `64bit` / `metadata_csum` → 卡与 eMMC 特性完全一致，与此无关
+- 缺 `DiskIo`、分区名/GUID 不匹配 → 都不是原因
+- "FAT 才能被 rEFInd 挂载" → 错，ext4 驱动能挂；真正的限制是 sparse 文件和读路径

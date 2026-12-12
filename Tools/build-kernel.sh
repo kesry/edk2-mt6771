@@ -883,8 +883,8 @@ else
   echo "a3wcn not in bundle - WiFi bring-up will not run" >&2
 fi
 sync
-echo "done. GRUB entry A: devicetree /boot/a3.dtb ; linux /boot/Image root=PARTUUID=..."
-echo "      GRUB entry A1: devicetree /boot/a3-padt00.dtb ; linux /boot/Image root=PARTUUID=... (pure mainline tree)"
+echo "done. rEFInd discovers /boot/Image itself; its command line comes from /boot/refind_linux.conf"
+echo "      a mainline device tree ships as /boot/a3-padt00.dtb next to the vendor one"
 INSTALL
 chmod +x "$STAGE/install.sh"
 
