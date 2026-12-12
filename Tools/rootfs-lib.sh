@@ -415,6 +415,35 @@ rfs_pack() {
     mke2fs -q -t ext4 -F -d "$root" -L "$label" "$img"
     e2fsck -fy "$img" >/dev/null 2>&1 || true
 
+    #
+    # Defragment while the image is still here.
+    #
+    # mke2fs -d writes the tree file by file, so a 45 MB kernel ends up in dozens
+    # of extents (measured: 45+ on alpine against 6 on an eMMC install of the
+    # same file). rEFInd's ext4 driver cannot open such a file - Open() fails and
+    # launch_efi.c turns that into "Not found while loading Image" - which is a
+    # nasty way to fail, because the directory listing still works and every layer
+    # above reports success until the kernel is selected.
+    #
+    # Defragmenting needs a loop mount, i.e. root; CI runs these scripts as root
+    # and a plain local run simply skips the step. e2fsck afterwards clears the
+    # "needs recovery" flag a dirty unmount would leave behind.
+    #
+    if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
+        _mnt=$(mktemp -d)
+        if mount -o loop "$img" "$_mnt" 2>/dev/null; then
+            if ! e4defrag "$_mnt" >/dev/null 2>&1; then
+                rfs_warn "e4defrag reported failures inside the image; large files may stay fragmented"
+            fi
+            sync
+            umount "$_mnt" || rfs_warn "could not unmount $_mnt"
+        else
+            rfs_warn "loop mount failed; image left undefragmented"
+        fi
+        rmdir "$_mnt" 2>/dev/null || true
+        e2fsck -fy "$img" >/dev/null 2>&1 || true
+    fi
+
     if command -v img2simg >/dev/null 2>&1; then
         rfs_log "converting to Android sparse (simg)"
         img2simg "$img" "$simg"
