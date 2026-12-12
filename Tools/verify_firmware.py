@@ -295,6 +295,75 @@ def verify_live_diagnostics(root):
           "USB OTG in the #1163 microSD probe image)")
 
 
+def verify_sd_host_bounded(root):
+    """The microSD driver's hard safety rules, checked mechanically.
+
+    Two builds of the module exist, selected by A3_SD_HOST_FULL in a3.dsc: a
+    probe (prints and returns, proven not to disturb the boot) and the full
+    bring-up. The full one touches MSDC1, and this phone's only output is the
+    panel, so the rules that keep a stuck controller from owning the boot are:
+
+      * no blocking construct at all - no gBS->Stall, no WaitForEvent, no
+        "for (;;)" - the driver must never wait for a human or for a bit;
+      * every poll has a limit and the whole bring-up shares one 5 s budget;
+      * an unadorned build is a probe (the safe direction), so losing the
+        A3_SD_HOST_FULL plumbing can only make the image quieter, never braver.
+    """
+    print("[invariants] microSD driver safety")
+    src = (root / "Silicon/MediaTek/MediaTekPkg/Drivers/Mt6771SdHostDxe"
+                  "/Mt6771SdHostDxe.c")
+    hdr = src.with_suffix(".h")
+    if not src.is_file():
+        check(False, "Mt6771SdHostDxe.c exists", str(src))
+        return
+    text = src.read_text(errors="replace")
+
+    # Strip comments so that prose about the rules cannot trip the checks.
+    code = re.sub(r"/\*[\s\S]*?\*/", " ", text)
+    code = re.sub(r"//[^\n]*", " ", code)
+    for banned, why in (
+        ("gBS->Stall", "no fixed delay: a boot that waits on a log line is a black screen"),
+        ("WaitForEvent", "no waiting for input: the driver must never wait for a human"),
+        ("for (;;)", "no unbounded loop: every poll has a limit"),
+    ):
+        check(banned not in code, f"Mt6771SdHostDxe contains no {banned} ({why})")
+
+    check("A3_SD_INIT_BUDGET_US   5000000u" in text,
+          "the whole bring-up shares a 5 s budget (A3_SD_INIT_BUDGET_US)")
+    check("A3_SD_MAX_POLL_US      2000000u" in text,
+          "no single poll exceeds 2 s (A3_SD_MAX_POLL_US)")
+    check("A3SdPollAllowed" in text and "A3SdBudgetExpired" in text,
+          "the poll helpers consult the budget, not just their own limit")
+    check("A3SdFailAt" in text,
+          "failures record a stage name for the screen summary")
+
+    # Safe default: an unadorned build is the probe.
+    check("#ifndef A3_SD_PROBE_ONLY" in text and
+          re.search(r"#define\s+A3_SD_PROBE_ONLY\s+1", text) is not None,
+          "A3_SD_PROBE_ONLY defaults to 1, i.e. a build without the DSC "
+          "plumbing is the probe")
+    check("A3SdHoldScreen" not in code,
+          "the wait-for-key screen hold is gone (it black-screened #1162)")
+
+    # The switch has to reach the compiler, and the DSC is where that happens.
+    dsc = (root / "Platform/OPPO/A3Pkg/a3.dsc").read_text(errors="replace")
+    check("A3_SD_HOST_FULL" in dsc,
+          "a3.dsc defines A3_SD_HOST_FULL (probe vs full, orthogonal to "
+          "A3_ENABLE_SD_HOST)")
+    check("-DA3_SD_PROBE_ONLY=0" in dsc and "-DA3_SD_PROBE_ONLY=1" in dsc,
+          "a3.dsc passes A3_SD_PROBE_ONLY to the module through its "
+          "<BuildOptions> block")
+
+    if hdr.is_file():
+        h = hdr.read_text(errors="replace")
+        for name in ("MT6771_CMD_WAIT_TIMEOUT_US", "MT6771_DAT_WAIT_TIMEOUT_US",
+                     "MT6771_BUSY_WAIT_TIMEOUT_US"):
+            m = re.search(name + r"\s+(\d+)u", h)
+            check(m is not None and int(m.group(1)) <= 2000000,
+                  f"{name} <= 2 s",
+                  "missing or above 2 s")
+
+
 def verify_edk2_patches(root):
     print("[invariants] EDK2 build-time patches")
     patch = root / "Patches/apply_edk2_mtk_patches.py"
@@ -343,6 +412,7 @@ def main():
 
     verify_platform(root, args.usb_mode)
     verify_porting_invariants(root)
+    verify_sd_host_bounded(root)
     verify_edk2_patches(root)
     verify_live_diagnostics(root)
     verify_last_commit_helper(root)

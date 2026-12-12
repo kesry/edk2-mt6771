@@ -511,6 +511,87 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # ---------------------------------------------------------------------
+      # Fourth image: the same module, built for real (A3_SD_HOST_FULL=TRUE ->
+      # -DA3_SD_PROBE_ONLY=0).
+      #
+      # The probe image proved dispatch and the console are fine and touched no
+      # hardware. This one does the bring-up: PMIC VMCH gate, MSDC1 clock, card
+      # identification (CMD0/8/ACMD41/2/3/9/7), CSD, 4-bit data path, BlockIo.
+      #
+      # Every wait in that path is bounded: no Stall, no WaitForEvent, no
+      # "for (;;)", each poll at most 2 s (A3_SD_MAX_POLL_US) and the whole
+      # bring-up at most 5 s (A3_SD_INIT_BUDGET_US), after which the driver
+      # prints where it stopped and returns. A PMIC-gate failure skips MSDC1
+      # entirely. Nothing in it can stop the boot: every path returns
+      # EFI_SUCCESS.
+      #
+      # Its own artifact, its own filename: nothing here can reach the firmware
+      # people are running, and the daily artifact still lists only its own two
+      # images by name.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the full microSD host driver
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_SD_HOST=TRUE -D A3_SD_HOST_FULL=TRUE "$PLATFORM" 2>&1 | tee build-sd-full.log
+
+      - name: Stash the full microSD image
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the full SD build produced no boot-uefi-otg.img - see build-sd-full.log"; exit 1; }
+          cp -v Build/boot-uefi-otg.img out/boot-uefi-otg-sd-full.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" out/A3_UEFI-sd-full.fd 2>/dev/null || true
+
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the full SD build tree"; exit 1; }
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::A3_ENABLE_SD_HOST=TRUE did not put Mt6771SdHostDxe into FvMain"; exit 1; }
+
+          # This image exists to do the bring-up, so prove the bring-up is
+          # actually compiled in. The DSC passes A3_SD_HOST_FULL to the module
+          # through the component's <BuildOptions> block; if that plumbing ever
+          # stops working, the build silently degrades to the probe - which is
+          # safe but useless, and would look like "the card does not work".
+          #   "full build reached"  is inside the #else branch of the entry
+          #                         point, i.e. it exists only when
+          #                         -DA3_SD_PROBE_ONLY=0 reached the compiler.
+          # The strings are collected once instead of piping into "grep -q" on
+          # every iteration: under "set -o pipefail", grep -q exiting early
+          # gives strings a SIGPIPE and the whole pipeline then reports failure
+          # even though the string was found.
+          fv_strings=$(strings -el "$fv" || true)
+          for s in "full build reached" "init failed at" "BlockIo up,"; do
+            if ! grep -qF -- "$s" <<< "$fv_strings"; then
+              echo "::error::'$s' is not in FvMain - A3_SD_HOST_FULL=TRUE did not reach the compiler (this image is a probe build, not a full one)"
+              exit 1
+            fi
+          done
+          echo "OK: the full bring-up is compiled into this image"
+          ls -l out/
+
+      - name: Upload the full microSD build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-sd-full-log-${{ github.run_number }}
+          path: build-sd-full.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the full microSD image
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # Own artifact, own filename. "full" says exactly what it is, and it
+          # is deliberately NOT part of the daily artifact's file list.
+          name: boot-uefi-sd-full-${{ github.run_number }}
+          path: |
+            out/boot-uefi-otg-sd-full.img
+            out/A3_UEFI-sd-full.fd
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4

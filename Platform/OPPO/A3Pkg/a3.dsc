@@ -51,6 +51,27 @@
   #
   A3_ENABLE_SD_HOST              = FALSE
 
+  #
+  # Which build of that module, orthogonal to whether it is built at all:
+  #
+  #   A3_ENABLE_SD_HOST=FALSE                      -> module not built (daily image)
+  #   A3_ENABLE_SD_HOST=TRUE, A3_SD_HOST_FULL=FALSE -> probe: prints, arms the
+  #                                                   reprint timer, touches no
+  #                                                   hardware (the proven-safe one)
+  #   A3_ENABLE_SD_HOST=TRUE, A3_SD_HOST_FULL=TRUE  -> full bring-up: PMIC gate,
+  #                                                   MSDC1, identification, CSD,
+  #                                                   data path, BlockIo
+  #
+  # It reaches the C preprocessor as -DA3_SD_PROBE_ONLY=1|0 through the
+  # component's <BuildOptions> block below (the DSC is where per-module compiler
+  # flags live; there is no -D of that kind for C in the FDF). The module's own
+  # #ifndef keeps an unadorned build a probe - the safe direction - so if this
+  # plumbing ever breaks, the full image silently becomes a probe image, which
+  # the entry point's first line ("full build reached") makes visible instead of
+  # dangerous.
+  #
+  A3_SD_HOST_FULL                = FALSE
+
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
   gArmTokenSpaceGuid.PcdSystemMemorySize|0x100000000 # 4GB
@@ -118,7 +139,18 @@
   # that black-screened the device in build #1162; the default image must not
   # carry it. See the A3_ENABLE_SD_HOST comment in [Defines].
   #
-  MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf
+  # A3_SD_HOST_FULL picks the build of the module: FALSE = probe (prints and
+  # returns, proven not to disturb the boot), TRUE = full bring-up. Both live in
+  # the same source; only the preprocessor define differs.
+  #
+  MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf {
+    <BuildOptions>
+!if $(A3_SD_HOST_FULL) == TRUE
+      *_*_*_CC_FLAGS = -DA3_SD_PROBE_ONLY=0
+!else
+      *_*_*_CC_FLAGS = -DA3_SD_PROBE_ONLY=1
+!endif
+  }
 !endif
   MediaTekPkg/Drivers/Mt6771MmcDiagDxe/Mt6771MmcDiagDxe.inf
   MediaTekPkg/Drivers/A3UsbProbeDxe/A3UsbProbeDxe.inf

@@ -407,6 +407,45 @@ A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo
 
 **eMMC 未被影响的证据**：上面两条通道里 eMMC 那几行必须和刷这个固件之前完全一样。
 
+### 三种镜像：日常 / 探针 / 完整
+
+同一个 `Mt6771SdHostDxe` 源码，两个正交的构建开关决定出哪种镜像
+（`a3.dsc` [Defines]、`a3.fdf` 的 `!ifdef`、以及组件块里的 `<BuildOptions>`）：
+
+| 镜像 | 开关 | FV 里有模块 | 入口行为 |
+|---|---|---|---|
+| `boot-uefi-otg.img`（日常）| 默认 | **没有** | — |
+| `boot-uefi-otg-sd.img`（探针）| `-D A3_ENABLE_SD_HOST=TRUE` | 有，`A3_SD_PROBE_ONLY 1` | 打两行 + 挂重播定时器，**不碰任何硬件**，立刻返回 |
+| `boot-uefi-otg-sd-full.img`（完整）| 再加 `-D A3_SD_HOST_FULL=TRUE` | 有，`A3_SD_PROBE_ONLY 0` | 完整上电/识别/发布 BlockIo |
+
+开关怎么到编译器：`-D A3_SD_HOST_FULL=TRUE` 变成 DSC 宏，组件块里的
+`<BuildOptions>` 再把它翻成 `-DA3_SD_PROBE_ONLY=0`；模块自身 `#ifndef` 兜底为 1
+（探针），所以这条管道一旦失效，镜像只会变"哑"不会变"莽"。CI 用
+`strings -el FVMAIN.Fv | grep "full build reached"` 机械确认完整版的代码真的编进去了
+（那条字符串只存在于 `#else` 分支）。
+
+**完整版的硬约束**（`Mt6771SdHostDxe.c` 顶部注释 + `Tools/verify_firmware.py`
+会机械检查）：
+
+1. **零阻塞**：没有 `gBS->Stall`、没有 `WaitForEvent`、没有 `for (;;)`；
+   等按键的 `A3SdHoldScreen()` 已删除（它正是 #1162 黑屏的原因）。
+2. **每个轮询都有上限**：`A3_SD_MAX_POLL_US = 2 s`，任何单个轮询不得超过。
+3. **整条路径共享 5 秒预算**：`A3_SD_INIT_BUDGET_US = 5 s`，由 `TimerLib` 的
+   性能计数器计（`A3SdBudgetArm/Expired`），预算耗尽后每个等待立刻返回
+   `EFI_TIMEOUT`。
+4. **PMIC 门控失败就跳过 SD**：VMCH 打不开时不碰 MSDC1，只打一行。
+5. **失败绝不影响启动**：每个失败分支都 `return EFI_SUCCESS`，只记录阶段名。
+
+阶段名（重播里会原样出现）：`pmic-gate` / `clock` / `card-detect` / `cmd0` /
+`cmd8` / `acmd41` / `cmd2` / `cmd3` / `cmd9` / `csd` / `cmd7` / `cmd16` /
+`acmd51` / `data-path` / `publish`。完整版失败时屏幕上是：
+
+```
+A3 SD [3/6]: BlockIo=3 handle(s)
+A3 SD [3/6]:   VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C) eMMC x3
+A3 SD [3/6]: init failed at cmd9 (%r)
+```
+
 ### UEFI 侧的已知未验证项
 
 - **LK 是否给 MSDC1 上过电/选过时钟 mux**：本驱动只开 `INFRA1` 门控并自己算

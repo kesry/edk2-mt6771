@@ -161,8 +161,16 @@
 #define SD_RESP_R3   3u
 #define SD_RESP_R1B  7u
 
+//
+// Per-operation limits. Two rules on top of these, enforced in the .c:
+//   * no single poll exceeds A3_SD_MAX_POLL_US (2 s), whatever it asks for,
+//   * the whole bring-up shares a 5 s budget (A3_SD_INIT_BUDGET_US), after
+//     which every wait returns EFI_TIMEOUT.
+// The data limit used to be 5 s on its own, which allowed a single stuck FIFO to
+// eat the entire allowance a boot may reasonably give a diagnostic driver.
+//
 #define MT6771_CMD_WAIT_TIMEOUT_US  2000000u
-#define MT6771_DAT_WAIT_TIMEOUT_US  5000000u
+#define MT6771_DAT_WAIT_TIMEOUT_US  2000000u
 #define MT6771_BUSY_WAIT_TIMEOUT_US 2000000u
 
 //

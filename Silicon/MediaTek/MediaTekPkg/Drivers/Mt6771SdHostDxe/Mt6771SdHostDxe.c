@@ -53,28 +53,36 @@
 #include "Mt6771SdHostDxe.h"
 
 //
-// Diagnostic switch, ON for this build only.
+// Bring-up switch: two builds of this module exist, and the platform picks
+// between them at build time.
 //
-// 1 = the entry point below is a probe: it touches no hardware at all (no MSDC1
-//     registers, no pwrap/PMIC, no BlockIo, no waiting for a key) and returns
-//     after one print-and-wait. The real bring-up is still compiled and linked
-//     (A3SdFullInitialize) but is not called.
+// 1 = probe (default). The entry point touches no hardware at all - no MSDC1
+//     register, no pwrap/PMIC, no BlockIo - prints two lines, arms the reprint
+//     timer and returns. A3SdFullInitialize() is not called.
 //
-// Why: the previous build (#1162) black-screened the device. There are two
-// candidate causes and they need one variable at a time:
-//   A. the driver spins on a register that never changes once it touches the
-//      controller, so BDS never continues, or
-//   B. the driver now runs before the display/console is up (the Depex swap made
-//      it dispatch earlier), so it cannot be seen and may be blocking later
-//      display drivers.
-// A probe that does nothing but print answers both: if the machine boots and the
-// two lines appear, hardware access is the problem (A). If it boots and nothing
-// appears, ConOut is not bound yet at this point (B). If it still black-screens,
-// the problem is the dispatch itself (B).
+// 0 = full bring-up. The entry point calls A3SdFullInitialize(): PMIC gate,
+//     MSDC1 clock/controller, card identification, CSD, data path, BlockIo.
+//     Everything in there is bounded (see A3_SD_INIT_BUDGET_US) and every
+//     failure only ever prints - it can never stop the boot.
 //
-// Set back to 0 once the cause is known; nothing else in this file depends on it.
+// How it is selected: a3.dsc carries A3_SD_HOST_FULL (default FALSE) and passes
+// it to this module as -DA3_SD_PROBE_ONLY=1|0 through the component's
+// <BuildOptions> block, so a full image is
+//     ./build.sh -t RELEASE -D A3_ENABLE_SD_HOST=TRUE -D A3_SD_HOST_FULL=TRUE OPPO/A3Pkg
+// and the ordinary probe image is the same command without A3_SD_HOST_FULL.
+// Nothing else in this file depends on the value; the #ifndef below keeps an
+// unadorned build a probe, which is the safe direction.
 //
+// History: build #1162 black-screened a remotely-operated phone with the full
+// driver in the daily image. The probe build proved that dispatch and ConOut are
+// fine (#1166/#1167: both lines and the reprint summary appear), and the only
+// unbounded waits the full path had - a wait-for-key with no timeout, and
+// register polls without a global deadline - are gone: the whole path now has a
+// 5 s wall-clock budget and returns.
+//
+#ifndef A3_SD_PROBE_ONLY
 #define A3_SD_PROBE_ONLY  1
+#endif
 
 //
 // Per-command tracing through DEBUG(). Compiled out in RELEASE builds
@@ -133,9 +141,10 @@ STATIC EFI_GUID  gA3EmmcDevicePathGuid = {
 // the sole debugging channel and it scrolls.
 //
 // The UEFI Shell clears the screen when it starts, so everything printed during
-// BDS would be gone by the time a prompt appears. A3SdHoldScreen() at the end of
-// the entry point is what makes this readable at all: it leaves the text on the
-// panel until a key is pressed, so it can be photographed.
+// BDS would be gone by the time a prompt appears. The reprint timer at the end of
+// this file is what makes these lines readable at all: the same summary is
+// printed again every 10 s for a minute, so no key press and no boot delay is
+// needed to see it.
 //
 #define A3_SD_SCREEN_TRACE  1
 
@@ -161,90 +170,155 @@ A3SdLog (
   gST->ConOut->OutputString (gST->ConOut, Line);
 }
 
+//
+// ---------------------------------------------------------------------------
+// Wall-clock budget and stage tracking for the full bring-up
+// ---------------------------------------------------------------------------
+//
+// Two rules, and they are the whole reason this file may touch MSDC1 at all:
+//
+//   1. no wait is unbounded. Every register poll has an explicit microsecond
+//      limit (A3_SD_MAX_POLL_US, 2 s) AND checks the global budget below on
+//      every iteration, so a card that never answers costs 5 s, once, and then
+//      the driver returns.
+//   2. the boot never depends on the answer. Every failure is a print; the
+//      entry point returns EFI_SUCCESS either way, and the reprint timer tells
+//      the screen where it stopped.
+//
+// The budget is a performance counter difference rather than an absolute time,
+// because there is no RTC service worth trusting this early. It cannot wrap:
+// 5 s at the counter frequencies this platform uses (24 MHz / 1 MHz / 19.2 MHz)
+// is six orders of magnitude below a 64-bit wrap, and the counter is only ever
+// compared against a start value captured in the same boot.
+//
+#define A3_SD_INIT_BUDGET_US   5000000u   // whole bring-up: 5 s, hard
+#define A3_SD_MAX_POLL_US      2000000u   // any single poll: 2 s, hard
+#define A3_SD_ACMD41_TRIES     100u       // 100 * 10 ms = 1 s, the spec's own limit
+
+STATIC UINT64      mA3SdBudgetStart = 0;
+STATIC UINT64      mA3SdBudgetTicks = 0;
+STATIC BOOLEAN     mA3SdBudgetReady = FALSE;
+
+//
+// Where the bring-up is, for the reprint: the stage name is one of the strings
+// the CI greps for in the image, and mA3SdLastStatus is what the %r shows.
+//
+STATIC CONST CHAR16  *mA3SdStage       = NULL;
+STATIC EFI_STATUS     mA3SdLastStatus  = EFI_SUCCESS;
+STATIC BOOLEAN        mA3SdAttempted   = FALSE;
+STATIC BOOLEAN        mA3SdSucceeded   = FALSE;
+
 /**
-  Last thing the driver does: report how many BlockIo handles exist, then park
-  the boot until somebody presses a key.
+  Start the budget. Safe to call more than once; the first call wins.
 
-  Why: this board has no serial console and no scrollback, and the UEFI Shell
-  clears the screen the moment it starts, so output produced during BDS is lost
-  unless BDS waits here. Waiting for a key instead of a fixed delay means the log
-  stays on the panel until it is photographed, however long that takes; the board
-  has volume-up/down/power wired to the console, so any of them releases it.
-  There may be no input device at all this early (gST->ConIn == NULL when the
-  USB keyboard has not bound yet), and in that case it falls back to a fixed
-  pause rather than hanging the firmware forever.
-
-  The handle count is the cheapest end-to-end self check there is: eMMC + eMMC
-  partitions + SD together produce a fixed number, so a screenshot can be
-  compared against a known-good boot of the same firmware.
-
-  Remove this together with the A3SdLog() calls once the card path is known to
-  work: a boot that stops here waits for a human.
+  @retval TRUE   A monotonic counter is available and the deadline is armed.
+  @retval FALSE  No usable counter: every poll then falls back to its own
+                 per-poll limit only, which is still bounded.
 **/
 STATIC
-VOID
-A3SdHoldScreen (
+BOOLEAN
+A3SdBudgetArm (
   VOID
   )
 {
-  EFI_HANDLE     *Handles;
-  UINTN          Count;
-  UINTN          Index;
-  EFI_INPUT_KEY  Key;
-  EFI_STATUS     Status;
+  UINT64  Start;
+  UINT64  End;
+  UINT64  Frequency;
 
-  Handles = NULL;
-  Count   = 0;
-  Status  = gBS->LocateHandleBuffer (
-                   ByProtocol,
-                   &gEfiBlockIoProtocolGuid,
-                   NULL,
-                   &Count,
-                   &Handles
-                   );
-  if (!EFI_ERROR (Status)) {
-    A3SdLog (L"A3 SD: %u BlockIo handle(s) after init\r\n", (UINT32)Count);
-    if (Handles != NULL) {
-      FreePool (Handles);
-    }
-  } else {
-    A3SdLog (L"A3 SD: BlockIo enumeration failed (%r)\r\n", Status);
+  if (mA3SdBudgetReady) {
+    return TRUE;
   }
-
-  A3SdLog (L"A3 SD: --- press any key to continue ---\r\n");
-
-  if ((gST != NULL) && (gST->ConIn != NULL) &&
-      (gST->ConIn->WaitForKey != NULL))
-  {
-    for (;;) {
-      Index  = 0;
-      Status = gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &Index);
-      if (EFI_ERROR (Status)) {
-        break;
-      }
-      Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
-      if (!EFI_ERROR (Status)) {
-        break;
-      }
-    }
-  } else {
-    //
-    // No keyboard yet. ConsoleSplitter only publishes ConIn once a text input
-    // device shows up, and on this board that is the USB keyboard driver, which
-    // may not have bound yet when this driver's Depex (SimpleTextOut) resolves.
-    // Fall back to a fixed pause so the log is still on the panel long enough to
-    // photograph, instead of vanishing at once.
-    //
-    A3SdLog (L"A3 SD: no console input, holding 10s instead\r\n");
-    gBS->Stall (10 * 1000 * 1000);
+  Start     = 0;
+  End       = 0;
+  Frequency = GetPerformanceCounterProperties (&Start, &End);
+  if (Frequency == 0) {
+    return FALSE;
   }
-
-  //
-  // Small settle so the keystroke that released this wait is not handed to
-  // whatever runs next (the Shell) as a stray command.
-  //
-  gBS->Stall (200 * 1000);
+  mA3SdBudgetStart = GetPerformanceCounter ();
+  mA3SdBudgetTicks = DivU64x64Remainder (
+                       MultU64x64 (Frequency, A3_SD_INIT_BUDGET_US),
+                       1000000u,
+                       NULL
+                       );
+  mA3SdBudgetReady = TRUE;
+  return TRUE;
 }
+
+/**
+  Has the 5 s budget run out? Always FALSE when no counter could be armed, so
+  that this can only ever shorten a wait, never extend one.
+**/
+STATIC
+BOOLEAN
+A3SdBudgetExpired (
+  VOID
+  )
+{
+  if (!mA3SdBudgetReady) {
+    return FALSE;
+  }
+  return (GetPerformanceCounter () - mA3SdBudgetStart) >= mA3SdBudgetTicks;
+}
+
+/**
+  Clamp one poll's limit and report whether it may still run.
+
+  @param  TimeoutUs  Requested limit in microseconds; clamped in place.
+  @return            TRUE when the poll may proceed.
+**/
+STATIC
+BOOLEAN
+A3SdPollAllowed (
+  IN OUT UINT32  *TimeoutUs
+  )
+{
+  if (*TimeoutUs > A3_SD_MAX_POLL_US) {
+    *TimeoutUs = A3_SD_MAX_POLL_US;
+  }
+  return !A3SdBudgetExpired ();
+}
+
+/**
+  Record where the bring-up stopped, for the reprint timer.
+
+  @param  Stage   Stage name (a literal in this file).
+  @param  Status  What the failing call returned.
+**/
+STATIC
+VOID
+A3SdFailAt (
+  IN CONST CHAR16  *Stage,
+  IN EFI_STATUS    Status
+  )
+{
+  mA3SdStage      = Stage;
+  mA3SdLastStatus = Status;
+  mA3SdSucceeded  = FALSE;
+  A3SdLog (L"A3 SD: init failed at %s (%r)\r\n", Stage, Status);
+}
+
+/**
+  Record that a stage completed, so a successful run has no stale stage name.
+**/
+STATIC
+VOID
+A3SdPassedStage (
+  IN CONST CHAR16  *Stage
+  )
+{
+  mA3SdStage      = Stage;
+  mA3SdLastStatus = EFI_SUCCESS;
+}
+
+//
+// A3SdHoldScreen() used to live here: it waited for a key (or 10 s, or for ever
+// when it decided to) so the log could be photographed. That is precisely what
+// black-screened #1162 and what made #1165 sit in the dark until somebody
+// pressed a button. The reprint timer at the end of this file does the same job
+// without stopping anything: the same summary is printed again every 10 s for a
+// minute, so whatever clears the screen, the answer comes back. Nothing in this
+// driver waits for a human any more.
+//
 
 //
 // ---------------------------------------------------------------------------
@@ -305,12 +379,28 @@ SdWaitBitsClear (
 {
   UINT32  Value;
   UINT32  Elapsed;
+  UINT32  Limit;
+
+  //
+  // Every poll in this file goes through one of these two helpers or
+  // SdWaitCommandDone(), so this is where the two hard rules are enforced:
+  // no single poll longer than A3_SD_MAX_POLL_US, and no poll at all once the
+  // global bring-up budget is gone.
+  //
+  Limit = TimeoutUs;
+  if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted while waiting for 0x%08x\r\n", Mask);
+    return EFI_TIMEOUT;
+  }
 
   Value = 0;
-  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+  for (Elapsed = 0; Elapsed < Limit; Elapsed += 10) {
     Value = SdRead (Offset);
     if ((Value & Mask) == 0) {
       return EFI_SUCCESS;
+    }
+    if (A3SdBudgetExpired ()) {
+      break;
     }
     MicroSecondDelay (10);
   }
@@ -335,12 +425,22 @@ SdWaitBitsSet (
 {
   UINT32  Value;
   UINT32  Elapsed;
+  UINT32  Limit;
+
+  Limit = TimeoutUs;
+  if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted while waiting for 0x%08x\r\n", Mask);
+    return EFI_TIMEOUT;
+  }
 
   Value = 0;
-  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+  for (Elapsed = 0; Elapsed < Limit; Elapsed += 10) {
     Value = SdRead (Offset);
     if ((Value & Mask) != 0) {
       return EFI_SUCCESS;
+    }
+    if (A3SdBudgetExpired ()) {
+      break;
     }
     MicroSecondDelay (10);
   }
@@ -560,9 +660,17 @@ SdWaitCommandDone (
 {
   UINT32  Value;
   UINT32  Elapsed;
+  UINT32  Limit;
+
+  Limit = TimeoutUs;
+  if (!A3SdPollAllowed (&Limit)) {
+    *IntStatus = 0;
+    A3SdLog (L"A3 SD: budget exhausted waiting for a command response\r\n");
+    return EFI_TIMEOUT;
+  }
 
   Value = 0;
-  for (Elapsed = 0; Elapsed < TimeoutUs; Elapsed += 10) {
+  for (Elapsed = 0; Elapsed < Limit; Elapsed += 10) {
     Value = SdRead (MSDC_INT);
     if ((Value & MSDC_INT_CMDSTS) != 0) {
       *IntStatus = Value;
@@ -583,6 +691,9 @@ SdWaitCommandDone (
         return EFI_CRC_ERROR;
       }
       return EFI_DEVICE_ERROR;
+    }
+    if (A3SdBudgetExpired ()) {
+      break;
     }
     MicroSecondDelay (10);
   }
@@ -657,17 +768,24 @@ SdPioRead (
   UINT32  Elapsed;
   UINT32  Word;
   UINTN   Copy;
+  UINT32  Limit;
   BOOLEAN XferDone;
 
   if ((Buffer == NULL) || (Length == 0) || ((Length & 3u) != 0)) {
     return EFI_INVALID_PARAMETER;
   }
 
+  Limit = MT6771_DAT_WAIT_TIMEOUT_US;
+  if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted before a data read\r\n");
+    return EFI_TIMEOUT;
+  }
+
   Byte      = (UINT8 *)Buffer;
   Remaining = Length;
   XferDone  = FALSE;
 
-  for (Elapsed = 0; Elapsed < MT6771_DAT_WAIT_TIMEOUT_US; Elapsed += 10) {
+  for (Elapsed = 0; Elapsed < Limit; Elapsed += 10) {
     Ints = SdRead (MSDC_INT);
 
     if ((Ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) != 0) {
@@ -703,6 +821,9 @@ SdPioRead (
       break;
     }
 
+    if (A3SdBudgetExpired ()) {
+      break;
+    }
     MicroSecondDelay (10);
   }
 
@@ -751,9 +872,16 @@ SdPioWrite (
   UINTN       Remaining;
   UINT32      Ints;
   UINT32      Elapsed;
+  UINT32      Limit;
 
   if ((Buffer == NULL) || (Length == 0) || ((Length & 3u) != 0)) {
     return EFI_INVALID_PARAMETER;
+  }
+
+  Limit = MT6771_DAT_WAIT_TIMEOUT_US;
+  if (!A3SdPollAllowed (&Limit)) {
+    A3SdLog (L"A3 SD: budget exhausted before a data write\r\n");
+    return EFI_TIMEOUT;
   }
 
   Byte      = (UINT8 *)Buffer;
@@ -761,7 +889,7 @@ SdPioWrite (
 
   SdPumpTxFifo (&Byte, &Remaining);
 
-  for (Elapsed = 0; Elapsed < MT6771_DAT_WAIT_TIMEOUT_US; Elapsed += 10) {
+  for (Elapsed = 0; Elapsed < Limit; Elapsed += 10) {
     Ints = SdRead (MSDC_INT);
     if ((Ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) != 0) {
       SdWrite (MSDC_INT, Ints & MSDC_INT_DATSTS);
@@ -785,6 +913,9 @@ SdPioWrite (
         return EFI_DEVICE_ERROR;
       }
       return EFI_SUCCESS;
+    }
+    if (A3SdBudgetExpired ()) {
+      break;
     }
     MicroSecondDelay (10);
   }
@@ -1316,10 +1447,11 @@ SdCardIdentify (
   //
   // 1. GO_IDLE_STATE. No response, no CRC - but it still resets the card.
   //
+  A3SdPassedStage (L"cmd0");
   Status = SdSendCmd (0, 0, SD_RESP_NONE, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD0 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD0 failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd0", Status);
     return Status;
   }
   MicroSecondDelay (2000);
@@ -1327,7 +1459,8 @@ SdCardIdentify (
   //
   // 2. SEND_IF_COND: arg = supply voltage 2.7-3.6 V (0x1) + check pattern 0xAA.
   //
-  IsV2   = FALSE;
+  IsV2 = FALSE;
+  A3SdPassedStage (L"cmd8");
   Status = SdSendCmd (8, 0x1AA, SD_RESP_R1, 0, FALSE);
   if (!EFI_ERROR (Status)) {
     if ((mSd.Response[0] & 0xFFFu) != 0x1AAu) {
@@ -1336,7 +1469,7 @@ SdCardIdentify (
         "Mt6771Sd: CMD8 echoed 0x%08x, voltage not supported\n",
         mSd.Response[0]
         ));
-      A3SdLog (L"A3 SD: CMD8 echo=0x%08x, no voltage match\r\n", mSd.Response[0]);
+      A3SdFailAt (L"cmd8", EFI_UNSUPPORTED);
       return EFI_UNSUPPORTED;
     }
     IsV2 = TRUE;
@@ -1362,9 +1495,17 @@ SdCardIdentify (
   //
   // 3. ACMD41: wait for the card to leave its power-up busy state.
   //
+  //
+  // Bounded: at most A3_SD_ACMD41_TRIES attempts of 10 ms, and the loop also
+  // stops the moment the global budget is gone. A card that never leaves its
+  // power-up state must not cost more than that - this used to be "for (;;)")
+  // with a counter, which reads like a hang and is exactly what a driver may
+  // not contain on a phone whose only output is the panel.
+  //
   Ocr   = 0;
-  Retry = 100;
-  for (;;) {
+  Retry = 0;
+  A3SdPassedStage (L"acmd41");
+  for (Retry = 0; Retry < A3_SD_ACMD41_TRIES; Retry++) {
     //
     // 0x00FF8000 = voltage window 3.2-3.3 V and 3.3-3.4 V; bit30 (HCS) is only
     // set when the card answered CMD8, i.e. when it is a v2.0 card.
@@ -1378,19 +1519,25 @@ SdCardIdentify (
                );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "Mt6771Sd: ACMD41 failed %r\n", Status));
-      A3SdLog (L"A3 SD: ACMD41 failed (%r)\r\n", Status);
+      A3SdFailAt (L"acmd41", Status);
       return Status;
     }
     Ocr = mSd.Response[0];
     if ((Ocr & BIT31) != 0) {
       break;
     }
-    if (--Retry == 0) {
-      DEBUG ((DEBUG_INFO, "Mt6771Sd: card never powered up, OCR=0x%08x\n", Ocr));
-      A3SdLog (L"A3 SD: ACMD41 never powered up, ocr=0x%08x\r\n", Ocr);
+    if (A3SdBudgetExpired ()) {
+      DEBUG ((DEBUG_INFO, "Mt6771Sd: budget gone during ACMD41, OCR=0x%08x\n", Ocr));
+      A3SdFailAt (L"acmd41", EFI_TIMEOUT);
       return EFI_TIMEOUT;
     }
     MicroSecondDelay (10000);
+  }
+
+  if ((Ocr & BIT31) == 0) {
+    DEBUG ((DEBUG_INFO, "Mt6771Sd: card never powered up, OCR=0x%08x\n", Ocr));
+    A3SdFailAt (L"acmd41", EFI_TIMEOUT);
+    return EFI_TIMEOUT;
   }
 
   mSd.HighCapacity = IsV2 && ((Ocr & BIT30) != 0);
@@ -1409,41 +1556,45 @@ SdCardIdentify (
   // 4. ALL_SEND_CID (R2): every card answers, needed to put the card in the
   //    identification state before CMD3.
   //
+  A3SdPassedStage (L"cmd2");
   Status = SdSendCmd (2, 0, SD_RESP_R2, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD2 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD2 (CID) failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd2", Status);
     return Status;
   }
 
   //
   // 5. SEND_RELATIVE_ADDR (R6): the RCA is in the top half of the response.
   //
+  A3SdPassedStage (L"cmd3");
   Status = SdSendCmd (3, 0, SD_RESP_R1, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD3 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD3 (RCA) failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd3", Status);
     return Status;
   }
   mSd.Rca = (mSd.Response[0] >> 16) & 0xFFFFu;
   if (mSd.Rca == 0) {
     DEBUG ((DEBUG_INFO, "Mt6771Sd: CMD3 returned RCA 0\n"));
-    A3SdLog (L"A3 SD: CMD3 returned RCA 0\r\n");
+    A3SdFailAt (L"cmd3", EFI_DEVICE_ERROR);
     return EFI_DEVICE_ERROR;
   }
 
   //
   // 6. SEND_CSD (R2) at the new RCA: the media size comes from here.
   //
+  A3SdPassedStage (L"cmd9");
   Status = SdSendCmd (9, mSd.Rca << 16, SD_RESP_R2, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD9 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD9 (CSD) failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd9", Status);
     return Status;
   }
+  A3SdPassedStage (L"csd");
   Status = SdParseCsd ();
   if (EFI_ERROR (Status)) {
-    A3SdLog (L"A3 SD: CSD unusable (%r)\r\n", Status);
+    A3SdFailAt (L"csd", Status);
     return Status;
   }
 
@@ -1460,20 +1611,22 @@ SdCardIdentify (
   // 7. SELECT_CARD (R1b): moves the card from standby to transfer state; the
   //    busy phase on DAT0 is why this is R1b and not R1.
   //
+  A3SdPassedStage (L"cmd7");
   Status = SdSendCmd (7, mSd.Rca << 16, SD_RESP_R1B, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD7 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD7 (select) failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd7", Status);
     return Status;
   }
 
   //
   // 8. SET_BLOCKLEN 512.
   //
+  A3SdPassedStage (L"cmd16");
   Status = SdSendCmd (16, MT6771_SD_BLOCK_SIZE, SD_RESP_R1, 0, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Mt6771Sd: CMD16 failed %r\n", Status));
-    A3SdLog (L"A3 SD: CMD16 (blocklen) failed (%r)\r\n", Status);
+    A3SdFailAt (L"cmd16", Status);
     return Status;
   }
 
@@ -1483,6 +1636,7 @@ SdCardIdentify (
   //    Failure is not fatal - we then stay on 1 bit.
   //
   ZeroMem (Scr, sizeof (Scr));
+  A3SdPassedStage (L"acmd51");
   Status = SdSendAppCmd (
              51,
              0,
@@ -2227,75 +2381,125 @@ A3SdFullInitialize (
   EFI_STATUS  Status;
 
   //
-  // Everything below is best-effort: this driver must never be able to stop the
-  // firmware from reaching the eMMC boot path, so every failure is logged and
-  // swallowed. A phone with no card in the slot boots exactly as before.
+  // Everything below is best-effort and bounded. Two invariants:
   //
-  A3SdLog (L"A3 SD: init start\r\n");
+  //   * nothing here may stop the boot. Every failure prints and returns
+  //     EFI_SUCCESS, so a missing card, an unreachable charger or a dead
+  //     controller costs at most the 5 s budget in A3_SD_INIT_BUDGET_US.
+  //   * nothing here waits for a human. The wait-for-key screen hold that used
+  //     to end this function is gone (it is what black-screened #1162); the
+  //     reprint timer reports the result instead.
+  //
+  mA3SdAttempted = TRUE;
+  mA3SdSucceeded = FALSE;
+  mA3SdStage     = L"start";
+  A3SdLog (L"A3 SD: init start (full build)\r\n");
   ZeroMem (&mSd, sizeof (mSd));
   mSdPioFails = 0;
 
+  //
+  // Arm the budget first, so even the PMIC exchange is inside it.
+  //
+  A3SdBudgetArm ();
+
+  //
+  // 1. PMIC gate. The MT6358 gates VMCH behind the card-detect EINT, which this
+  //    board cannot use, so without this write the card gets no power at all and
+  //    every command would time out for a reason that has nothing to do with the
+  //    controller. If it fails there is no point touching MSDC1: skip the rest,
+  //    say so in one line, and let the phone boot - a controller we cannot power
+  //    is not worth programming.
+  //
+  A3SdPassedStage (L"pmic-gate");
   Status = SdPmicUngateVmch ();
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Mt6771Sd: VMCH ungate failed %r (card will not answer)\n", Status));
-    A3SdLog (L"A3 SD: VMCH ungate failed (%r)\r\n", Status);
+    A3SdFailAt (L"pmic-gate", Status);
+    A3SdLog (L"A3 SD: VMCH gate failed, skipping MSDC1 entirely\r\n");
+    return EFI_SUCCESS;
   }
 
   //
   // Let the rail come up before the first command: the SD spec wants the supply
   // stable and >= 1 ms of clock before CMD0, and LK may have left VMCH gated
-  // off for the whole boot.
+  // off for the whole boot. 5 ms, once, inside the budget.
   //
   MicroSecondDelay (5000);
 
+  //
+  // 2. Controller: clock gates, soft reset, PIO mode, 400 kHz identification
+  //    clock. SdHostInit() reaches the hardware only through SdWaitBitsClear()/
+  //    SdWaitBitsSet(), which are capped per poll and check the budget.
+  //
+  A3SdPassedStage (L"clock");
   Status = SdHostInit ();
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Mt6771Sd: MSDC1 init failed %r\n", Status));
-    A3SdLog (L"A3 SD: MSDC1 init failed (%r), no BlockIo\r\n", Status);
-    A3SdHoldScreen ();
+    A3SdFailAt (L"clock", Status);
+    A3SdLog (L"A3 SD: MSDC1 setup failed, no BlockIo\r\n");
     return EFI_SUCCESS;
   }
 
+  //
+  // 3. Is a card there at all? 3 x 50 ms of CMD0/CMD55, no full command
+  //    timeouts, so an empty slot costs ~150 ms instead of seconds.
+  //
+  A3SdPassedStage (L"card-detect");
   if (!SdProbeCardPresent ()) {
-    //
-    // No card (or no power). Say so once and leave the firmware alone.
-    //
-    DEBUG ((DEBUG_INFO, "Mt6771Sd: no card answered on MSDC1\n"));
+    A3SdFailAt (L"card-detect", EFI_NOT_FOUND);
     A3SdLog (L"A3 SD: no card on MSDC1\r\n");
-    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
+  //
+  // 4.-9. CMD0/CMD8/ACMD41/CMD2/CMD3/CMD9/CMD7. SdCardIdentify() records the
+  //       exact stage (cmd0/cmd8/acmd41/cmd2/cmd3/cmd9/cmd7) as it goes.
+  //
   A3SdLog (L"A3 SD: identifying\r\n");
   Status = SdCardIdentify ();
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Mt6771Sd: card identification failed %r\n", Status));
-    A3SdLog (L"A3 SD: identification failed (%r)\r\n", Status);
-    A3SdHoldScreen ();
+    //
+    // SdCardIdentify() already named the stage it stopped in (cmd0/cmd8/acmd41/
+    // cmd2/cmd3/cmd9/csd/cmd7/cmd16/acmd51) and printed the reason through
+    // A3SdFailAt(); only the status has to follow, for the reprint.
+    //
+    mA3SdLastStatus = Status;
+    mA3SdSucceeded  = FALSE;
     return EFI_SUCCESS;
   }
 
+  //
+  // 10. Data path: 4-bit/25 MHz down to 1-bit/400 kHz, each step proved by
+  //     reading LBA0. A failing step resets the controller and steps down; if
+  //     all three fail the card is present but unreadable.
+  //
+  A3SdPassedStage (L"data-path");
   Status = SdSelectBusTiming (mSd.FourBitOk);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Mt6771Sd: no working bus timing, not publishing BlockIo\n"));
+    A3SdFailAt (L"data-path", Status);
     A3SdLog (L"A3 SD: data path unusable, no BlockIo\r\n");
-    A3SdHoldScreen ();
     return EFI_SUCCESS;
   }
 
+  //
+  // 11. Publish. From here on the disk stack can see the card.
+  //
+  A3SdPassedStage (L"publish");
   Status = SdPublishBlockIo ();
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Mt6771Sd: publish failed %r\n", Status));
+    A3SdFailAt (L"publish", Status);
     A3SdLog (L"A3 SD: BlockIo publish failed (%r)\r\n", Status);
+    return EFI_SUCCESS;
   }
 
-  A3SdHoldScreen ();
+  mA3SdSucceeded = TRUE;
+  mA3SdStage     = L"published";
+  A3SdLog (L"A3 SD: BlockIo up, %u sectors, %u MB\r\n",
+           (UINT32)mSd.SectorCount,
+           (UINT32)RShiftU64 (mSd.SectorCount, 11));
   return EFI_SUCCESS;
 }
 
-#if A3_SD_PROBE_ONLY
 //
-// Periodic screen reprint - probe build only.
+// Periodic screen reprint - both builds.
 //
 // A single print is wasted work: BDS carries on immediately, the UEFI Shell
 // clears the screen the moment it starts, and every command the user types
@@ -2490,14 +2694,32 @@ A3SdReprint (
              (UINT32)DivU64x32 (Bytes, 1024 * 1024),
              (UINT32)BlockSize);
   } else {
+    //
+    // Nothing published. Say *why*, because the two reasons need opposite
+    // fixes: the probe build installs nothing on purpose, the full build got as
+    // far as the stage it names.
+    //
+#if A3_SD_PROBE_ONLY
     A3SdLog (L"A3 SD [%u/%u]: SD BlockIo NOT published\r\n",
              (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
     A3SdLog (L"A3 SD [%u/%u]:   (the probe driver installs none by design)\r\n",
              (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
+#else
+    if (mA3SdAttempted && !mA3SdSucceeded) {
+      A3SdLog (L"A3 SD [%u/%u]: init failed at %s (%r)\r\n",
+               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX,
+               (mA3SdStage != NULL) ? mA3SdStage : L"init",
+               mA3SdLastStatus);
+    } else if (!mA3SdAttempted) {
+      A3SdLog (L"A3 SD [%u/%u]: bring-up never ran\r\n",
+               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
+    } else {
+      A3SdLog (L"A3 SD [%u/%u]: bring-up succeeded but no BlockIo is visible\r\n",
+               (UINT32)Tick, (UINT32)A3_SD_REPRINT_MAX);
+    }
+#endif
   }
 }
-
-#endif
 
 EFI_STATUS
 EFIAPI
@@ -2507,34 +2729,36 @@ Mt6771SdHostDxeInitialize (
   )
 {
   //
-  // Probe build. Nothing below touches the controller, the PMIC or any protocol
-  // it installs. Its only job is to answer one question: can this module run at
-  // this point in the boot without blacking the machine out?
+  // Two builds of this module, one entry point.
   //
-  // The ConOut pointer is checked before it is used: reason (B) for the black
-  // screen is precisely "the console is not bound yet", and dereferencing a NULL
-  // ConOut here would turn the diagnostic into a crash.
+  //   probe (A3_SD_PROBE_ONLY=1): touches no hardware at all. Its only job is to
+  //        prove the module can run at this point in the boot without blacking
+  //        the machine out.
+  //   full  (A3_SD_PROBE_ONLY=0): A3SdFullInitialize() - PMIC gate, MSDC1,
+  //        identification, CSD, data path, BlockIo - all of it inside a 5 s
+  //        budget, all of it printing and returning EFI_SUCCESS on failure.
   //
-#if A3_SD_PROBE_ONLY
+  // Both arm the same reprint timer, and that order matters: the timer is
+  // created BEFORE the bring-up, so its 10 s cadence is fixed relative to
+  // dispatch and a slow (up to 5 s) bring-up cannot push it out. The callback
+  // only walks the BlockIo handle list - no register access - so it is safe to
+  // have it land while the bring-up is still running.
   //
-  // Immediate proof that the module dispatched, then arm the reprint timer.
-  // Neither of the two blocks: a boot must never wait on a log line. The timer
-  // is what survives the Shell's clear-screen, see A3_SD_REPRINT_PERIOD above.
-  //
-  // Reading the outcome from the screen:
-  //   no "A3 SD:" line at all, ever     -> this module did not dispatch;
-  //   "[reprint n/30] BlockIo=.." plus
-  //   "no SD BlockIo was published"     -> it dispatched and published nothing;
-  //   the "microSD VenHw(8F2B1C34-...)" line -> it published a BlockIo.
+  // The ConOut pointer is checked before it is used: a NULL ConOut would turn
+  // the diagnostic into a crash.
   //
   if ((gST != NULL) && (gST->ConOut != NULL)) {
     gST->ConOut->OutputString (
                    gST->ConOut,
+#if A3_SD_PROBE_ONLY
                    L"A3 SD: probe build reached - driver dispatched\r\n"
+#else
+                   L"A3 SD: full build reached - bring-up starts now\r\n"
+#endif
                    );
     gST->ConOut->OutputString (
                    gST->ConOut,
-                   L"A3 SD: probe build returning (summary every 10s, 6x)\r\n"
+                   L"A3 SD: summary follows every 10s, 6x (do not press anything)\r\n"
                    );
   }
 
@@ -2553,15 +2777,20 @@ Mt6771SdHostDxeInitialize (
     }
   }
 
+#if A3_SD_PROBE_ONLY
   //
   // Referenced, not called: this keeps the real bring-up compiled and linked so
-  // that this build and the next one differ in exactly one thing - whether the
-  // entry point returns before or after it. Executes nothing.
+  // that the probe build and the full build differ in exactly one thing -
+  // whether the entry point calls it. Executes nothing.
   //
   (VOID)A3SdFullInitialize;
+#else
+  //
+  // The real thing. It cannot fail the boot: every path inside returns
+  // EFI_SUCCESS, and the whole function is bounded by A3_SD_INIT_BUDGET_US.
+  //
+  A3SdFullInitialize ();
+#endif
 
   return EFI_SUCCESS;
-#else
-  return A3SdFullInitialize ();
-#endif
 }
