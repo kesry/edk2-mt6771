@@ -2089,6 +2089,12 @@ A3SdBlkReadBlocks (
         (UINT32)Lba,
         Status
         ));
+      //
+      // Also on screen: a release build compiles DEBUG() out, and this line is
+      // the only trace of which LBA the IDMA state machine gave up on when a
+      // filesystem driver reads a whole directory.
+      //
+      A3SdLog (L"A3 SD: read LBA %u failed (%r)\r\n", (UINT32)Lba, Status);
       return Status;
     }
     Out        += MT6771_SD_BLOCK_SIZE;
