@@ -580,8 +580,8 @@ REFINDCONF
 #    driver to exist when refind.conf is parsed.
 #
 #    Name the card's partition once, data untouched:
-#      sgdisk -c 1:BOOT /dev/mmcblk1
-#      sgdisk -p /dev/mmcblk1          # Name 列应为 BOOT
+#      sgdisk -c 1:SYSTEM /dev/mmcblk1
+#      sgdisk -p /dev/mmcblk1          # Name 列应为 SYSTEM
 #
 #    The GUID from blkid works just as well and needs no change to the card at
 #    all - swap the volume line for this one if the name is ever lost:
@@ -593,7 +593,7 @@ REFINDCONF
 #    resolved by the kernel's own EFI stub, on the volume the kernel came from.
 menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
     icon /EFI/BOOT/icons/os_alpine.png
-    volume BOOT
+    volume SYSTEM
     loader \boot\Image
     options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 }
