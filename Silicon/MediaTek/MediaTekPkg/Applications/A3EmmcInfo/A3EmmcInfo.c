@@ -129,7 +129,8 @@ STATIC
 VOID
 ProbeFsStack (
   IN EFI_HANDLE             Handle,
-  IN EFI_BLOCK_IO_PROTOCOL  *Blk
+  IN EFI_BLOCK_IO_PROTOCOL  *Blk,
+  IN BOOLEAN                IsSdHost
   )
 {
   EFI_DISK_IO_PROTOCOL             *DiskIo;
@@ -137,6 +138,19 @@ ProbeFsStack (
   EFI_STATUS                       Status;
   UINT8                            Buf[512];
   UINT16                           Magic;
+
+  //
+  // microSD only, on purpose.
+  //
+  // The eMMC path is the system's own disk and this application must never be
+  // the thing that reads it: the whole point of Mt6771SdHostDxe being a separate
+  // module is that nothing here can disturb MSDC0. The probe is only needed for
+  // the card anyway - that is the volume rEFInd cannot read.
+  //
+  if (!IsSdHost) {
+    Print (L"  probe: skipped (not the microSD controller)\n");
+    return;
+  }
 
   Status = gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
   Print (L"  DiskIo: %s", EFI_ERROR (Status) ? L"NO" : L"yes");
@@ -180,10 +194,12 @@ DumpBlockIo (
   EFI_DEVICE_PATH_PROTOCOL  *Dp;
   CONST CHAR16              *Host;
   UINT64                    Size;
+  UINTN                     HostKind;
 
-  Dp   = DevicePathFromHandle (Handle);
-  Host = NULL;
-  if (WhichHost (Dp, &Host) != A3_HOST_NONE) {
+  Dp       = DevicePathFromHandle (Handle);
+  Host     = NULL;
+  HostKind = WhichHost (Dp, &Host);
+  if (HostKind != A3_HOST_NONE) {
     Print (L"  host: %s\n", Host);
   }
 
@@ -200,7 +216,7 @@ DumpBlockIo (
          DivU64x32 (Size, 1024 * 1024),
          Blk->Media->ReadOnly ? "YES" : "NO");
 
-  ProbeFsStack (Handle, Blk);
+  ProbeFsStack (Handle, Blk, (BOOLEAN)(HostKind == A3_HOST_SD));
 }
 
 STATIC
