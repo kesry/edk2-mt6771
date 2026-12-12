@@ -61,6 +61,9 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #   - the WiFi front end is three packages, not one:
 #       networkmanager          the daemon (v3.20: community, 1.46.6-r0)
 #       networkmanager-cli      `nmcli` - the daemon package does not ship it
+#       networkmanager-tui      `nmtui` - likewise its own package (Alpine
+#                               splits it; Debian's network-manager ships it).
+#                               Pulls newt + slang + popt (~0.5 MiB installed).
 #       networkmanager-openrc   /etc/init.d/networkmanager; also an install_if
 #                               package, listed so the intent is explicit
 #     and D-Bus is a hard requirement: NetworkManager connects to the system bus
@@ -84,7 +87,8 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chrony
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
-  dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-openrc"
+  dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-tui
+  networkmanager-openrc"
 
 EXTRA_PKGS="curl wget doas nano less strace lsof htop"
 
@@ -293,7 +297,7 @@ done
 # ---------------------------------------------------------------------------
 # 6. pack
 # ---------------------------------------------------------------------------
-rfs_verify "$ROOT"
+rfs_verify "$ROOT" nmcli nmtui chronyc
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-alpine" "a3-alpine" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-alpine.img and .simg"

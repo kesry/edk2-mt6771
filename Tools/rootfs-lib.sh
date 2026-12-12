@@ -577,6 +577,7 @@ EOF
 # hang on the phone rather than a build error.
 rfs_verify() {
     root=$1
+    shift                       # optional: commands that must be installed
     bad=0
     for p in boot/Image boot/a3.dtb lib/modules sbin/init; do
         if [ ! -e "$root/$p" ]; then
@@ -590,6 +591,20 @@ rfs_verify() {
         [ "$n" -gt 0 ] || { rfs_warn "no .ko files under /lib/modules"; bad=1; }
         rfs_log "modules in image: $n .ko"
     fi
+    #
+    # Tools the image is expected to ship. A package that silently dropped out of
+    # the set (renamed, split, moved between main and community) is invisible
+    # until someone types the command on the device - alpine's networkmanager-cli
+    # does not carry nmtui, it lives in networkmanager-tui, and that was only
+    # noticed by hand.
+    #
+    for p in "$@"; do
+        if [ -x "$root/usr/bin/$p" ] || [ -x "$root/usr/sbin/$p" ] || [ -x "$root/sbin/$p" ]; then
+            rfs_log "present: $p"
+        else
+            rfs_warn "missing in the image: $p"; bad=1
+        fi
+    done
     [ "$bad" = "0" ] || rfs_die "rootfs verification failed"
     rfs_log "rootfs verification passed"
 }

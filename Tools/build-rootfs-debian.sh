@@ -297,7 +297,7 @@ rfs_systemd_enable "$ROOT" serial-getty@ttyGS0 serial-getty@ttyS0
 # ---------------------------------------------------------------------------
 # 5. pack
 # ---------------------------------------------------------------------------
-rfs_verify "$ROOT"
+rfs_verify "$ROOT" nmcli chronyc
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-debian" "a3-debian" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-debian.img and .simg"
