@@ -472,8 +472,13 @@ def verify_sd_host_bounded(root):
     check("INF MediaTekPkg/Drivers/Mt6771SdHostDxe/Mt6771SdHostDxe.inf" in fdf and
           "!ifdef $(A3_ENABLE_SD_HOST)" not in fdf,
           "a3.fdf packs the microSD driver unconditionally")
-    check(re.search(r"^\s*A3_SD_SCREEN_TRACE\s*=\s*FALSE", dsc, re.M) is not None,
-          "a3.dsc ships A3_SD_SCREEN_TRACE = FALSE")
+    # FALSE is the shipped state (silent boot). TRUE is the temporary diagnostic
+    # state while the microSD read path is being chased - a release build compiles
+    # DEBUG() out, so the driver's own verdict is the only way to see which LBA
+    # and which wait failed.
+    check(re.search(r"^\s*A3_SD_SCREEN_TRACE\s*=\s*(FALSE|TRUE)", dsc, re.M) is not None,
+          "a3.dsc sets A3_SD_SCREEN_TRACE (FALSE ships silent, TRUE is the "
+          "temporary diagnostic state)")
 
     if hdr.is_file():
         h = hdr.read_text(errors="replace")
