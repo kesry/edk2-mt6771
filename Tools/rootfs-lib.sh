@@ -442,6 +442,23 @@ rfs_pack() {
         fi
         rmdir "$_mnt" 2>/dev/null || true
         e2fsck -fy "$img" >/dev/null 2>&1 || true
+
+        #
+        # Shrink to what the content actually needs. The image is built with
+        # generous headroom precisely so that e4defrag has a contiguous run to
+        # move the big files into; once that is done the slack is dead weight in
+        # every download. resize2fs -M keeps the minimum, so alpine (138 MiB of
+        # content) ships around 140-150 MiB instead of the build-time 230 MiB.
+        #
+        # A device that dd's this image into a bigger partition grows it back with
+        # its own resize2fs; that is the normal step either way.
+        #
+        if resize2fs -M "$img" >/dev/null 2>&1; then
+            rfs_log "shrunk the image to its minimum size"
+        else
+            rfs_warn "resize2fs -M failed; keeping the build-time size"
+        fi
+        e2fsck -fy "$img" >/dev/null 2>&1 || true
     fi
 
     if command -v img2simg >/dev/null 2>&1; then

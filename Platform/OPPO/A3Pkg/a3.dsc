@@ -46,11 +46,7 @@
   # -D A3_SD_SCREEN_TRACE=TRUE when a card is not detected and the driver needs
   # to say where it stopped.
   #
-  # TEMPORARY: on for the read-back self test. The card lists directories but
-  # cannot open \boot\Image, and a block that reads without an error but with
-  # wrong contents would look exactly like that from above the driver. Set back
-  # to FALSE once the self test has said whether the data is stable.
-  A3_SD_SCREEN_TRACE             = TRUE
+  A3_SD_SCREEN_TRACE             = FALSE
 
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
