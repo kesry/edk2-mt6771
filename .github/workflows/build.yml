@@ -518,14 +518,11 @@ jobs:
       # Which partition the microSD entry points at. It is part of the image, so
       # it is repeated in the ESP cache key below - changing only this value used
       # to hit the cache and silently ship the previous entry.
-      # The microSD entry names the card by its GPT partition GUID, which is the
-      # same value the kernel calls PARTUUID:
-      #   blkid -o value -s PARTUUID /dev/mmcblk1p1
-      # It has to be a GPT identity: an msdos table has no per-partition GUID or
-      # name, and while refind.conf is parsed neither the ext4 label nor the
-      # kernel's synthesised PARTUUID is visible (no ext4 driver yet). Written
-      # upper case without braces, the form rEFInd prints and entry 1 uses.
-      REFIND_TF_VOLUME: 47D37725-F63D-4CD1-9F88-EA40911AF0B9
+      # No REFIND_TF_VOLUME any more: the microSD entry is not hand-written. A
+      # hand-written "volume" cannot address a non-FAT volume (refind.conf is
+      # parsed before rEFInd loads its filesystem drivers), so the card's kernel
+      # is discovered by the scanner instead and takes its command line from
+      # \boot\refind_linux.conf on the card.
       # Text mode on purpose: rEFInd's graphical menu is a horizontal row that you
       # move along with Left/Right, and this board has only volume-up, volume-down
       # and power - submenu entries stay hidden behind a key it does not have. The
@@ -632,7 +629,7 @@ jobs:
           path: |
             esp.img
             esp.simg
-          key: esp-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TF_VOLUME }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
+          key: esp-${{ steps.a3k.outputs.sha }}-${{ hashFiles('Tools/mkesp.sh', 'Tools/mkesp-refind.sh', 'Tools/fetch-refind.sh', 'Tools/mk-otg-dtb.py', 'Tools/fdt_merge.js', 'Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
 
       # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
       # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in

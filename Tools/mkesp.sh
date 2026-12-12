@@ -466,10 +466,25 @@ use_nvram false
 # here and duplicates entries.
 scanfor manual,internal,external,optical
 
-# Only *.efi files count as loaders (see above).  Do not turn this on: every
-# extension-less kernel rEFInd found would arrive without our command line -
-# no dtb=, no console= - and boot to a panic.
-scan_all_linux_kernels false
+# Kernels WITHOUT an extension are discovered too ("Image", "vmlinuz*",
+# "kernel*").  This is the only mechanism that can reach a kernel on an ext4
+# volume: the scanner runs after LoadDrivers(), so it walks the volume with the
+# ext4 driver loaded and binds it itself - a hand-written "volume" cannot do
+# that (see the microSD note below).
+#
+# It is safe here because the kernels it can find are handled:
+#   - the card's \boot\Image: wanted, and its command line comes from
+#     \boot\refind_linux.conf on the card (without that file it would boot with
+#     "ro root=..." and panic - no dtb=, no console=);
+#   - the eMMC rootfs \boot\Image: excluded by dont_scan_volumes below.
+# The Debian installer kernel that used to sit at the ESP root is gone with GRUB.
+scan_all_linux_kernels true
+
+# Keep the eMMC root filesystem out of the kernel scan: its kernel is entry 1
+# (hand-written, with the command line we want), and discovering it again would
+# add a duplicate entry with the wrong options. This is the fnOS rootfs GPT
+# partition GUID - the same value entry 1 uses for volume.
+dont_scan_volumes + 6FCE83A6-5273-4748-1145-C205EBB4B8AD
 
 # The one file rEFInd would still turn into a boot entry of its own:
 # /A3EmmcInfo.efi sits in the ESP root, and with "internal" in scanfor rEFInd
@@ -565,84 +580,36 @@ REFINDCONF
 
   # The two values are validated above; substitute them without touching the
   # backslashes and quotes of the stanzas.
-  # The microSD entry is only real when REFIND_TF_VOLUME was supplied; otherwise
-  # @REFIND_TF_ENTRY@ expands to a commented template the user can fill in on the
-  # ESP without rebuilding. Written to a file and spliced with sed's r/d because
-  # the entry is several lines and a s||| replacement would have to escape them.
-  if [ -n "$REFIND_TF_VOLUME" ]; then
-    cat > "$WORK/tf_entry.txt" <<TFENTRY
-# 3) Self-contained: kernel, device tree and root filesystem all on the card.
+  # @REFIND_TF_ENTRY@ is a fixed explanatory block, not an entry: the microSD
+  # kernel is reached by the scanner, not by a hand-written stanza. Written to a
+  # file and spliced with sed's r/d because it is several lines and a s|||
+  # replacement would have to escape them.
+  cat > "$WORK/tf_entry.txt" <<'TFENTRY'
+# No hand-written entry for the microSD card, and none is possible.
 #
-#    Why the card carries a GPT: "volume <name>" has to resolve while refind.conf
-#    is parsed, and at that moment the only drivers loaded are the firmware's own
-#    (FAT). The three identities rEFInd can match are the GPT partition GUID, the
-#    GPT partition name and a filesystem label (lib.c:1891). A GPT partition name
-#    is read by rEFInd out of the partition table itself - the HD() device path
-#    gives the partition GUID, the table entry gives the name (lib.c:1048-1051) -
-#    so it needs no filesystem driver and is available at parse time. An msdos
-#    table has no name field at all (16-byte entries: boot flag, CHS, type, LBA,
-#    size), and the kernel's synthesised PARTUUID is not something rEFInd knows.
+# A hand-written "volume <x>" can never address a non-FAT volume. rEFInd parses
+# refind.conf once, before it loads its own filesystem drivers (main.c:499 vs
+# main.c:506), and the volume token only takes effect when the volume is already
+# readable with a RootDir (config.c:983-988). At that moment the firmware's FAT
+# driver is the only one loaded, so an ext4 volume has RootDir == NULL and the
+# token is silently ignored - the entry falls back to SelfVolume (this ESP) and
+# reports "Not found while loading Image". A correct GPT partition GUID, a
+# partition name or an ext4 label make no difference; the whole class of
+# identities is unusable there.
 #
-#    The card is a counterfeit 62.9 GB part with ~310 MB of real storage, so the
-#    backup GPT header sits past the real capacity and stays invalid forever.
-#    That is fine: rEFInd never reads it - gpt.c:112, "does NOT resort to using
-#    the backup data if the primary data structures are damaged".
+# The card's kernel is reached the other way round: ScanForBootloaders() runs
+# AFTER LoadDrivers() and the second ScanVolumes() (main.c:506-526), so it walks
+# the card's ext4 with the ext4 driver loaded and binds the volume itself. That
+# is why scan_all_linux_kernels is true above. Its command line comes from
+#   \boot\refind_linux.conf      on the card, next to the kernel
+# (config.c:1221, ReadLinuxOptionsFile - first source it tries). Without that
+# file rEFInd falls back to /etc/fstab and then to the Discoverable Partitions
+# spec, both of which only ever produce "ro root=..." - no dtb=, no console=,
+# which panics on this board.
 #
-#    No setup step on the card: the value baked in below is the partition GUID
-#    the table already carries, which is also what the kernel reports as
-#    PARTUUID (blkid -o value -s PARTUUID /dev/mmcblk1p1). Re-creating the
-#    partition table changes it, and this value has to be updated with it.
-#
-#    The card must carry \boot\Image with \boot\a3.dtb beside it ("dtb=" is
-#    resolved by the kernel's own EFI stub, on the volume the kernel came from).
-#
-
-# Same root filesystem, different kernel: the released image the ESP carries.
-# The pair that needs nothing from the card except the root filesystem - use it
-# when the kernel on the card is the thing being debugged, or when the card is
-# reflashed and \boot\Image is missing.
-menuentry "3) Alpine: kernel and root filesystem on the microSD card" {
-    icon /EFI/BOOT/icons/os_alpine.png
-    volume $REFIND_TF_VOLUME
-    loader \boot\Image
-    options "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-}
-
-menuentry "4) Alpine: kernel from the ESP, root filesystem on the microSD card" {
-    icon /EFI/BOOT/icons/os_alpine.png
-    loader \a3-Image
-    options "a3_kernel=rollback dtb=a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-}
+# The eMMC rootfs is excluded with dont_scan_volumes above so the only kernel
+# discovered this way is the card's.
 TFENTRY
-    echo "   microSD entry: enabled, root=$REFIND_TF_VOLUME"
-  else
-    cat > "$WORK/tf_entry.txt" <<'TFENTRY'
-# Template only, disabled: boot the kernel and root filesystem on the microSD
-# card. rEFInd identifies a volume by GPT partition GUID, GPT partition name or a
-# filesystem label, and the card is prepared by the user, so the name cannot be
-# baked in here. Give the partition a name and rebuild with
-#   REFIND_TF_VOLUME=/dev/mmcblk1p1 Tools/mkesp-refind.sh
-# or edit refind.conf on the ESP: get the label with
-#   blkid -s LABEL -o value /dev/mmcblk1p1
-# put it on a volume line and delete the leading "#".
-# rEFInd matches a volume by partition label, partition name, partition GUID
-# or filesystem UUID. This card used to be partitioned msdos, so it had no GPT
-# name or GUID, and rEFInd's ext4 driver does not report the filesystem's label,
-# so the label never resolved and rEFInd fell back to the default volume, found
-# no /boot/Image there and said "Invalid loader file". Converting the card to
-# GPT (sgdisk --mbrtogpt, partition start unchanged, filesystem untouched) gives
-# it a partition GUID, which is what REFIND_TF_VOLUME now carries.
-# Note that with a volume line, "dtb=" resolves on THAT volume, so
-# dtb=boot/a3.dtb assumes the card's rootfs carries /boot/a3.dtb too.
-#
-# menuentry "Alpine (microSD, root on TF)" {
-#     volume a3-alpine
-#     loader /boot/Image
-#     options "dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
-# }
-TFENTRY
-    echo "   microSD entry: template only (set REFIND_TF_VOLUME to enable)"
-  fi
 
   # The @REFIND_TEXTONLY@ line is the only trace of the mode in the file: with
   # REFIND_TEXTONLY=1 it becomes rEFInd's "textonly" option, otherwise the line

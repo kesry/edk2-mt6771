@@ -113,10 +113,16 @@ for p in /EFI/BOOT/refind.conf /EFI/refind/refind.conf; do
     grep -q '^scanfor .*internal' "$f" \
       && ok "  scanfor keeps internal (the menu can never end up empty)" \
       || bad "  scanfor without 'internal': an empty menu makes rEFInd exit to the Shell"
-    # This, not the scan classes, is what keeps auto-discovered kernels out.
-    grep -q '^scan_all_linux_kernels false' "$f" \
-      && ok "  scan_all_linux_kernels false (no option-less kernel entries)" \
-      || bad "  scan_all_linux_kernels is not false: kernels would be auto-discovered without a command line"
+    # Kernel discovery has to be ON: it is the only path to a kernel on ext4
+    # (a hand-written "volume" cannot bind before the drivers are loaded).
+    grep -q '^scan_all_linux_kernels true' "$f" \
+      && ok "  scan_all_linux_kernels true (the card's kernel can be found)" \
+      || bad "  scan_all_linux_kernels is not true: no kernel on an ext4 volume can be reached"
+    # ... and the eMMC rootfs must stay out of that scan, or its kernel shows up
+    # a second time with the wrong command line.
+    grep -q '^dont_scan_volumes .*6FCE83A6-5273-4748-1145-C205EBB4B8AD' "$f" \
+      && ok "  dont_scan_volumes excludes the eMMC rootfs" \
+      || bad "  dont_scan_volumes does not exclude the eMMC rootfs: duplicate entry"
     # log_level cannot work on a fresh ESP (RotateLogFile fails, StartLogging
     # then skips opening the file), so its presence is a mistake, not a feature.
     # /A3EmmcInfo.efi sits in the ESP root, so "internal" scanning would turn it
