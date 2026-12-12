@@ -280,6 +280,19 @@ def verify_live_diagnostics(root):
           "analog PHY connect-status probe (DMON1) present")
     check("TimerCancel" in text,
           "diagnostic timer cancels itself (no repeated controller writes)")
+    #
+    # PORTSC.PP must be written only after XhciDxe has bound: its HCRST returns
+    # PORTSC to its reset value, i.e. PP=0, so a write that happens before the
+    # bind is silently thrown away and the port then stays unpowered for the
+    # whole boot. #1163's microSD probe image proved it: a 5 s Stall in a driver
+    # dispatched after this one pushed BDS past the old fixed 3 s deadline, and
+    # only that image lost USB OTG. See docs/otg.md 3.3.
+    #
+    check("LocateProtocol (&gEfiUsb2HcProtocolGuid" in text,
+          "port power waits for XhciDxe to bind (Usb2Hc) before touching PORTSC")
+    check("TimerRelative, 30000000u" not in text,
+          "port power is not armed on a fixed 3 s deadline (that guess broke "
+          "USB OTG in the #1163 microSD probe image)")
 
 
 def verify_edk2_patches(root):
