@@ -1,7 +1,10 @@
 /** @file
   UEFI Shell application: query eMMC/BlockIo devices on demand.
 
-  Usage from the Shell:  A3EmmcInfo
+  Usage from the Shell:  A3EmmcInfo        one summary line (what startup.nsh runs)
+                         A3EmmcInfo -v     the same plus every handle, its device
+                                          path, its BlockIo geometry and its
+                                          GPT/MBR partition table
 
   It runs automatically once, from startup.nsh, right after the Shell has
   cleared the screen - the firmware's own BDS-time output is gone by then, and
@@ -20,6 +23,7 @@
 #include <Library/UefiLib.h>
 #include <Library/PrintLib.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/LoadedImage.h>
 #include <Protocol/DevicePath.h>
 #include <Library/DevicePathLib.h>
 
@@ -239,6 +243,55 @@ TryMbr (
   return EFI_SUCCESS;
 }
 
+/**
+  Did this copy get a -v / /v / V on its command line?
+
+  Read from the loaded-image protocol rather than from the Shell's parameter
+  protocol: that keeps this application free of a ShellPkg dependency and it
+  works no matter who launched it. A leading '-' or '/' is required, so a stray
+  "v" in a path cannot turn the verbose dump on by accident.
+**/
+STATIC
+BOOLEAN
+WantsVerbose (
+  IN EFI_HANDLE  ImageHandle
+  )
+{
+  EFI_LOADED_IMAGE_PROTOCOL  *LoadedImage;
+  CONST CHAR16               *Options;
+
+  LoadedImage = NULL;
+  if (EFI_ERROR (gBS->HandleProtocol (
+                       ImageHandle,
+                       &gEfiLoadedImageProtocolGuid,
+                       (VOID **)&LoadedImage
+                       )))
+  {
+    return FALSE;
+  }
+  if ((LoadedImage == NULL) || (LoadedImage->LoadOptions == NULL) ||
+      (LoadedImage->LoadOptionsSize < 2 * sizeof (CHAR16)))
+  {
+    return FALSE;
+  }
+
+  Options = (CONST CHAR16 *)LoadedImage->LoadOptions;
+  while ((*Options == L' ') || (*Options == L'\t')) {
+    Options++;
+  }
+  if ((*Options != L'-') && (*Options != L'/')) {
+    return FALSE;
+  }
+  Options++;
+  while (*Options != 0) {
+    if ((*Options == L'v') || (*Options == L'V')) {
+      return TRUE;
+    }
+    Options++;
+  }
+  return FALSE;
+}
+
 EFI_STATUS
 EFIAPI
 A3EmmcInfoMain (
@@ -251,62 +304,100 @@ A3EmmcInfoMain (
   UINTN        i;
   UINTN        EmmcCount = 0;
   UINTN        SdCount = 0;
+  UINT64       SdBlocks = 0;
+  UINTN        SdBlockSize = 0;
+  BOOLEAN      Verbose;
   EFI_STATUS   Status;
 
-  Print (L"A3EmmcInfo: enumerate BlockIo devices\n");
+  //
+  // One line by default. startup.nsh runs this on every boot, so the normal
+  // output has to be the verdict and nothing else - the per-handle dump is
+  // ~4 lines each and a partitioned eMMC produces dozens of them, which buries
+  // the one number the reader is looking for (microSD handles).
+  //
+  // "A3EmmcInfo -v" prints everything, for the rare case where the details are
+  // what is being asked for.
+  //
+  Verbose = WantsVerbose (ImageHandle);
+  if (Verbose) {
+    Print (L"A3EmmcInfo: enumerate BlockIo devices (verbose)\n");
+  }
+
   Status = gBS->LocateHandleBuffer (
                   ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status) || Count == 0) {
-    Print (L"A3EmmcInfo: no BlockIo devices (%r)\n", Status);
-    Print (L"A3EmmcInfo: 0 BlockIo handle(s), no eMMC and no microSD\n");
+    if (Verbose) {
+      Print (L"A3EmmcInfo: no BlockIo devices (%r)\n", Status);
+    }
+    Print (L"A3EmmcInfo: eMMC handles=0, microSD handles=0\n");
     return EFI_SUCCESS;
   }
-  Print (L"A3EmmcInfo: %u BlockIo handle(s)\n", Count);
 
   for (i = 0; i < Count; i++) {
     EFI_BLOCK_IO_PROTOCOL    *Blk = NULL;
     EFI_DEVICE_PATH_PROTOCOL *Dp;
     CONST CHAR16             *Host;
     A3_HOST_KIND              Kind;
-    CHAR16                   *Text;
 
     Status = gBS->HandleProtocol (
                     Handles[i], &gEfiBlockIoProtocolGuid, (VOID **)&Blk);
     if (EFI_ERROR (Status) || Blk == NULL) continue;
 
-    //
-    // The path is printed on the handle line, not inside the BlockIo line, so
-    // that the GUID behind it is the first thing on the screen: the whole point
-    // of this command is "is there a 8F2B1C34 node or not".
-    //
     Dp   = DevicePathFromHandle (Handles[i]);
     Kind = WhichHost (Dp, &Host);
     if (Kind == A3_HOST_EMMC) {
       EmmcCount++;
     } else if (Kind == A3_HOST_SD) {
       SdCount++;
+      //
+      // Geometry of the first microSD handle: the number the reader compares
+      // against the card's nominal size. From EFI_BLOCK_IO_MEDIA, no I/O.
+      //
+      if ((SdBlocks == 0) && (Blk->Media != NULL)) {
+        SdBlocks    = (UINT64)Blk->Media->LastBlock + 1;
+        SdBlockSize = Blk->Media->BlockSize;
+      }
     }
-    Text = (Dp != NULL) ? ConvertDevicePathToText (Dp, TRUE, TRUE) : NULL;
-    Print (L"\n[%u] %s%s%s\n",
-           i,
-           Text != NULL ? Text : L"<no device path>",
-           (Kind != A3_HOST_NONE) ? L"  <- " : L"",
-           (Kind != A3_HOST_NONE) ? Host : L"");
-    if (Text != NULL) FreePool (Text);
 
+    if (!Verbose) {
+      continue;
+    }
+
+    {
+      CHAR16  *Text = (Dp != NULL) ? ConvertDevicePathToText (Dp, TRUE, TRUE) : NULL;
+
+      Print (L"\n[%u] %s%s%s\n",
+             i,
+             Text != NULL ? Text : L"<no device path>",
+             (Kind != A3_HOST_NONE) ? L"  <- " : L"",
+             (Kind != A3_HOST_NONE) ? Host : L"");
+      if (Text != NULL) {
+        FreePool (Text);
+      }
+    }
     DumpBlockIo (Handles[i], Blk);
     TryGpt (Blk);
     TryMbr (Blk);
   }
 
-  // The one-line verdict. "microSD 0" means the SD host driver did not publish
-  // a BlockIo, which is the answer the probe image is looking for.
-  Print (L"\nA3EmmcInfo: eMMC handles=%u, microSD handles=%u\n",
-         EmmcCount, SdCount);
+  //
+  // The verdict, in the one line the caller reads. The block count and size are
+  // appended for the microSD handle, because "310 MB" is the difference between
+  // "a BlockIo object exists" and "this card answered".
+  //
   if (SdCount == 0) {
-    Print (L"A3EmmcInfo: no 8F2B1C34 node - the microSD driver published no BlockIo\n");
+    Print (L"A3EmmcInfo: eMMC handles=%u, microSD handles=0\n", EmmcCount);
   } else {
-    Print (L"A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo\n");
+    UINT64  Bytes;
+
+    Bytes = (SdBlockSize != 0) ? MultU64x32 (SdBlocks, (UINT32)SdBlockSize) : 0;
+    Print (
+      L"A3EmmcInfo: eMMC handles=%u, microSD handles=%u (%lu blocks, %u MB)\n",
+      EmmcCount,
+      SdCount,
+      SdBlocks,
+      (UINT32)DivU64x32 (Bytes, 1024 * 1024)
+      );
   }
 
   if (Handles != NULL) FreePool (Handles);

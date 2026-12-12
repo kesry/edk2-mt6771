@@ -377,30 +377,37 @@ A3 SD [1/6]:   (the probe driver installs none by design)
 
 `Platform/OPPO/A3Pkg/startup.nsh`（编进固件 FV，由 `FvSimpleFileSystemDxe` 暴露给
 Shell）在提示符出现后自动执行 ESP 根目录的 `A3EmmcInfo.efi`
-（`Tools/mkesp.sh` 安装，`A3_TOOLS_DIR` 提供构建产物）：
+（`Tools/mkesp.sh` 安装，`A3_TOOLS_DIR` 提供构建产物）。**默认只打一行**：
 
 ```
-A3EmmcInfo: N BlockIo handle(s)
+A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
+```
 
-[0] VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C)  <- eMMC (MSDC0)
+- `eMMC handles` 含 eMMC 的分区句柄（所以是几十个），这是正常的；
+- `microSD handles` 是唯一的判据：**0 = 驱动没发布 BlockIo**；≥1 时后面跟的是卡的
+  真实几何（块数 × 512 B）；
+- 想看每个句柄的设备路径、BlockIo 几何、GPT/MBR 分区表，手工跑 `A3EmmcInfo -v`。
+  自动调用故意不加 `-v`：48 个分区 × 4 行会把关键信息淹掉。参数从
+  `EFI_LOADED_IMAGE_PROTOCOL->LoadOptions` 读，所以不依赖 ShellPkg。
+
+```
+fs0:\> A3EmmcInfo -v
+A3EmmcInfo: enumerate BlockIo devices (verbose)
+
+[45] VenHw(4BB9B3E8-5F66-49C9-9A51-67A2A2038E5C)/HD(44,GPT,...)
   host: eMMC (MSDC0)
-  BlockIo: BlockSize=512 LastBlock=... Size=...MB RO=NO
-  GPT: ...
-
-[1] VenHw(8F2B1C34-5D7A-4C19-9E22-74B10C3D5518)  <- microSD (MSDC1)
-  host: microSD (MSDC1)
-  BlockIo: BlockSize=512 LastBlock=636702 Size=310MB RO=NO
-  MBR: disk signature 7b910df3, primary entries:
-    [1] type=83 start=2048 sectors=634368
-
-A3EmmcInfo: eMMC handles=1, microSD handles=1
-A3EmmcInfo: 8F2B1C34 present - the microSD driver published BlockIo
+  BlockIo: BlockSize=512 LastBlock=16777215 Size=8192MB RO=NO
+  GPT: header OK, first partition entries:
+...
+A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
 ```
 
-最后两行就是结论：`microSD handles=0` / `no 8F2B1C34 node` = 没发布 BlockIo。
-分区句柄出现（`LogicalPartition=TRUE`）说明 `PartitionDxe` 认出了卡上的 MBR 分区
-表；MBR 那几行说明卡片数据真的读得出来（ext4 分区固件不挂载，所以 FAT 路径不会
-打印任何东西，这是正常的）。
+一次开机屏幕上于是只有两行：
+
+```
+A3 SD [1/6]: OK  636702 blocks (310 MB), microSD BlockIo published
+A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
+```
 
 **别的方式**：Shell 里手工 `map -r`，`blk0:` = eMMC、`blk1:` = TF 卡（`VenHw(8f2b1c34-…)`）；
 或者手工再跑一次 `A3EmmcInfo`。

@@ -9,19 +9,22 @@
 # Tools/mkesp.sh - it is a firmware module as well, but a module is not a file
 # the Shell can execute).
 #
-# What to look for:
-#   "A3EmmcInfo: N BlockIo handle(s)"
-#   a "VenHw(4BB9B3E8-...)" node  -> the eMMC driver published a disk
-#   a "VenHw(8F2B1C34-...)" node  -> the microSD driver published a disk
-# and the closing line says it in words:
-#   "no 8F2B1C34 node - the microSD driver published no BlockIo"
+# A3EmmcInfo prints exactly one line by default, so that this boot's screen ends
+# up as:
+#
+#   A3 SD [n/6]: OK  636702 blocks (310 MB), microSD BlockIo published
+#   A3EmmcInfo: eMMC handles=48, microSD handles=1 (636703 blocks, 310 MB)
+#
+# microSD handles=0 means the microSD driver published no BlockIo. For the full
+# per-handle list (device path, BlockIo geometry, GPT/MBR), run it by hand:
+#
+#   A3EmmcInfo -v
 #
 # The volume letter is not fixed: it depends on what the firmware mapped first,
 # so try the usual few instead of guessing one. "exist" is quiet when the file
 # is not there, and the file is absent on any ESP built without A3_TOOLS_DIR.
 #
-echo A3 UEFI ready. Diagnostics below were produced after the screen was cleared.
-echo.
+echo A3 UEFI ready. On-demand: map -r / A3EmmcInfo -v / dh / diskinfo
 if exist fs0:\A3EmmcInfo.efi then
   fs0:\A3EmmcInfo.efi
 endif
@@ -34,10 +37,3 @@ endif
 if exist fs3:\A3EmmcInfo.efi then
   fs3:\A3EmmcInfo.efi
 endif
-echo.
-echo On-demand eMMC checks (type manually):
-echo   map -r              remap devices
-echo   A3EmmcInfo          print the BlockIo list again
-echo   dh                  list all handles
-echo   diskinfo            show block devices
-echo   help dh             dh command syntax
