@@ -588,9 +588,12 @@ REFINDCONF
 #    That is fine: rEFInd never reads it - gpt.c:112, "does NOT resort to using
 #    the backup data if the primary data structures are damaged".
 #
-#    One-time setup on the card, data untouched:
-#      sgdisk -c 1:TFBOOT /dev/mmcblk1
-#    and the kernel must be \boot\Image with \boot\a3.dtb beside it ("dtb=" is
+#    No setup step on the card: the value baked in below is the partition GUID
+#    the table already carries, which is also what the kernel reports as
+#    PARTUUID (blkid -o value -s PARTUUID /dev/mmcblk1p1). Re-creating the
+#    partition table changes it, and this value has to be updated with it.
+#
+#    The card must carry \boot\Image with \boot\a3.dtb beside it ("dtb=" is
 #    resolved by the kernel's own EFI stub, on the volume the kernel came from).
 #
 

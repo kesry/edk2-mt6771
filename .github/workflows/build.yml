@@ -518,11 +518,14 @@ jobs:
       # Which partition the microSD entry points at. It is part of the image, so
       # it is repeated in the ESP cache key below - changing only this value used
       # to hit the cache and silently ship the previous entry.
-      # The microSD entry names the card by its GPT partition NAME. An msdos
-      # table has no name field, and neither the ext4 label nor the kernel's
-      # synthesised PARTUUID is visible while refind.conf is parsed, so the card
-      # has to be GPT with this name:  sgdisk -c 1:TFBOOT /dev/mmcblk1
-      REFIND_TF_VOLUME: TFBOOT
+      # The microSD entry names the card by its GPT partition GUID, which is the
+      # same value the kernel calls PARTUUID:
+      #   blkid -o value -s PARTUUID /dev/mmcblk1p1
+      # It has to be a GPT identity: an msdos table has no per-partition GUID or
+      # name, and while refind.conf is parsed neither the ext4 label nor the
+      # kernel's synthesised PARTUUID is visible (no ext4 driver yet). Written
+      # upper case without braces, the form rEFInd prints and entry 1 uses.
+      REFIND_TF_VOLUME: 47D37725-F63D-4CD1-9F88-EA40911AF0B9
       # Text mode on purpose: rEFInd's graphical menu is a horizontal row that you
       # move along with Left/Right, and this board has only volume-up, volume-down
       # and power - submenu entries stay hidden behind a key it does not have. The
