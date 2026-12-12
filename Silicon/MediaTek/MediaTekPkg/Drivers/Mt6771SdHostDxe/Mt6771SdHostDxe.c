@@ -2064,6 +2064,12 @@ A3SdBlkReadBlocks (
     return EFI_INVALID_PARAMETER;
   }
 
+#if A3_SD_SCREEN_TRACE
+  if (mSdVerifyLeft == 0) {
+    mSdVerifyLeft = 64;      // 每轮最多 64 次比对，避免拖慢大文件读取
+  }
+#endif
+
   Out = (UINT8 *)Buffer;
   while (BufferSize > 0) {
     //
@@ -2097,6 +2103,36 @@ A3SdBlkReadBlocks (
       A3SdLog (L"A3 SD: read LBA %u failed (%r)\r\n", (UINT32)Lba, Status);
       return Status;
     }
+#if A3_SD_SCREEN_TRACE
+    //
+    // Read the same block a second time and compare. A mismatch means the
+    // controller returned no error but the data is wrong, which is invisible to
+    // every layer above this one.
+    //
+    if (mSdVerifyLeft > 0) {
+      EFI_STATUS  VerifyStatus;
+
+      mSdVerifyLeft--;
+      VerifyStatus = SdReadSector ((UINT64)Lba, mSdVerifyBuf);
+      if (EFI_ERROR (VerifyStatus)) {
+        A3SdLog (L"A3 SD: verify read LBA %u failed (%r)\r\n", (UINT32)Lba, VerifyStatus);
+      } else if (CompareMem (mSdVerifyBuf, Out, MT6771_SD_BLOCK_SIZE) != 0) {
+        UINTN  Off;
+        UINTN  Diffs = 0;
+
+        for (Off = 0; Off < MT6771_SD_BLOCK_SIZE; Off++) {
+          if (mSdVerifyBuf[Off] != Out[Off]) {
+            Diffs++;
+          }
+        }
+        A3SdLog (
+          L"A3 SD: LBA %u UNSTABLE - same block read twice differs in %u of %u bytes\r\n",
+          (UINT32)Lba, (UINT32)Diffs, (UINT32)MT6771_SD_BLOCK_SIZE
+          );
+      }
+    }
+#endif
+
     Out        += MT6771_SD_BLOCK_SIZE;
     BufferSize -= MT6771_SD_BLOCK_SIZE;
     Lba++;
@@ -2986,6 +3022,19 @@ A3SdFullInitialize (
 //
 #define A3_SD_REPRINT_PERIOD  100000000u  // 10 s (EFI timer unit = 100 ns)
 #define A3_SD_REPRINT_MAX     6u          // 6 * 10 s = 60 s, then stop
+
+#if A3_SD_SCREEN_TRACE
+//
+// Read-back self test, armed for the first block reads after the card is
+// published. A filesystem driver's Open() fails with EFI_NOT_FOUND both when a
+// block cannot be read AND when it reads a block whose contents are wrong, and
+// the second case leaves no trace at all - the directory listing still works
+// (that block happened to be right) while the inode block comes back garbage.
+// Reading the same LBA twice and comparing is the only way to see that.
+//
+STATIC UINTN   mSdVerifyLeft = 64;
+STATIC UINT8   mSdVerifyBuf[MT6771_SD_BLOCK_SIZE];
+#endif
 
 STATIC EFI_EVENT  mSdReprintEvent = NULL;
 STATIC UINTN      mSdReprints     = 0;
