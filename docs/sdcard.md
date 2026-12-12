@@ -542,6 +542,31 @@ compat/apmixed/a3-apmixed.c` 里记录过（VDEC/VENC：PLL 没起来，寄存�
 | MSDCPLL | apmixed(`0x1000c000`) `CON0=+0x250`、`CON1=+0x254`、`PWR_CON0=+0x25C`，使能位 bit0 | `clk-mt6771.c:1937`（`PLL(APMIXED_MSDCPLL, "msdcpll", 0x0250, 0x025C, 0x1, ...)`）|
 | MSDCPLL 速率 | LK DTB 里 `clk_msdcpll` = `0x17d78400` = 400 MHz → `msdcpll_d2` = 200 MHz | `lk-vendor.dtb` 的 `clocks/clk_msdcpll` |
 
+### #1175 读数与据此的修复
+
+第 2 拍的只读探针（topckgen 这一页在 UEFI 里**能读**，没有挂死）给出：
+
+```
+peek MSDCPLL CON0=0x031c0000            ← 分频字段是写好的
+peek MSDCPLL PWR=0x00000000  pwron=0    ← 但 PLL 根本没上电
+peek topckgen CK_CFG_4=0x00000000  msdc30_1_sel=0  upd=0x00000000
+                                        ← mux 选的是 clk26m，不是 msdcpll_d2
+```
+
+于是 bring-up 里多了两个阶段（每个都读回验证、都先打面包屑）：
+
+| 阶段 | 动作 | 验证 |
+|---|---|---|
+| `clock-pll` | APMIXED `+0x25C` 读-改-写：置 `PWR_ON`(bit0)、清 `ISO_EN`(bit1)、置 `PLL_EN`(bit4) | 轮询 `pwron` 最多 100 ms + 再等 20 ms，然后回读并把 `pwron/iso/en` 三个位打到屏幕 |
+| `clock-mux` | topckgen `CK_CFG_4_CLR(+0x88)` 写字段掩码 → `CK_CFG_4_SET(+0x84)` 写 `4<<16` → `CK_CFG_UPDATE(+0x04)` 置 bit18 | 回读 `CK_CFG_4`，`msdc30_1_sel` 必须是 4，否则报 "write did not stick" |
+
+两阶段都在 `clock-liveness` **之前**，所以只要时钟起来了，紧接着的 `MSDC_INTEN` 写读回
+就会通过，然后才轮到 `clock-reset`/`clock-div`/`clock-stable`。任何一个阶段失败都会
+在屏幕上留下具体阶段名与寄存器值，`A3 SD: final: ...` 保底行不变。
+
+若 `clock-mux` 报 "write did not stick"，说明 topckgen 写被保护（读可以、写不行）——
+那就是 LK 侧的问题了，UEFI 这边不再继续瞎试。
+
 **为什么先只读**：`#1170` 就是在 init 路径里读了 topckgen 之后整块控制台消失的。所以
 topckgen 的读取现在被挪到**重播定时器的第 2 拍**（结论已经打到屏幕上之后），而且读之前
 先打一行 `peek topckgen: reading 0x10000080 next ...`——挂了也能从屏幕最后一行看出是

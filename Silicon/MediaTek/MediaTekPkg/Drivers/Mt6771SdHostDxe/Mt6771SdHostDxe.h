@@ -249,7 +249,19 @@
 #define APMIXED_MSDCPLL_CON0     0x0250u
 #define APMIXED_MSDCPLL_CON1     0x0254u
 #define APMIXED_MSDCPLL_PWR      0x025cu
+//
+// PWR_CON0 bits, from MTK.clk.s own PLL sequence (clk-mtk-v1.h): PWR_ON bit0,
+// ISO_EN bit1, PLL_EN bit4. The vendor table.s enable mask for MSDCPLL is
+// 0x1 (clk-mt6771.c:1937), and the canonical power-up is: set PWR_ON, clear
+// ISO_EN, then set PLL_EN.
+//
 #define APMIXED_PLL_PWR_ON       BIT0
+#define APMIXED_PLL_ISO_EN       BIT1
+#define APMIXED_PLL_EN           BIT4
+
+// CK_CFG_4 set/clr shadows (clk-mt6771.c:220-224)
+#define TOPCK_CK_CFG_4_SET       0x0084u
+#define TOPCK_CK_CFG_4_CLR       0x0088u
 #define INFRA1_MSDC1_CG_BIT     BIT4
 #define INFRA1_MSDC1_SCK_BIT    BIT16
 #define INFRA3_MSDC1_SELF_BIT   BIT1

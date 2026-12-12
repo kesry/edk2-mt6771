@@ -348,10 +348,17 @@ def verify_sd_host_bounded(root):
           "the topckgen peek announces itself before touching the address")
     check("mA3SdPeekDone" in text,
           "the topckgen peek runs once, from the reprint timer")
-    _reprint = code.find("A3SdReprint (")
-    _topck = code.find("MT6771_TOPCKGEN_BASE + TOPCK_CK_CFG")
-    check(_reprint >= 0 and _topck > _reprint,
-          "topckgen is only read inside the deferred peek, never in the bring-up")
+    # topckgen went from "never touch" to "touch with evidence": #1175 read it
+    # successfully (CK_CFG_4 = 0, msdc30_1_sel = 0, MSDCPLL unpowered), so the
+    # bring-up now powers MSDCPLL and writes the mux. Both writes are preceded by
+    # a breadcrumb line, because a hang there is the one failure that costs the
+    # whole console - that is what #1170 looked like.
+    check("clock-mux writing CLR/SET/UPDATE" in text,
+          "the topckgen mux write announces itself before the first write")
+    check("clock-pll before PWR=" in text and "clock-pll after PWR=" in text,
+          "the MSDCPLL power change is logged before and after, with readback")
+    check("APMIXED_PLL_PWR_ON" in text and "APMIXED_PLL_EN" in text,
+          "MSDCPLL is powered with PWR_ON/ISO_EN/EN, not a blind bit write")
     check("APMIXED_MSDCPLL_PWR" in text,
           "the peek also reports MSDCPLL power state (apmixed 0x25c)")
     check("mSd.TopBase)" not in code and "MmioRead32 (mSd.TopBase" not in code,
@@ -372,7 +379,8 @@ def verify_sd_host_bounded(root):
     # The screen is one line, so the stage name is the whole diagnosis. These are
     # the names docs/sdcard.md tells the reader to look for; if one is renamed or
     # dropped, the documentation and the firmware stop agreeing.
-    for stage in ("pmic-gate", "clock-gate", "clock-liveness", "clock-source",
+    for stage in ("pmic-gate", "clock-gate", "clock-pll", "clock-mux",
+                  "clock-liveness", "clock-source",
                   "clock-reset",
                   "clock-div", "clock-stable", "clock-top", "card-detect",
                   "cmd0", "cmd8", "acmd41", "cmd2", "cmd3", "cmd9", "csd",
