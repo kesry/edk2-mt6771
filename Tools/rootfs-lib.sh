@@ -291,16 +291,29 @@ wifi.scan-rand-mac-address=no
 # The vendor stack is a full-mac driver on top of wpa_supplicant; iwd (the other
 # backend NetworkManager knows) has no nl80211 support here.
 wifi.backend=wpa_supplicant
-# usb0/usb1 is the RNDIS gadget netdev, and it is owned by
-# Tools/a3-usb-gadget.sh, not by NetworkManager: that script gives the link the
-# fixed address 02:00:a3:00:00:02 and puts 10.42.1.2/24 on it itself. If NM took
-# it, its auto-created "Wired connection 1" would run DHCP on it and flush that
-# address, which is the link the device is usually reached over. The MAC is
-# matched as well as the name because the netdev is not always called usb0 (the
-# gadget script finds it by MAC for the same reason).
-# Semicolons separate the match specs, see NetworkManager.conf(5).
-unmanaged-devices=interface-name:usb0;interface-name:usb1;interface-name:usb2;interface-name:usb3;mac:02:00:a3:00:00:02;interface-name:veth*;interface-name:docker*;interface-name:virbr*;interface-name:br-*;interface-name:tun*;interface-name:tap*
+# (the usb0/veth/docker exceptions live in [keyfile] below - unmanaged-devices
+# is a keyfile-plugin option, not a [device] one: NetworkManager.conf(5) lists it
+# under "keyfile section". Written under [device] it is silently ignored, which
+# is exactly what happened: NM managed usb0, created "Wired connection 1" for it
+# and started DHCP on the very link the device is reached over.)
 NMCONF
+
+    cat >> "$root/etc/NetworkManager/conf.d/90-a3.conf" <<'NMKEYFILE'
+
+[keyfile]
+# usb0/usb1 is the RNDIS gadget netdev, owned by Tools/a3-usb-gadget.sh: that
+# script gives the link the fixed MAC 02:00:a3:00:00:02 and puts 10.42.1.2/24 on
+# it itself. If NetworkManager takes it, its auto-created "Wired connection 1"
+# runs DHCP on it and flushes that address - the link ssh comes in over.
+#
+# The MAC is matched as well as the name because the netdev is not always called
+# usb0 (the gadget script finds it by MAC for the same reason). The veth/docker/
+# virbr/tun/tap entries are for containers and VMs that do not exist yet; they
+# match nothing today and cost nothing.
+#
+# Separator is ';', see "Device List Format" in NetworkManager.conf(5).
+unmanaged-devices=interface-name:usb0;interface-name:usb1;interface-name:usb2;interface-name:usb3;mac:02:00:a3:00:00:02;interface-name:veth*;interface-name:docker*;interface-name:virbr*;interface-name:br-*;interface-name:tun*;interface-name:tap*
+NMKEYFILE
 
     # --- ordering: NetworkManager must not start before a3-wifi -------------
     # wlan0 does not exist until a3wcn has powered CONSYS on and wlan_drv_gen3
