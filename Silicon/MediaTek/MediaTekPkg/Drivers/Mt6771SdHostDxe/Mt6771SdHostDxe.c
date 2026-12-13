@@ -185,7 +185,6 @@ A3SdLog (
 
 STATIC UINT64      mA3SdBudgetStart = 0;
 STATIC UINT64      mA3SdBudgetTicks = 0;
-STATIC UINT64      mA3SdCounterFreq = 0;
 STATIC BOOLEAN     mA3SdBudgetReady = FALSE;
 
 //
@@ -288,7 +287,6 @@ A3SdBudgetArm (
                        1000000u,
                        NULL
                        );
-  mA3SdCounterFreq = Frequency;
   mA3SdBudgetReady = TRUE;
   return TRUE;
 }
@@ -3008,22 +3006,6 @@ A3SdFullInitialize (
   A3SdLog (L"A3 SD: BlockIo up, %u sectors, %u MB\r\n",
            (UINT32)mSd.SectorCount,
            (UINT32)RShiftU64 (mSd.SectorCount, 11));
-  //
-  // How long the whole bring-up took, measured from the budget arm (the first
-  // thing this driver does). Without it there is no way to tell whether the
-  // seconds between the firmware's progress bar and rEFInd belong to this driver
-  // or to something after it.
-  //
-  if (mA3SdCounterFreq != 0) {
-    A3SdLog (
-      L"A3 SD: bring-up took %u ms\r\n",
-      (UINT32)DivU64x64Remainder (
-                MultU64x64 (GetPerformanceCounter () - mA3SdBudgetStart, 1000),
-                mA3SdCounterFreq,
-                NULL
-                )
-      );
-  }
   return EFI_SUCCESS;
 }
 

@@ -46,11 +46,7 @@
   # -D A3_SD_SCREEN_TRACE=TRUE when a card is not detected and the driver needs
   # to say where it stopped.
   #
-  # TEMPORARY: on for one measurement. The gap between the firmware progress bar
-  # and rEFInd is over 20 seconds and the driver now logs how long its own
-  # bring-up took, which A3SdLog only prints with this on. Back to FALSE once the
-  # phases are attributed.
-  A3_SD_SCREEN_TRACE             = TRUE
+  A3_SD_SCREEN_TRACE             = FALSE
 
 [PcdsFixedAtBuild.common]
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x40000000
