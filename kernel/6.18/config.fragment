@@ -205,18 +205,13 @@ CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1
 # happened on 2026-12-07 while trying to power the VDEC gates by hand.
 CONFIG_CLOCK_ALLOW_WRITE_DEBUGFS=y
 
-# rfkill.
+# rfkill is deliberately NOT enabled.
 #
-# Not required for WiFi to work: NetworkManager asks the platform whether a
-# wireless device is blocked and treats "no answer" as unblocked, so it manages
-# wlan0 fine without this. What is missing without it is the reporting and the
-# blocking path - `rfkill list` fails with "cannot open /dev/rfkill", the
-# hardware/airplane-mode state is invisible, and Bluetooth (same MT6631 CONSYS)
-# has no way to report its block state either.
+# NetworkManager does not need it: it asks the platform whether a wireless device
+# is blocked and treats "no answer" as unblocked, so wlan0 is managed either way
+# (Debian ran this same kernel without it and never noticed). What it would add
+# is `rfkill list`, a visible airplane-mode state and a block-state channel for
+# Bluetooth - nice to have, not worth a 35 minute kernel rebuild on its own.
 #
-# This was enabled in the same commit as the alpine eudev fix, which is the one
-# that actually mattered: wlan0 stayed DOWN because udevd was not running, so
-# NetworkManager never enumerated the interface. Debian never had this problem
-# with the same kernel - it has systemd-udevd.
-CONFIG_RFKILL=y
-CONFIG_RFKILL_INPUT=y
+# The alpine WiFi failure was the missing udev daemon, not this.
+
