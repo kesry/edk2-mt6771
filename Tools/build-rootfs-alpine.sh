@@ -297,7 +297,10 @@ done
 # ---------------------------------------------------------------------------
 # 6. pack
 # ---------------------------------------------------------------------------
-rfs_verify "$ROOT" nmcli nmtui chronyc
+# wpa_supplicant is what NetworkManager drives here (the vendor driver is a
+# full-mac stack with no nl80211), so its absence breaks scanning rather than
+# just the manual fallback.
+rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-alpine" "a3-alpine" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-alpine.img and .simg"
