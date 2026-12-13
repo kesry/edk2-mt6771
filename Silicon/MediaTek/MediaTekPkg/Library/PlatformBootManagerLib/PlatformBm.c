@@ -703,7 +703,9 @@ PlatformTryEspLoader (
                                : L"  -> DEVICE (no OTG adapter)"
                                );
 
+    A3BdsStamp (L"before the 3 s stall");
     gBS->Stall (3000000);
+    A3BdsStamp (L"after the 3 s stall");
   }
 
   //
@@ -774,8 +776,10 @@ PlatformTryEspLoader (
       continue;
     }
 
+    A3BdsStamp (L"before LoadImage of BOOTAA64.EFI");
     ImageHandle = NULL;
     Status      = gBS->LoadImage (FALSE, gImageHandle, FullDp, NULL, 0, &ImageHandle);
+    A3BdsStamp (L"after LoadImage of BOOTAA64.EFI");
     FreePool (FullDp);
     if (EFI_ERROR (Status)) {
       continue;
@@ -804,6 +808,37 @@ PlatformTryEspLoader (
   > Dispatch additional option roms
   > Special boot: e.g.: USB boot, enter UI
 **/
+/**
+  Print the wall clock at a boot phase, so the seconds between the firmware's
+  progress bar and rEFInd can be attributed instead of guessed at. The clock has
+  one second resolution, which is what this needs.
+
+  Diagnostic: remove together with the calls once the phases are known.
+**/
+STATIC
+VOID
+A3BdsStamp (
+  IN CONST CHAR16  *Label
+  )
+{
+  EFI_TIME  Now;
+  CHAR16    Buf[80];
+
+  if (EFI_ERROR (gRT->GetTime (&Now, NULL))) {
+    return;
+  }
+  UnicodeSPrint (
+    Buf,
+    sizeof (Buf),
+    L"A3 BDS %02u:%02u:%02u %s\r\n",
+    (UINT32)Now.Hour,
+    (UINT32)Now.Minute,
+    (UINT32)Now.Second,
+    Label
+    );
+  gST->ConOut->OutputString (gST->ConOut, Buf);
+}
+
 VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
 {
   EFI_STATUS                    Status;
@@ -864,6 +899,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   // Give the ESP an explicit chance before falling back to the built-in Shell.
   // If a loader is found and started this never returns.
   //
+  A3BdsStamp (L"AfterConsole: drivers are dispatched, looking for the ESP");
   PlatformTryEspLoader ();
 
   //
