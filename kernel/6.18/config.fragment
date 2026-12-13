@@ -204,3 +204,10 @@ CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1
 # Without this the file is created 0444 and even root gets EACCES, which is what
 # happened on 2026-12-07 while trying to power the VDEC gates by hand.
 CONFIG_CLOCK_ALLOW_WRITE_DEBUGFS=y
+
+# rfkill: NetworkManager asks the platform whether a wireless device is blocked,
+# and the platform answers through the rfkill subsystem. Without it /dev/rfkill
+# does not exist, `rfkill list` fails, and NM has to guess - which on this image
+# meant leaving wlan0 down while nmcli and nmtui listed nothing.
+CONFIG_RFKILL=y
+CONFIG_RFKILL_INPUT=y

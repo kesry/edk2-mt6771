@@ -599,7 +599,8 @@ rfs_verify() {
     # noticed by hand.
     #
     for p in "$@"; do
-        if [ -x "$root/usr/bin/$p" ] || [ -x "$root/usr/sbin/$p" ] || [ -x "$root/sbin/$p" ]; then
+        if [ -x "$root/usr/bin/$p" ] || [ -x "$root/usr/sbin/$p" ] || \
+           [ -x "$root/sbin/$p" ] || [ -x "$root/lib/udev/$p" ]; then
             rfs_log "present: $p"
         else
             rfs_warn "missing in the image: $p"; bad=1

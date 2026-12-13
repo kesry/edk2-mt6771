@@ -58,6 +58,12 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #   - OpenRC init scripts live in separate *-openrc subpackages, and the main
 #     packages do NOT depend on them. Without the four below the image boots
 #     with sshd, chronyd, dhcpcd and wpa_supplicant installed but never started.
+#   - eudev is not optional here. NetworkManager enumerates interfaces through
+#     libudev, and without udevd running it sees no devices at all: wlan0 sits
+#     there with state DOWN and qdisc noop, nmcli/nmtui list nothing, and the
+#     driver looks broken while it is fine. A stock Alpine install gets udev
+#     from alpine-base; this image is assembled from packages, so it has to ask
+#     for it explicitly.
 #   - the WiFi front end is three packages, not one:
 #       networkmanager          the daemon (v3.20: community, 1.46.6-r0)
 #       networkmanager-cli      `nmcli` - the daemon package does not ship it
@@ -88,7 +94,7 @@ CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chro
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
   dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-tui
-  networkmanager-openrc"
+  networkmanager-openrc eudev eudev-openrc"
 
 EXTRA_PKGS="curl wget doas nano less strace lsof htop"
 
@@ -280,7 +286,11 @@ rfs_install_kernel "$ROOT" "$KERNEL_BUNDLE" openrc
 # Enabling dbus is still required: `need` starts a dependency, but the runlevel
 # entry is what makes the system bus part of the default runlevel.
 rfs_log "enabling services in the default runlevel"
-for svc in sshd chronyd dbus networkmanager a3-usb-gadget a3-wifi; do
+# udev and udev-trigger first: NetworkManager enumerates interfaces through
+# libudev, and a device that appears before udevd is running is one NM never
+# learns about. udev-settle waits for the coldplug to finish, which is what makes
+# the ordering meaningful rather than nominal.
+for svc in udev udev-trigger udev-settle sshd chronyd dbus networkmanager a3-usb-gadget a3-wifi; do
     [ -e "$ROOT/etc/init.d/$svc" ] || { rfs_warn "no init script for $svc; skipped"; continue; }
     mkdir -p "$ROOT/etc/runlevels/default"
     ln -sf "/etc/init.d/$svc" "$ROOT/etc/runlevels/default/$svc"
@@ -300,7 +310,7 @@ done
 # wpa_supplicant is what NetworkManager drives here (the vendor driver is a
 # full-mac stack with no nl80211), so its absence breaks scanning rather than
 # just the manual fallback.
-rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant
+rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-alpine" "a3-alpine" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-alpine.img and .simg"
