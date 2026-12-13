@@ -195,7 +195,6 @@ nogateway
 EOF
 
 rfs_console_systemd "$ROOT"
-install -D -m 0755 "$SELF_ROOT/Tools/a3-growfs.sh" "$ROOT/usr/local/sbin/a3-growfs"
 
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_systemd "$ROOT"
