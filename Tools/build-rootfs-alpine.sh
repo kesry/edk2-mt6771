@@ -99,7 +99,11 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 # +6.1 MiB download and +18.2 MiB installed (87 -> 102 packages, 55.9 -> 74.1
 # MiB of package payload); the extra visitors are glib, nss, nspr, readline,
 # libmount, libndp and friends. IMG_MAX_MB is discussed at the Env block.
-CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chrony
+# parted is what makes the card image usable: the shipped root filesystem is
+# sized to its content, so after writing it to a 16 GB card the partition has to
+# be grown before resize2fs can do anything. e2fsprogs (resize2fs, e2fsck) is
+# already here.
+CORE_PKGS="openrc busybox kmod shadow e2fsprogs parted util-linux iproute2 openssh chrony
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
   dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-tui
@@ -228,6 +232,7 @@ nogateway
 EOF
 
 rfs_console_openrc "$ROOT"
+install -D -m 0755 "$SELF_ROOT/Tools/a3-growfs.sh" "$ROOT/usr/local/sbin/a3-growfs"
 
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_openrc "$ROOT"
@@ -319,7 +324,7 @@ done
 # wpa_supplicant is what NetworkManager drives here (the vendor driver is a
 # full-mac stack with no nl80211), so its absence breaks scanning rather than
 # just the manual fallback.
-rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm
+rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm parted resize2fs
 
 # The wifi device plugin is what makes NetworkManager treat wlan0 as a WiFi
 # device at all; a package split that drops it is invisible until someone opens

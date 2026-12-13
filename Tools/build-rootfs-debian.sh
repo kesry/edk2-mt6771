@@ -57,7 +57,9 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 # network-manager: 14 new packages, +5.1 MiB download, +21.5 MiB installed
 # (146 -> 160 packages, 180.0 -> 201.5 MiB of payload). Against IMG_MAX_MB=800
 # that is noise; see the packed-size note in step 5 of the Alpine builder.
-CORE_PKGS="systemd systemd-sysv udev kmod e2fsprogs util-linux iproute2 iputils-ping
+# parted: the root filesystem is sized to its content, so the partition has to be
+# grown before resize2fs (e2fsprogs) can use the rest of the card.
+CORE_PKGS="systemd systemd-sysv udev kmod e2fsprogs parted util-linux iproute2 iputils-ping
   openssh-server dbus ca-certificates chrony wpasupplicant iw rfkill usbutils
   dhcpcd-base network-manager"
 
@@ -193,6 +195,7 @@ nogateway
 EOF
 
 rfs_console_systemd "$ROOT"
+install -D -m 0755 "$SELF_ROOT/Tools/a3-growfs.sh" "$ROOT/usr/local/sbin/a3-growfs"
 
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
 rfs_gadget_systemd "$ROOT"
@@ -297,7 +300,7 @@ rfs_systemd_enable "$ROOT" serial-getty@ttyGS0 serial-getty@ttyS0
 # ---------------------------------------------------------------------------
 # 5. pack
 # ---------------------------------------------------------------------------
-rfs_verify "$ROOT" nmcli chronyc
+rfs_verify "$ROOT" nmcli chronyc parted resize2fs
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-debian" "a3-debian" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-debian.img and .simg"
