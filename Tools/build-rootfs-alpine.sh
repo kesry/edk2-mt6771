@@ -99,11 +99,13 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 # +6.1 MiB download and +18.2 MiB installed (87 -> 102 packages, 55.9 -> 74.1
 # MiB of package payload); the extra visitors are glib, nss, nspr, readline,
 # libmount, libndp and friends. IMG_MAX_MB is discussed at the Env block.
-# parted is what makes the card image usable: the shipped root filesystem is
-# sized to its content, so after writing it to a 16 GB card the partition has to
-# be grown before resize2fs can do anything. e2fsprogs (resize2fs, e2fsck) is
-# already here.
-CORE_PKGS="openrc busybox kmod shadow e2fsprogs parted util-linux iproute2 openssh chrony
+# Resizing the card needs three things and Alpine splits all three:
+#   parted          grows the partition (nothing else can do it online)
+#   e2fsprogs-extra resize2fs, tune2fs, dumpe2fs, filefrag - the plain e2fsprogs
+#                   package only ships e2fsck, mke2fs and mkfs.*, so resize2fs
+#                   was missing even though e2fsprogs was installed
+#   util-linux      resizepart, sfdisk, lsblk
+CORE_PKGS="openrc busybox kmod shadow e2fsprogs e2fsprogs-extra parted util-linux iproute2 openssh chrony
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
   dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-tui
