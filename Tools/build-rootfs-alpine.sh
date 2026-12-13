@@ -324,12 +324,11 @@ rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm
 # The wifi device plugin is what makes NetworkManager treat wlan0 as a WiFi
 # device at all; a package split that drops it is invisible until someone opens
 # nmtui and finds an empty list.
-_nmplug=""
-for _d in /usr/lib/NetworkManager /usr/lib64/NetworkManager; do
-    [ -f "$ROOT$_d/libnm-device-plugin-wifi.so" ] && _nmplug="$ROOT$_d/libnm-device-plugin-wifi.so"
-done
+# Do not guess the directory: NM's plugins live somewhere under libdir and the
+# exact subdirectory differs between distributions and versions.
+_nmplug=$(find "$ROOT/usr/lib" "$ROOT/usr/lib64" -name 'libnm-device-plugin-wifi.so' 2>/dev/null | head -1)
 if [ -n "$_nmplug" ]; then
-    rfs_log "present: libnm-device-plugin-wifi.so"
+    rfs_log "present: ${_nmplug#"$ROOT"}"
 else
     rfs_die "NetworkManager has no wifi device plugin (install networkmanager-wifi)"
 fi
