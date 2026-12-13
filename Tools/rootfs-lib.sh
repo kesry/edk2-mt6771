@@ -376,6 +376,31 @@ rfs_wifi_connect_install() {
     rfs_log "installed /usr/local/sbin/a3-wifi-connect"
 }
 
+# --- clock -----------------------------------------------------------------
+# chronyd is started by the init system long before the network exists, so its
+# "initstepslew" - the only stepping it does by default - finds no server and the
+# clock keeps whatever the RTC reported. On this phone that is 1970, and every
+# HTTPS request then fails with
+#
+#   error:0A000086:SSL routines:tls_post_process_server_certificate:
+#   certificate verify failed
+#
+# until somebody runs "chronyc makestep" by hand. "makestep 1.0 3" lets chrony
+# step the clock on any of its first three updates, which is what happens as soon
+# as the network comes up. Debian ships that line, Alpine does not, so it is
+# added here rather than relied on.
+rfs_chrony_stepping() {
+    root=$1
+    conf="$root/etc/chrony/chrony.conf"
+    [ -f "$conf" ] || return 0
+    if grep -qE '^[[:space:]]*makestep' "$conf"; then
+        rfs_log "chrony: makestep already configured"
+        return 0
+    fi
+    printf '\n# Step the clock while it is still wrong: the RTC reads 1970 on this phone\n# and TLS fails until the clock is right. Added by the A3 image build.\nmakestep 1.0 3\n' >> "$conf"
+    rfs_log "chrony: makestep 1.0 3 added (steps the clock once the network is up)"
+}
+
 # --- packing ---------------------------------------------------------------
 # Build an ext4 image sized from the actual content, convert to an Android
 # sparse image, and (optionally) keep the raw .img alongside.
