@@ -496,10 +496,25 @@ scanfor manual,internal,external,optical
 # install.sh copies it into the rootfs /boot.
 scan_all_linux_kernels true
 
-# Keep the eMMC root filesystem out of the kernel scan: its kernel is entry 1, with
-# the command line we want, and discovering it again would add a duplicate. This is
-# the fnOS rootfs GPT partition GUID.
-dont_scan_volumes + 6FCE83A6-5273-4748-1145-C205EBB4B8AD
+# Keep the eMMC out of the scan: the card is the only volume worth walking.
+#
+# What the scanner can actually see on this phone, from lsblk on the device:
+#
+#   p43 A3ESP      FAT   - the ESP itself, always scanned (rEFInd lives there)
+#   p12 nvcfg      ext4  \
+#   p13 nvdata     ext4   |
+#   p15 protect1   ext4   |  these only become volumes once LoadDrivers() has
+#   p16 protect2   ext4   |  loaded ext4_aa64.efi, i.e. during the second
+#   p18 persist    ext4   |  ScanVolumes(), and every one of them is then walked
+#   p44 userdata   ext4  /   for loaders
+#
+# The other 40 partitions carry no filesystem, so no driver ever mounts them and
+# they never become volumes - the count that matters is six, not forty-seven.
+#
+# userdata is the fnOS rootfs: its kernel is entry 1 with the command line we
+# want, and discovering it again would only add a duplicate. The GUID is listed
+# as well as the name because a volume matches on either.
+dont_scan_volumes + 6FCE83A6-5273-4748-1145-C205EBB4B8AD,nvcfg,nvdata,protect1,protect2,persist,userdata
 
 # The one file rEFInd would still turn into a boot entry of its own:
 # /A3EmmcInfo.efi sits in the ESP root, and with "internal" in scanfor rEFInd
