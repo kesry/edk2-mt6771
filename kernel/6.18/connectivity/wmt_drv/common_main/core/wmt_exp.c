@@ -34,6 +34,8 @@
 #include "osal_typedef.h"
 #include "wmt_step.h"
 
+#include <linux/module.h>		/* module_param for wmt_dbg_level */
+
 #include <wmt_exp.h>
 #include <wmt_lib.h>
 #include <wmt_detect.h>
@@ -61,8 +63,34 @@ wmt_wlan_is_wifi_drv_own_cb mtk_wcn_wlan_is_wifi_drv_own;
 OSAL_BIT_OP_VAR gBtWifiGpsState;
 OSAL_BIT_OP_VAR gGpsFmState;
 UINT32 gWifiProbed;
-/* [port 6.18] WARN by default; /proc/driver/wmt_dbg command 9 raises it again at runtime. */
-INT32 gWmtDbgLvl = WMT_LOG_WARN;
+/*
+ * [port 6.18] WMT log level.
+ *
+ * WMT_ERR_FUNC goes out through osal_err_print(), i.e. pr_err(), which is
+ * KERN_ERR - the console still shows those at loglevel=4 (WARN/INFO/DBG go out
+ * as pr_warn and are already hidden). The level defaulted to WMT_LOG_WARN (1),
+ * and the macros print when gWmtDbgLvl >= their level, so ERR (0) and WARN (1)
+ * both came through: a working bring-up buried every other kernel message in
+ * [WMT-...][E] lines.
+ *
+ * -1 is below WMT_LOG_ERR, so nothing prints. Raise it without a rebuild:
+ *
+ *   wmt_drv.wmt_dbg_level=0    errors only (the old behaviour)
+ *   wmt_drv.wmt_dbg_level=2    + info
+ *   wmt_drv.wmt_dbg_level=4    everything, including the LOUD trace
+ *
+ * The vendor /proc/driver/wmt_dbg interface still raises it at runtime.
+ */
+int wmt_dbg_level = -1;
+module_param(wmt_dbg_level, int, 0644);
+INT32 gWmtDbgLvl = -1;
+
+static int __init a3_wmt_dbg_level_init(void)
+{
+	gWmtDbgLvl = wmt_dbg_level;
+	return 0;
+}
+late_initcall(a3_wmt_dbg_level_init);
 MTK_WCN_BOOL g_pwr_off_flag = MTK_WCN_BOOL_TRUE;
 
 /*******************************************************************************
