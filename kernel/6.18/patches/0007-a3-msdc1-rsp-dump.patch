@@ -23,6 +23,10 @@ therefore accepted by the controller's checks but we do not know what it
 actually contains - resp[0] is only ever printed by dev_dbg() when cmd->error
 is set, which is never the case here.
 
+The failure it was written for is long fixed, so the logging is off by default
+now (a3_dump_rsp, settable on the command line or through sysfs); it is kept
+because it is the only way to see what the controller latched.
+
 This patch adds no behaviour, only logging: for each completed command it
 prints the opcode, argument, flags, the interrupt events that ended the
 command, cmd->error, all four SDC_RESP registers and SDC_ADV_CFG0 with the
@@ -54,20 +58,33 @@ patch once the slot enumerates.
 diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
 --- a/drivers/mmc/host/mtk-sd.c
 +++ b/drivers/mmc/host/mtk-sd.c
-@@ -1500,6 +1500,53 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
+@@ -1500,6 +1500,66 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
  		msdc_recheck_sdio_irq(host);
  }
  
 +/*
-+ * A3 diagnostic: msdc_cmd_done() reads SDC_RESP0 but only logs it from
++ * A3 diagnostic (default off, see the module parameter below):
++ * msdc_cmd_done() reads SDC_RESP0 but only logs it from
 + * dev_dbg() on error, and microSD (MSDC1) fails mmc_app_cmd()'s R1_APP_CMD
 + * check while the controller reports no error at all. Print what was
 + * latched instead of guessing. See the patch header for what each field
 + * means.
 + */
-+static bool a3_dump_rsp = true;
++/*
++ * Off by default. This was written to chase one specific failure, and it logs
++ * every completed command (dense for the first 64, then one in 256) at KERN_ERR
++ * - which the console still prints at loglevel=4, so a card doing steady I/O
++ * turned the screen into a wall of "A3 rsp #N" lines.
++ *
++ * Turn it back on for a debugging boot with
++ *     mtk_sd.a3_dump_rsp=1
++ * on the kernel command line, or
++ *     echo 1 > /sys/module/mtk_sd/parameters/a3_dump_rsp
++ * at runtime.
++ */
++static bool a3_dump_rsp;
 +module_param_named(a3_dump_rsp, a3_dump_rsp, bool, 0644);
-+MODULE_PARM_DESC(a3_dump_rsp, "A3: log every latched MMC/SD response");
++MODULE_PARM_DESC(a3_dump_rsp, "A3: log every latched MMC/SD response (default: off)");
 +
 +static void msdc_a3_dump_rsp(struct msdc_host *host, struct mmc_command *cmd,
 +			     int events)
