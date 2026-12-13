@@ -473,5 +473,7 @@ fi
 # `IMG_SIZE_G` GiB file, which shipped mostly empty space and skipped the
 # defragmentation that rEFInd needs.
 #
-rfs_pack "$ROOT" "$OUT" "a3-rootfs-uefi" "fnos-root" "$IMG_MAX_MB" 0
+# keep_img=1: the raw image is needed for the Rufus-writable disk image, and the
+# rule is that every flavour ships img + simg + img.gz.
+rfs_pack "$ROOT" "$OUT" "a3-rootfs-uefi" "fnos-root" "$IMG_MAX_MB" 1
 echo "done"

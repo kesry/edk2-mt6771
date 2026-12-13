@@ -629,6 +629,7 @@ ls -l "$STAGE/boot/a3-padt00.dtb"
 #
 cat > "$STAGE/boot/refind_linux.conf" <<'REFINDOPTS'
 "Boot (card, mmcblk1p1)" "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p1 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
+"Boot (card, rootfs on p2)" "a3_kernel=prod dtb=boot/a3.dtb root=/dev/mmcblk1p2 rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 "Boot (eMMC rootfs)" "a3_kernel=prod dtb=boot/a3.dtb root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rw rootwait oops=panic panic=2 loglevel=4 console=tty0 console=ttyS0,921600n8 cfg80211.ieee80211_regdom=CN clk_ignore_unused pd_ignore_unused fw_devlink=off iomem=relaxed regulator_ignore_unused"
 REFINDOPTS
 ls -l "$STAGE/boot/refind_linux.conf"

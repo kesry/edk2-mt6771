@@ -954,7 +954,9 @@ jobs:
             out: out-rootfs
             max_mb: ""
             image: a3-rootfs-uefi
-            cache_path: out-rootfs/a3-rootfs-uefi.simg
+            # Both halves: the disk job below needs the raw .img, and on a cache
+            # hit only what is listed here is restored.
+            cache_path: out-rootfs/a3-rootfs-uefi.*
           - flavor: debian
             script: Tools/build-rootfs-debian.sh
             out: out-rootfs
@@ -1088,9 +1090,8 @@ jobs:
       # The raw .img and the sparse .simg go up as separate artifacts, so one
       # download is one image file instead of a bundle of two. fastboot wants
       # the .simg, dd/balenaEtcher want the .img, and nobody should have to pull
-      # both. fnOS produces only a .simg (its builder drops the raw image once
-      # the conversion succeeds), so its .img step matches nothing and is
-      # skipped rather than failing.
+      # both. All three flavours keep the raw image now: the disk job below needs
+      # it to assemble the Rufus-writable image.
       # Upload unconditionally: on a cache hit the image is restored rather than
       # rebuilt, and gating the upload on "not cached" meant those runs produced
       # no artifact at all - the rootfs silently vanished from Artifacts.
@@ -1107,3 +1108,84 @@ jobs:
           name: ${{ matrix.image }}-img-${{ github.run_number }}
           path: ${{ matrix.out }}/${{ matrix.image }}.img
           if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Rufus-writable disk images.
+  #
+  # esp.img and a3-rootfs-*.img are *filesystem* images: mkfs was run on a plain
+  # file, so neither carries a partition table, and writing one of them to a card
+  # leaves a partitionless "superfloppy" that a firmware expecting partitions
+  # will not boot. Tools/mkdisk.js assembles a whole disk instead:
+  #
+  #   p1  FAT32  rEFInd, its drivers and icons, the kernel, the device tree
+  #   p2  ext4   the root filesystem
+  #   p3  ext4   a data partition, immediately after the rootfs (fnOS only)
+  #
+  # and the result is gzipped, which is what Rufus, balenaEtcher and the
+  # Raspberry Pi imager all accept directly.
+  # ---------------------------------------------------------------------
+  disk:
+    needs: [esp, rootfs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: alpine
+            rootfs: a3-rootfs-alpine
+            name: a3-disk-alpine
+            data_mb: "0"
+          - flavor: debian
+            rootfs: a3-rootfs-debian
+            name: a3-disk-debian
+            data_mb: "0"
+          - flavor: fnnas
+            rootfs: a3-rootfs-uefi
+            name: a3-disk-fnnas
+            # fnOS keeps user data on its own partition, so the disk image gets
+            # one right after the root filesystem: the rootfs can be replaced
+            # without touching it.
+            data_mb: "512"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download the ESP image
+        uses: actions/download-artifact@v4
+        with:
+          name: esp-${{ github.run_number }}
+          path: esp
+
+      - name: Download the rootfs image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.rootfs }}-img-${{ github.run_number }}
+          path: rootfs
+
+      - name: Assemble the disk image
+        run: |
+          set -eu
+          ls -lh esp rootfs
+          node Tools/mkdisk.js \
+            --esp esp/esp.img \
+            --rootfs rootfs/${{ matrix.rootfs }}.img \
+            --out ${{ matrix.name }}.img \
+            --data-mb ${{ matrix.data_mb }}
+
+      - name: Compress and hash
+        run: |
+          set -eu
+          gzip -9 -k ${{ matrix.name }}.img
+          sha256sum ${{ matrix.name }}.img.gz > ${{ matrix.name }}.img.gz.sha256
+          ls -lh ${{ matrix.name }}.img.gz
+          cat ${{ matrix.name }}.img.gz.sha256
+
+      - name: Upload the Rufus image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-${{ github.run_number }}
+          path: |
+            ${{ matrix.name }}.img.gz
+            ${{ matrix.name }}.img.gz.sha256
+          if-no-files-found: error
