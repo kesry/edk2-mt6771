@@ -58,6 +58,15 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #   - OpenRC init scripts live in separate *-openrc subpackages, and the main
 #     packages do NOT depend on them. Without the four below the image boots
 #     with sshd, chronyd, dhcpcd and wpa_supplicant installed but never started.
+#   - networkmanager-wifi is a separate package on Alpine and it is the whole
+#     of the WiFi support: NetworkManager loads its device types as shared
+#     objects (nm-device-factory.c: PLUGIN_PREFIX "libnm-device-plugin-",
+#     g_module_open()), and without libnm-device-plugin-wifi.so it says
+#         manager: (wlan0): 'wifi' plugin not available; creating generic device
+#     and then never starts wpa_supplicant, never scans, and never creates
+#     /run/wpa_supplicant - nmcli and nmtui simply list no networks. Debian ships
+#     the plugin inside the network-manager package, which is why this only ever
+#     showed up on alpine.
 #   - eudev is not optional here. NetworkManager enumerates interfaces through
 #     libudev, and without udevd running it sees no devices at all: wlan0 sits
 #     there with state DOWN and qdisc noop, nmcli/nmtui list nothing, and the
@@ -94,7 +103,7 @@ CORE_PKGS="openrc busybox kmod shadow e2fsprogs util-linux iproute2 openssh chro
   wpa_supplicant iw usbutils ca-certificates alpine-baselayout alpine-conf
   openssh-server-common-openrc chrony-openrc dhcpcd-openrc wpa_supplicant-openrc
   dhcpcd dbus dbus-openrc networkmanager networkmanager-cli networkmanager-tui
-  networkmanager-openrc eudev eudev-openrc"
+  networkmanager-openrc networkmanager-wifi eudev eudev-openrc"
 
 EXTRA_PKGS="curl wget doas nano less strace lsof htop"
 
@@ -311,6 +320,19 @@ done
 # full-mac stack with no nl80211), so its absence breaks scanning rather than
 # just the manual fallback.
 rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm
+
+# The wifi device plugin is what makes NetworkManager treat wlan0 as a WiFi
+# device at all; a package split that drops it is invisible until someone opens
+# nmtui and finds an empty list.
+_nmplug=""
+for _d in /usr/lib/NetworkManager /usr/lib64/NetworkManager; do
+    [ -f "$ROOT$_d/libnm-device-plugin-wifi.so" ] && _nmplug="$ROOT$_d/libnm-device-plugin-wifi.so"
+done
+if [ -n "$_nmplug" ]; then
+    rfs_log "present: libnm-device-plugin-wifi.so"
+else
+    rfs_die "NetworkManager has no wifi device plugin (install networkmanager-wifi)"
+fi
 rfs_pack "$ROOT" "$OUT" "a3-rootfs-alpine" "a3-alpine" "$IMG_MAX_MB" 1
 
 rfs_log "done: $OUT/a3-rootfs-alpine.img and .simg"
