@@ -1110,22 +1110,23 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------
-  # Rufus-writable disk images.
+  # Rufus-writable card images.
   #
-  # esp.img and a3-rootfs-*.img are *filesystem* images: mkfs was run on a plain
-  # file, so neither carries a partition table, and writing one of them to a card
-  # leaves a partitionless "superfloppy" that a firmware expecting partitions
-  # will not boot. Tools/mkdisk.js assembles a whole disk instead:
+  # a3-rootfs-*.img is a *filesystem* image - mkfs was run on a plain file - so it
+  # has no partition table, and writing it to a card leaves a partitionless
+  # "superfloppy". Tools/mkdisk.js wraps it in a GPT so the card is a proper disk:
   #
-  #   p1  FAT32  rEFInd, its drivers and icons, the kernel, the device tree
-  #   p2  ext4   the root filesystem
-  #   p3  ext4   a data partition, immediately after the rootfs (fnOS only)
+  #   alpine, debian   one partition,  a3-alpine / a3-debian
+  #   fnOS             two partitions, a3-fnos (root) + data, the data partition
+  #                    immediately after the rootfs so user data survives a
+  #                    rootfs replacement
   #
-  # and the result is gzipped, which is what Rufus, balenaEtcher and the
-  # Raspberry Pi imager all accept directly.
+  # No ESP partition: the phone's own ESP boots rEFInd, and rEFInd scans the card
+  # for the kernel. The result is gzipped, which is what Rufus, balenaEtcher and
+  # the Raspberry Pi imager all accept directly.
   # ---------------------------------------------------------------------
   disk:
-    needs: [esp, rootfs]
+    needs: [rootfs]
     strategy:
       fail-fast: false
       matrix:
@@ -1133,29 +1134,23 @@ jobs:
           - flavor: alpine
             rootfs: a3-rootfs-alpine
             name: a3-disk-alpine
+            part: a3-alpine
             data_mb: "0"
           - flavor: debian
             rootfs: a3-rootfs-debian
             name: a3-disk-debian
+            part: a3-debian
             data_mb: "0"
           - flavor: fnnas
             rootfs: a3-rootfs-uefi
             name: a3-disk-fnnas
-            # fnOS keeps user data on its own partition, so the disk image gets
-            # one right after the root filesystem: the rootfs can be replaced
-            # without touching it.
+            part: a3-fnos
             data_mb: "512"
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
-      - name: Download the ESP image
-        uses: actions/download-artifact@v4
-        with:
-          name: esp-${{ github.run_number }}
-          path: esp
 
       - name: Download the rootfs image
         uses: actions/download-artifact@v4
@@ -1166,12 +1161,12 @@ jobs:
       - name: Assemble the disk image
         run: |
           set -eu
-          ls -lh esp rootfs
+          ls -lh rootfs
           node Tools/mkdisk.js \
-            --esp esp/esp.img \
             --rootfs rootfs/${{ matrix.rootfs }}.img \
-            --out ${{ matrix.name }}.img \
-            --data-mb ${{ matrix.data_mb }}
+            --name ${{ matrix.part }} \
+            --data-mb ${{ matrix.data_mb }} \
+            --out ${{ matrix.name }}.img
 
       - name: Compress and hash
         run: |
@@ -1181,7 +1176,7 @@ jobs:
           ls -lh ${{ matrix.name }}.img.gz
           cat ${{ matrix.name }}.img.gz.sha256
 
-      - name: Upload the Rufus image
+      - name: Upload the card image
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}-${{ github.run_number }}

@@ -475,5 +475,7 @@ fi
 #
 # keep_img=1: the raw image is needed for the Rufus-writable disk image, and the
 # rule is that every flavour ships img + simg + img.gz.
-rfs_pack "$ROOT" "$OUT" "a3-rootfs-uefi" "fnos-root" "$IMG_MAX_MB" 1
+# Label a3-fnos: it matches the GPT partition name in the card image, so the
+# filesystem and the partition are identified by the same string.
+rfs_pack "$ROOT" "$OUT" "a3-rootfs-uefi" "a3-fnos" "$IMG_MAX_MB" 1
 echo "done"

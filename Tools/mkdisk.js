@@ -1,107 +1,172 @@
 #!/usr/bin/env node
 //
-// Assemble a complete disk image from the two halves this project builds:
+// Assemble a disk image from the rootfs image this project builds.
 //
-//   node Tools/mkdisk.js --esp esp.img --rootfs a3-rootfs-alpine.img --out a3-disk-alpine.img
+//   node Tools/mkdisk.js --rootfs a3-rootfs-alpine.img --name a3-alpine --out a3-disk-alpine.img
+//   node Tools/mkdisk.js --rootfs a3-rootfs-uefi.img   --name a3-fnos  --data-mb 512 --out a3-disk-fnnas.img
 //
-// Layout (MBR, 1 MiB aligned):
+// Layout (GPT, 1 MiB aligned):
 //
-//   p1  FAT32  type 0x0c  the ESP: rEFInd, its drivers and icons, the kernel,
-//                         the device tree and refind_linux.conf
-//   p2  ext4   type 0x83  the root filesystem
-//   p3  ext4   type 0x83  a data partition, immediately after the rootfs, so the
-//                         root filesystem can stay small and be replaced without
-//                         touching user data
+//   p1  ext4  <name>       the root filesystem (a3-alpine / a3-debian / a3-fnos)
+//   p2  ext4  data         only when --data-mb > 0: a data partition immediately
+//                          after the rootfs, so the rootfs can be replaced
+//                          without touching user data
 //
-// Why this exists: esp.img and a3-rootfs-*.img are *filesystem* images - mkfs
-// was run on a plain file, so neither carries a partition table. Writing one of
-// those to a card with Rufus/dd leaves a partitionless "superfloppy", which the
-// phone's firmware does not bind (PlatformTryEspLoader walks SimpleFileSystem
-// handles, and those come from partitions). A disk image with a real table boots
-// everywhere: the phone, a PC, and Rufus in DD mode.
+// --esp <esp.img> prepends an EFI System Partition with rEFInd on it, which makes
+// the result self-contained (it boots a PC as well as the phone). The card images
+// this project ships do not use it: the phone's own ESP boots rEFInd and the card
+// only carries the root filesystem.
 //
-// No loop mount and no root: the partition table is written by hand and the two
-// filesystem images are copied into place with a seek.
+// Why a disk image at all: a3-rootfs-*.img is a *filesystem* image - mkfs was run
+// on a plain file, so it has no partition table - and writing that to a card
+// leaves a partitionless "superfloppy" that a firmware expecting partitions will
+// not boot. GPT (rather than MBR) because the partitions carry names, which is how
+// they are told apart afterwards.
+//
+// No loop device and no root: the table is written by hand and the filesystem
+// images are copied in with a seek.
 //
 'use strict';
 
 const fs = require('fs');
 
+const SECTOR = 512;
+const ALIGN = 2048;                       // 1 MiB
+const ENTRY_COUNT = 128;
+const ENTRY_SIZE = 128;
+const ENTRY_SECTORS = (ENTRY_COUNT * ENTRY_SIZE) / SECTOR;   // 32
+const FIRST_USABLE = 2 + ENTRY_SECTORS;                       // 34
+
+const GUID_LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4';
+const GUID_ESP   = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B';
+
 function usage(msg) {
   if (msg) console.error(msg);
-  console.error('usage: mkdisk.js --esp <esp.img> --rootfs <rootfs.img> --out <disk.img> [--data-mb N] [--slack-mb N] [--label NAME]');
+  console.error('usage: mkdisk.js --rootfs <img> --name <partition-name> --out <disk.img> ' +
+                '[--data-mb N] [--data-name data] [--esp esp.img] [--slack-mb N]');
   process.exit(1);
 }
 
 const args = {};
 for (let i = 2; i < process.argv.length; i += 2) {
   const k = process.argv[i].replace(/^--/, '');
-  if (!process.argv[i + 1]) usage('missing value for ' + process.argv[i]);
+  if (process.argv[i + 1] === undefined) usage('missing value for ' + process.argv[i]);
   args[k] = process.argv[i + 1];
 }
-if (!args.esp || !args.rootfs || !args.out) usage();
-for (const f of [args.esp, args.rootfs]) {
-  if (!fs.existsSync(f)) usage('not found: ' + f);
+if (!args.rootfs || !args.out) usage();
+if (!fs.existsSync(args.rootfs)) usage('not found: ' + args.rootfs);
+if (args.esp && !fs.existsSync(args.esp)) usage('not found: ' + args.esp);
+
+const rootName = args.name || 'a3-rootfs';
+const dataMb = Number(args['data-mb'] || 0);
+const dataName = args['data-name'] || 'data';
+const slackMb = Number(args['slack-mb'] || 8);
+
+// ---------------------------------------------------------------- GUID / CRC
+function guidBytes(text) {
+  const h = text.replace(/-/g, '');
+  const b = Buffer.alloc(16);
+  b.writeUInt32LE(parseInt(h.slice(0, 8), 16), 0);
+  b.writeUInt16LE(parseInt(h.slice(8, 12), 16), 4);
+  b.writeUInt16LE(parseInt(h.slice(12, 16), 16), 6);
+  for (let i = 0; i < 8; i++) b[8 + i] = parseInt(h.slice(16 + i * 2, 18 + i * 2), 16);
+  return b;
+}
+function randomGuid() {
+  const b = require('crypto').randomBytes(16);
+  b[6] = (b[6] & 0x0f) | 0x40;                 // version 4
+  b[8] = (b[8] & 0x3f) | 0x80;                 // variant
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`.toUpperCase();
+}
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = -1;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
 }
 
-const SECTOR = 512;
-const ALIGN = 2048;                       // 1 MiB
-const slackMb = Number(args.slackMb || args['slack-mb'] || 8);
-const label = (args.label || 'A3DISK').slice(0, 11);
-
-const espSize = fs.statSync(args.esp).size;
-const rootSize = fs.statSync(args.rootfs).size;
+// ---------------------------------------------------------------- layout
 const sectors = (bytes) => Math.ceil(bytes / SECTOR);
 const align = (n) => Math.ceil(n / ALIGN) * ALIGN;
 
-const p1Start = ALIGN;
-const p1Sectors = align(sectors(espSize));
-const p2Start = p1Start + p1Sectors;
-const p2Sectors = align(sectors(rootSize));
-const dataMb = Number(args['data-mb'] || args.dataMb || 0);   // 0 = no data partition
-const p3Start = p2Start + p2Sectors;
-const p3Sectors = dataMb > 0 ? align(dataMb * 2048) : 0;
-const totalSectors = p3Start + p3Sectors + Math.max(ALIGN, slackMb * 2048);
+const parts = [];
+let cursor = ALIGN;
+function addPart(file, sizeBytes, name, typeGuid, label) {
+  const n = align(sectors(sizeBytes));
+  parts.push({ file, start: cursor, sectors: n, name, typeGuid, label });
+  cursor += n;
+}
+if (args.esp) addPart(args.esp, fs.statSync(args.esp).size, 'EFI System Partition', GUID_ESP, 'esp');
+addPart(args.rootfs, fs.statSync(args.rootfs).size, rootName, GUID_LINUX, 'rootfs');
+if (dataMb > 0) addPart(null, dataMb * 1024 * 1024, dataName, GUID_LINUX, 'data');
+
+if (parts.length > ENTRY_COUNT) usage('too many partitions');
+const totalSectors = cursor + Math.max(ALIGN, slackMb * 2048);
 const totalBytes = totalSectors * SECTOR;
+const lastUsable = totalSectors - FIRST_USABLE;
 
-// CHS for the partition entries. Everything modern uses the LBA fields, but a
-// few tools still read CHS, so compute something sane (255 heads, 63 sectors).
-function chs(lba) {
-  const c = Math.floor(lba / (255 * 63));
-  const h = Math.floor(lba / 63) % 255;
-  const s = (lba % 63) + 1;
-  if (c > 1023) return Buffer.from([0xfe, 0xff, 0xff]);
-  return Buffer.from([h & 0xff, ((s & 0x3f) | ((c >> 2) & 0xc0)) & 0xff, c & 0xff]);
+// ---------------------------------------------------------------- write table
+const diskGuid = randomGuid();
+const entries = Buffer.alloc(ENTRY_COUNT * ENTRY_SIZE);
+parts.forEach((p, i) => {
+  const o = i * ENTRY_SIZE;
+  guidBytes(p.typeGuid).copy(entries, o);
+  guidBytes(randomGuid()).copy(entries, o + 16);
+  entries.writeBigUInt64LE(BigInt(p.start), o + 32);
+  entries.writeBigUInt64LE(BigInt(p.start + p.sectors - 1), o + 40);
+  entries.writeBigUInt64LE(0n, o + 48);
+  const nm = Buffer.from(p.name, 'utf16le');
+  nm.copy(entries, o + 56, 0, Math.min(nm.length, 72));
+});
+const entriesCrc = crc32(entries);
+
+function header(current, backup, entriesLba) {
+  const h = Buffer.alloc(SECTOR);
+  h.write('EFI PART', 0, 'latin1');
+  h.writeUInt32LE(0x00010000, 8);
+  h.writeUInt32LE(92, 12);
+  h.writeUInt32LE(0, 16);                        // CRC placeholder
+  h.writeBigUInt64LE(BigInt(current), 24);
+  h.writeBigUInt64LE(BigInt(backup), 32);
+  h.writeBigUInt64LE(BigInt(FIRST_USABLE), 40);
+  h.writeBigUInt64LE(BigInt(lastUsable), 48);
+  guidBytes(diskGuid).copy(h, 56);
+  h.writeBigUInt64LE(BigInt(entriesLba), 72);
+  h.writeUInt32LE(ENTRY_COUNT, 80);
+  h.writeUInt32LE(ENTRY_SIZE, 84);
+  h.writeUInt32LE(entriesCrc, 88);
+  h.writeUInt32LE(crc32(h.slice(0, 92)), 16);
+  return h;
 }
 
-function entry({ boot, type, start, sectors: n, id }) {
-  const e = Buffer.alloc(16);
-  e[0] = boot ? 0x80 : 0x00;
-  chs(start).copy(e, 1);
-  e[4] = type;
-  chs(start + n - 1).copy(e, 5);
-  e.writeUInt32LE(start, 8);
-  e.writeUInt32LE(n, 12);
-  return e;
-}
+const pmbr = Buffer.alloc(SECTOR);
+pmbr[446 + 4] = 0xee;                            // protective, type 0xEE
+pmbr.writeUInt32LE(1, 446 + 8);
+pmbr.writeUInt32LE(Math.min(totalSectors - 1, 0xffffffff), 446 + 12);
+pmbr[510] = 0x55;
+pmbr[511] = 0xaa;
 
-const mbr = Buffer.alloc(SECTOR);
-entry({ boot: true, type: 0x0c, start: p1Start, sectors: p1Sectors }).copy(mbr, 446);
-entry({ boot: false, type: 0x83, start: p2Start, sectors: p2Sectors }).copy(mbr, 462);
-if (p3Sectors > 0) {
-  entry({ boot: false, type: 0x83, start: p3Start, sectors: p3Sectors }).copy(mbr, 478);
-}
-mbr[510] = 0x55;
-mbr[511] = 0xaa;
-
-// Sparse output: the image is mostly holes and the CI artifact is gzipped anyway.
 const fd = fs.openSync(args.out, 'w');
 fs.ftruncateSync(fd, totalBytes);
-fs.writeSync(fd, mbr, 0, SECTOR, 0);
+fs.writeSync(fd, pmbr, 0, SECTOR, 0);
+fs.writeSync(fd, header(1, totalSectors - 1, 2), 0, SECTOR, SECTOR);
+fs.writeSync(fd, entries, 0, entries.length, 2 * SECTOR);
+const backupEntriesLba = totalSectors - 1 - ENTRY_SECTORS;
+fs.writeSync(fd, entries, 0, entries.length, backupEntriesLba * SECTOR);
+fs.writeSync(fd, header(totalSectors - 1, 1, backupEntriesLba), 0, SECTOR, (totalSectors - 1) * SECTOR);
 
-function copyInto(src, sector) {
-  const inFd = fs.openSync(src, 'r');
-  const size = fs.statSync(src).size;
+function copyInto(file, sector) {
+  const inFd = fs.openSync(file, 'r');
+  const size = fs.statSync(file).size;
   const buf = Buffer.allocUnsafe(4 * 1024 * 1024);
   let off = 0;
   let pos = sector * SECTOR;
@@ -114,43 +179,22 @@ function copyInto(src, sector) {
   }
   fs.closeSync(inFd);
 }
-copyInto(args.esp, p1Start);
-copyInto(args.rootfs, p2Start);
 
-// p3 is an empty ext4: build it in a temporary file and copy it into place, which
-// avoids depending on mke2fs -E offset support and keeps the write path identical
-// to the other two partitions. Skipped entirely when --data-mb is 0.
-const dataImg = args.out + '.data.tmp';
-fs.closeSync(fd);
-if (p3Sectors > 0) try {
-  const dfd = fs.openSync(dataImg, 'w');
-  fs.ftruncateSync(dfd, p3Sectors * SECTOR);
-  fs.closeSync(dfd);
-  const { execFileSync } = require('child_process');
-  execFileSync('mke2fs', ['-q', '-t', 'ext4', '-F', '-L', 'a3-data', dataImg],
-               { stdio: ['ignore', 'ignore', 'inherit'] });
-  const wfd = fs.openSync(args.out, 'r+');
-  const rfd = fs.openSync(dataImg, 'r');
-  const buf = Buffer.allocUnsafe(4 * 1024 * 1024);
-  let off = 0;
-  const size = fs.statSync(dataImg).size;
-  let pos = p3Start * SECTOR;
-  while (off < size) {
-    const n = fs.readSync(rfd, buf, 0, Math.min(buf.length, size - off), off);
-    if (n <= 0) break;
-    fs.writeSync(wfd, buf, 0, n, pos);
-    off += n;
-    pos += n;
-  }
-  fs.closeSync(rfd);
-  fs.closeSync(wfd);
-} finally {
-  try { fs.unlinkSync(dataImg); } catch (e) { /* nothing to clean */ }
+for (const p of parts) {
+  if (p.file) { copyInto(p.file, p.start); continue; }
+  // data partition: an empty ext4, built in a temporary file and copied in
+  const tmp = args.out + '.' + p.label + '.tmp';
+  const t = fs.openSync(tmp, 'w');
+  fs.ftruncateSync(t, p.sectors * SECTOR);
+  fs.closeSync(t);
+  require('child_process').execFileSync('mke2fs',
+    ['-q', '-t', 'ext4', '-F', '-L', p.name, tmp], { stdio: ['ignore', 'ignore', 'inherit'] });
+  copyInto(tmp, p.start);
+  try { fs.unlinkSync(tmp); } catch (e) { /* nothing to clean */ }
 }
-const fd2 = fs.openSync(args.out, 'r');
-fs.closeSync(fd2);
+fs.closeSync(fd);
 
-// Verify what was just written by reading it back out of the image.
+// ---------------------------------------------------------------- verify
 function at(offset, len) {
   const b = Buffer.alloc(len);
   const f = fs.openSync(args.out, 'r');
@@ -159,25 +203,38 @@ function at(offset, len) {
   return b;
 }
 const checks = [];
-const mbrBack = at(0, SECTOR);
-checks.push(['MBR signature 55AA', mbrBack[510] === 0x55 && mbrBack[511] === 0xaa]);
-checks.push(['p1 type 0x0c (FAT32 LBA)', mbrBack[446 + 4] === 0x0c]);
-checks.push(['p2 type 0x83 (Linux)', mbrBack[462 + 4] === 0x83]);
-
-const fat = at(p1Start * SECTOR, 512);
-// The BPB carries a printable filesystem type: "FAT32   " at 0x52, or
-// "FAT16   " / "FAT     " at 0x36. mkfs.fat always writes one of them.
-checks.push(['p1 holds a FAT filesystem',
-             fat.slice(0x52, 0x57).toString('latin1') === 'FAT32' ||
-             fat.slice(0x36, 0x3b).toString('latin1') === 'FAT16' ||
-             fat.slice(0x36, 0x39).toString('latin1') === 'FAT']);
-
-const ext = at(p2Start * SECTOR + 0x438, 2);
-checks.push(['p2 holds an ext4 filesystem', ext.readUInt16LE(0) === 0xef53]);
-if (p3Sectors > 0) {
-  const ext3 = at(p3Start * SECTOR + 0x438, 2);
-  checks.push(['p3 holds an ext4 filesystem', ext3.readUInt16LE(0) === 0xef53]);
-  checks.push(['p3 starts right after p2', p3Start === p2Start + p2Sectors]);
+const h1 = at(SECTOR, 92);
+const h1zero = Buffer.from(h1);
+h1zero.writeUInt32LE(0, 16);
+checks.push(['GPT header signature', h1.slice(0, 8).toString('latin1') === 'EFI PART']);
+checks.push(['GPT header CRC valid', crc32(h1zero) === h1.readUInt32LE(16)]);
+const ent = at(2 * SECTOR, ENTRY_COUNT * ENTRY_SIZE);
+checks.push(['GPT entry array CRC valid', crc32(ent) === h1.readUInt32LE(88)]);
+const h2 = at((totalSectors - 1) * SECTOR, 92);
+const h2zero = Buffer.from(h2);
+h2zero.writeUInt32LE(0, 16);
+checks.push(['backup GPT header present', h2.slice(0, 8).toString('latin1') === 'EFI PART' &&
+                                          crc32(h2zero) === h2.readUInt32LE(16)]);
+const names = [];
+for (let i = 0; i < parts.length; i++) {
+  const o = i * ENTRY_SIZE;
+  const raw = ent.slice(o + 56, o + 56 + 72);
+  let s = '';
+  for (let k = 0; k + 1 < raw.length; k += 2) {
+    const c = raw.readUInt16LE(k);
+    if (c === 0) break;
+    s += String.fromCharCode(c);
+  }
+  names.push(s);
+  const start = Number(ent.readBigUInt64LE(o + 32));
+  checks.push([`p${i + 1} name is "${s}" and matches the layout`, s === parts[i].name && start === parts[i].start]);
+}
+checks.push(['p1 holds an ext4 filesystem',
+             at(parts[0].start * SECTOR + 0x438, 2).readUInt16LE(0) === 0xef53]);
+if (parts.length > 1) {
+  checks.push(['p2 starts exactly where p1 ends', parts[1].start === parts[0].start + parts[0].sectors]);
+  checks.push(['p2 holds an ext4 filesystem',
+               at(parts[1].start * SECTOR + 0x438, 2).readUInt16LE(0) === 0xef53]);
 }
 
 let ok = true;
@@ -185,17 +242,12 @@ for (const [name, pass] of checks) {
   console.log((pass ? '  OK   ' : '  FAIL ') + name);
   if (!pass) ok = false;
 }
-
 console.log('');
 console.log('disk image : ' + args.out);
-console.log('size       : ' + (totalBytes / 1048576).toFixed(0) + ' MiB (' + totalSectors + ' sectors)');
-console.log('p1  FAT32  : start sector ' + p1Start + ', ' + (p1Sectors * SECTOR / 1048576).toFixed(0) +
-            ' MiB <- ' + args.esp + ' (' + (espSize / 1048576).toFixed(0) + ' MiB)');
-console.log('p2  ext4   : start sector ' + p2Start + ', ' + (p2Sectors * SECTOR / 1048576).toFixed(0) +
-            ' MiB <- ' + args.rootfs + ' (' + (rootSize / 1048576).toFixed(0) + ' MiB)');
-if (p3Sectors > 0) {
-  console.log('p3  ext4   : start sector ' + p3Start + ', ' + (p3Sectors * SECTOR / 1048576).toFixed(0) +
-              ' MiB (data, label a3-data)');
-}
-console.log('spare      : ' + (Math.max(ALIGN, slackMb * 2048) * SECTOR / 1048576).toFixed(0) + ' MiB unpartitioned at the end');
+console.log('size       : ' + (totalBytes / 1048576).toFixed(0) + ' MiB (' + totalSectors + ' sectors), GPT');
+parts.forEach((p, i) => {
+  console.log(`p${i + 1} ${p.label.padEnd(7)}: start sector ${p.start}, ` +
+              `${(p.sectors * SECTOR / 1048576).toFixed(0)} MiB, name "${p.name}"` +
+              (p.file ? ` <- ${p.file}` : ' (empty ext4)'));
+});
 process.exit(ok ? 0 : 1);
