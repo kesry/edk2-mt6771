@@ -487,6 +487,46 @@ rfs_pack() {
             rfs_warn "resize2fs -M failed; keeping the build-time size"
         fi
         e2fsck -fy "$img" >/dev/null 2>&1 || true
+
+        #
+        # Shrinking relocates blocks towards the front, and that can cut a
+        # contiguous 45 MB kernel into a dozen pieces again - measured on the
+        # debian image: dense and contiguous before resize2fs -M, 11 extents
+        # after, because a 384 MiB tree in a 370 MiB filesystem leaves no room to
+        # move anything. When that happens, give the filesystem enough room for
+        # one more defragmentation pass and redo just the kernel. The image ends
+        # up 64 MiB larger than the theoretical minimum, which is the price of a
+        # kernel rEFInd can open.
+        #
+        _img_extents() {
+            _em=$(mktemp -d)
+            if mount -o loop,ro "$1" "$_em" 2>/dev/null; then
+                filefrag "$_em/boot/Image" 2>/dev/null |
+                    sed -n 's/^.*: \([0-9][0-9]*\) extents\{0,1\} found.*$/\1/p' | head -1
+                umount "$_em" || true
+            fi
+            rmdir "$_em" 2>/dev/null || true
+        }
+        _exts=$(_img_extents "$img")
+        if [ -n "$_exts" ] && [ "$_exts" -gt 8 ]; then
+            _mb=$(( $(stat -c %s "$img") / 1024 / 1024 + 64 ))
+            rfs_log "shrink left /boot/Image in $_exts extents; growing to ${_mb} MiB and defragmenting it"
+            if resize2fs "$img" "${_mb}M" >/dev/null 2>&1; then
+                _em=$(mktemp -d)
+                if mount -o loop "$img" "$_em" 2>/dev/null; then
+                    e4defrag "$_em/boot/Image" >/dev/null 2>&1 ||
+                        rfs_warn "e4defrag of /boot/Image failed"
+                    sync
+                    umount "$_em" || rfs_warn "could not unmount $_em"
+                else
+                    rfs_warn "could not mount the image to defragment /boot/Image"
+                fi
+                rmdir "$_em" 2>/dev/null || true
+            else
+                rfs_warn "resize2fs to ${_mb}M failed; leaving the image as it is"
+            fi
+            e2fsck -fy "$img" >/dev/null 2>&1 || true
+        fi
     fi
 
     #
