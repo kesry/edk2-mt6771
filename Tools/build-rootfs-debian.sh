@@ -99,6 +99,9 @@ else
 fi
 
 [ -x "$ROOT/usr/bin/apt-get" ] || rfs_die "the base rootfs has no apt-get - extraction failed"
+# Say which point release went in: debian:$SUITE and debootstrap both follow the
+# current one, so this line is the only place the actual version is visible.
+rfs_log "Debian base: $(cat "$ROOT/etc/debian_version" 2>/dev/null || echo unknown) (suite $SUITE)"
 
 # ---------------------------------------------------------------------------
 # 2. packages

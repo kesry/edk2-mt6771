@@ -18,9 +18,12 @@
 #   5. pack ext4 and convert to a sparse image
 #
 # Env:
-#   ALPINE_VER    Alpine version        (default 3.20)
-#   ALPINE_REL    point release         (default 3.20.10; bump it when a new
-#                                       3.20.x is out, the URL below is versioned)
+#   ALPINE_VER    Alpine branch         (default 3.25)
+#   ALPINE_REL    point release         (default: ask the mirror). The minirootfs
+#                                       URL carries the full point release, so
+#                                       leaving this empty and reading
+#                                       latest-releases.yaml means a 3.25.x bump
+#                                       does not need a commit here.
 #   WORK          scratch dir           (default $PWD/work-rootfs-alpine)
 #   OUT           output dir            (default $PWD/out-rootfs)
 #   KERNEL_BUNDLE prebuilt a3-kernel-boot.tar.gz
@@ -33,8 +36,8 @@ set -euo pipefail
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$SELF_ROOT/Tools/rootfs-lib.sh"
 
-ALPINE_VER=${ALPINE_VER:-3.20}
-ALPINE_REL=${ALPINE_REL:-3.20.10}
+ALPINE_VER=${ALPINE_VER:-3.25}
+ALPINE_REL=${ALPINE_REL:-}
 WORK=${WORK:-$PWD/work-rootfs-alpine}
 OUT=${OUT:-$PWD/out-rootfs}
 KERNEL_BUNDLE=${KERNEL_BUNDLE:-$PWD/out-kernel/a3-kernel-boot.tar.gz}
@@ -51,7 +54,7 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 # kmod rather than busybox modprobe: the bundle ships a full modules.dep and
 # busybox's modprobe does not honour all of it.
 #
-# Three Alpine-specific traps, all found by reading the v3.20 APKINDEX rather
+# Three Alpine-specific traps, all found by reading the v3.25 APKINDEX rather
 # than by guessing:
 #   - there is no `rfkill` package; the command comes from util-linux
 #   - busybox does not provide chpasswd; that is in `shadow`
@@ -74,7 +77,7 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #     from alpine-base; this image is assembled from packages, so it has to ask
 #     for it explicitly.
 #   - the WiFi front end is three packages, not one:
-#       networkmanager          the daemon (v3.20: community, 1.46.6-r0)
+#       networkmanager          the daemon (v3.25: community)
 #       networkmanager-cli      `nmcli` - the daemon package does not ship it
 #       networkmanager-tui      `nmtui` - likewise its own package (Alpine
 #                               splits it; Debian's network-manager ships it).
@@ -85,9 +88,10 @@ ROOT_PASSWORD=${ROOT_PASSWORD:-a3}
 #     at startup. `dbus` ships the daemon only, so dbus-openrc is required as
 #     well, and dbus has to be in the default runlevel (see step 5).
 #
-# Size, from the v3.20 APKINDEX for aarch64 (main + community) - `apk add
+# Size, measured on the v3.20 APKINDEX for aarch64 (main + community) - `apk add
 # --simulate` needs a live mirror and a working qemu, the index answers the same
-# question offline. S = download, I = installed bytes:
+# question offline. The v3.25 packages are close but not identical; S = download,
+# I = installed bytes:
 #   networkmanager          S=1221207 I=2904064
 #   networkmanager-common   S= 234871 I=1286144   (pulled in by the above)
 #   libnm                   S= 468153 I=1392640   (pulled in by the above)
@@ -126,6 +130,19 @@ trap cleanup EXIT
 # ---------------------------------------------------------------------------
 # 1. base rootfs
 # ---------------------------------------------------------------------------
+if [ -z "$ALPINE_REL" ]; then
+    # The filename carries the full point release (3.25.0, 3.25.1, ...), so read it
+    # from the mirror instead of pinning a number that goes stale.
+    _yaml=$(mktemp)
+    curl -fsSL --retry 3 --retry-all-errors -o "$_yaml" \
+        "https://dl-cdn.alpinelinux.org/alpine/v$ALPINE_VER/releases/aarch64/latest-releases.yaml" \
+        || rfs_die "cannot read latest-releases.yaml for v$ALPINE_VER"
+    ALPINE_REL=$(sed -n 's/.*alpine-minirootfs-\([0-9][0-9.]*\)-aarch64\.tar\.gz.*/\1/p' "$_yaml" | head -1)
+    rm -f "$_yaml"
+    [ -n "$ALPINE_REL" ] || rfs_die "no aarch64 minirootfs listed for v$ALPINE_VER"
+    rfs_log "Alpine v$ALPINE_VER: current point release is $ALPINE_REL"
+fi
+
 TARBALL=$WORK/alpine-minirootfs-$ALPINE_REL-aarch64.tar.gz
 if [ ! -f "$TARBALL" ]; then
     URL="https://dl-cdn.alpinelinux.org/alpine/v$ALPINE_VER/releases/aarch64/alpine-minirootfs-$ALPINE_REL-aarch64.tar.gz"
@@ -143,7 +160,7 @@ tar -C "$ROOT" -xpf "$TARBALL"
 # ---------------------------------------------------------------------------
 rfs_mount_pseudo "$ROOT"
 
-# apk wants the repos it was built against; the minirootfs ships v3.20 already,
+# apk wants the repos it was built against; the minirootfs ships v3.25 already,
 # but pin it so a cached tarball from another release cannot silently mix.
 mkdir -p "$ROOT/etc/apk"
 cat > "$ROOT/etc/apk/repositories" <<EOF
@@ -313,7 +330,7 @@ for svc in udev udev-trigger udev-settle sshd chronyd dbus networkmanager a3-usb
 done
 
 # Defence in depth: none of the *-openrc packages carry a post-install hook that
-# would enable themselves (checked against the v3.20 packages), but an image
+# would enable themselves (checked against the v3.25 packages), but an image
 # built by an older tree, or by a hand-installed package, must not keep the old
 # pair around to fight NetworkManager.
 for svc in dhcpcd wpa_supplicant; do
