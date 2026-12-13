@@ -271,6 +271,12 @@ if [ -n "$PREV_IMG" ]; then
 fi
 cp "$KB/boot/Image" "$ROOT/boot/Image"
 cp "$KB/boot/a3.dtb" "$ROOT/boot/a3.dtb"
+# rEFInd reads a discovered kernel's command line from the file next to it
+# (config.c:1221). Without it the kernel is still found - the entry appears in the
+# menu - but boots with "ro root=..." and no dtb=, which panics on this board.
+# The debian and alpine builders get this from the bundle's install.sh; this
+# script copies the files by hand, so it has to do it explicitly.
+[ -f "$KB/boot/refind_linux.conf" ] && cp "$KB/boot/refind_linux.conf" "$ROOT/boot/refind_linux.conf"
 [ -f "$KB/boot/a3-otg.dtb" ]  && cp "$KB/boot/a3-otg.dtb"  "$ROOT/boot/a3-otg.dtb"
 [ -f "$KB/boot/a3-host.dtb" ] && cp "$KB/boot/a3-host.dtb" "$ROOT/boot/a3-host.dtb"
 cp "$KB/boot/config-$KVER" "$ROOT/boot/" 2>/dev/null || true
