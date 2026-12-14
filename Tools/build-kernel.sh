@@ -191,6 +191,48 @@ if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/connectivity" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Modem memory map probe (step S1 of the modem port, docs/modem-port.md).
+#
+# LK publishes the tag list it built in /chosen/ccci,modem_info_v2; this module
+# reads it and prints it, which is what makes a missing hand-off visible in one
+# boot instead of inside the eccci driver. Small and self-contained on purpose:
+# the driver itself is ~67k lines from a 4.14 tree and is a separate step.
+#
+#
+# The Kconfig/Makefile hookup is appended here rather than shipped as a patch on
+# purpose: this loop applies patches with "patch -N", and a patch that does not
+# apply is only *skipped* - a hunk that drifts would silently leave the module out
+# of the build. Appending the two lines and then grepping for them cannot fail
+# quietly.
+# ---------------------------------------------------------------------------
+if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/ccci_probe" ]; then
+  echo "== importing the modem map probe from kernel/$KVER/ccci_probe =="
+  mkdir -p "$SRC/drivers/misc/mediatek-ccci-probe"
+  cp -a "$VENDOR/ccci_probe/." "$SRC/drivers/misc/mediatek-ccci-probe/"
+
+  for _mk in Kconfig Makefile; do
+    _f="$SRC/drivers/misc/$_mk"
+    # "grep && continue" upsets set -e: the list's status is grep's non-zero.
+    if ! grep -q "mediatek-ccci-probe" "$_f" 2>/dev/null; then
+      case "$_mk" in
+      Kconfig)  printf '\nsource "drivers/misc/mediatek-ccci-probe/Kconfig"\n' >> "$_f" ;;
+      Makefile) printf '\nobj-y += mediatek-ccci-probe/\n' >> "$_f" ;;
+      esac
+    fi
+  done
+
+  # Report what was done, and fail loudly if it did not stick.
+  for _mk in Kconfig Makefile; do
+    if grep -q "mediatek-ccci-probe" "$SRC/drivers/misc/$_mk"; then
+      echo "   hooked into drivers/misc/$_mk"
+    else
+      echo "ERROR: could not hook the probe into drivers/misc/$_mk" >&2
+      exit 1
+    fi
+  done
+fi
+
+# ---------------------------------------------------------------------------
 # Hardware codec stacks: the vendor android10 VPU 2.0 DSP driver and the vendor
 # VDEC/VENC driver, vendored under kernel/6.18/vpu/ together with the
 # compatibility layer that makes them build against 6.18.
@@ -367,6 +409,12 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
       --module MTK_A3_SMI \
       --module MTK_A3_APMIXED
 fi
+# Modem memory map probe (S1). Enabled here rather than relying on its Kconfig
+# default so that turning it off later is a one-line change in an obvious place.
+if [ -d "$SRC/drivers/misc/mediatek-ccci-probe" ]; then
+  "$SRC/scripts/config" --file "$SRC/.config" --enable MTK_A3_CCCI_PROBE
+fi
+
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
 # Not embedded: cfg80211 is a module now, so it loads regulatory.db from /lib/firmware after the
@@ -378,6 +426,14 @@ for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF; do
     && echo "   CONFIG_${sym} enabled" \
     || { echo "ERROR: CONFIG_${sym} did not stick" >&2; exit 1; }
 done
+# The modem probe has to be built in: it is a late_initcall and a module would
+# never load on this image (no modprobe in the boot path).
+if [ -d "$SRC/drivers/misc/mediatek-ccci-probe" ]; then
+  grep -E "^CONFIG_MTK_A3_CCCI_PROBE=y$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_A3_CCCI_PROBE built in" \
+    || { echo "ERROR: CONFIG_MTK_A3_CCCI_PROBE did not stick" >&2; exit 1; }
+fi
+
 # cfg80211 must end up as a module: as built-in code its late_initcall runs before the root
 # filesystem exists and never finds regulatory.db (see the MODULAR WLAN note in the Makefile).
 grep -E "^CONFIG_CFG80211=m$" "$SRC/.config" >/dev/null \

@@ -403,3 +403,61 @@ PTY   /dev/ttyGS_modem0               → 把 AT 桥到标准 tty
 
 **还没做的**：内核驱动。S1（`cat /sys/kernel/ccci/lk_md` 看到 25 个 tag）需要
 `ccci_util` 先移植进来 —— 见 §3。
+
+
+### 2026-12-14 — S1 实现：modem 内存映射探针
+
+**为什么不是直接搬 ccci_util**
+
+S1 的验收点是"看到 LK 建的那 25 个 tag"。把 `ccci_util`（16 文件 / 7093 行，
+4.14.336）整个搬进来当然也能达到，但它依赖 13 个 `mt-plat` 平台头（其中 5 个我们树里没有）、
+用了 `vmap_reserved_mem()` 这类 4.14 才有的 API，而且没有本地内核源码树可以边改边编 ——
+盲搬 7k 行大概率要耗掉好几轮 CI。
+
+所以 S1 用 `kernel/6.18/ccci_probe/`（约 330 行）实现同一个验收点：读
+`/chosen/ccci,modem_info_v2`、映射 tag 区、沿链走、把每个 tag 打出来。它顺带
+**验证 tag 格式的解读是否正确** —— 那是后面搬 `ccci_util` 的前提。链路一旦证明通了，
+探针就可以删掉。
+
+**实现要点**
+
+| 点 | 说明 |
+|---|---|
+| 属性读取 | `of_find_node_by_path("/chosen")` + `of_get_property("ccci,modem_info_v2")`，48 字节结构体按小端解 |
+| tag 结构 | 76 字节：64 字节名字 + `data_offset`/`data_size`/`next_offset` 三个 u32 |
+| 走链方式 | **跟 `next_offset` 走，不按 sizeof 步进** —— 记录大小不是步长 |
+| 映射 | tag 区（mblock-15）**没有** `no-map`，所以是普通 reserved RAM、在 linear map 里，用 `memremap(WB)`；失败则退 `ioremap`，卸载时分别用 `memunmap`/`iounmap`（这两个不能混用） |
+| 输出 | 启动时 `pr_info` 摘要 + 每个 tag 一行；`/proc/a3_ccci` 给完整 dump（控制台会滚掉） |
+| 属性缺失 | `pr_err` 明说"DTB 丢了 ccci,modem_info_v2"，并指向本文档 |
+
+**构建钩子**
+
+不写成 patch：`build-kernel.sh` 的 patch 循环用 `patch -N`，不适用时只**跳过**，
+hunk 漂移会导致模块静默不进构建。改成显式追加 + grep 校验：
+
+```
+== importing the modem map probe from kernel/6.18/ccci_probe ==
+   hooked into drivers/misc/Kconfig
+   hooked into drivers/misc/Makefile
+   CONFIG_MTK_A3_CCCI_PROBE built in
+```
+
+任何一步没落实就 `exit 1`。
+
+**验收命令**
+
+```sh
+# 1. 启动日志
+dmesg | grep a3-ccci
+# 期望：
+#   a3-ccci: LK info: base=0x9d5e0000 size=0xb78 version=3 tags=25 errno=0 ld_flag=0x1 (property 48 bytes)
+#   a3-ccci: tag 0  md1_phy_cap  size=... u32[0]=0x...
+#   ...
+#   a3-ccci: 25 of 25 tags read; full dump at /proc/a3_ccci
+
+# 2. 完整 dump
+cat /proc/a3_ccci
+```
+
+看到 `25 of 25 tags read` 就说明 **LK → DT → 内核** 整条链路是通的，
+S1 完成，可以进 S2（搬 eccci）。

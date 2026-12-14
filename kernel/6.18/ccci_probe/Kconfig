@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# The modem memory map that LK publishes. Step S1 of the modem port: it only
+# reads and prints, it does not drive the modem (that needs eccci).
+#
+# Default y because it is a diagnostic that costs one mapping at boot and makes a
+# wrong device tree visible immediately instead of inside a 58k-line driver.
+
+config MTK_A3_CCCI_PROBE
+	bool "OPPO A3: dump the modem memory map LK published"
+	default y
+	help
+	  LK loads the md1img image, builds a tag list describing the memory it
+	  reserved, and puts that list's address in /chosen/ccci,modem_info_v2.
+	  This reads the property, walks the chain and prints every tag at boot
+	  and at /proc/a3_ccci.
+
+	  If it reports "no /chosen/ccci,modem_info_v2", the device tree lost the
+	  hand-off (see docs/modem-port.md) and no modem driver will work.
+
+	  Say N to drop the dump; nothing else depends on it.
