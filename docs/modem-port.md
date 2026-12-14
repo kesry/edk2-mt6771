@@ -1,6 +1,18 @@
 # 移植 modem：现状、缺口与路线
 
-> 状态（2026-12-14）：**调研完成，未动手移植**。本文记录从 android10 参考内核
+> 状态（2026-12-14）：**调研完成；P0 已落地，用户态最小 daemon 已写好（Alpine）**。
+> 内核驱动（`eccci` / `ccci_util`）尚未移植 —— 那是 S1/S2 的前提。
+> 用户态侧见 `docs/modem-userspace.md`，daemon 见 `Tools/a3-ccci-mdinit/`。
+>
+> 已完成的：
+> - **P0**：`Tools/fdt_merge.js` 现在把 `/chosen/ccci,modem_info_v2` 从 LK 的树里带过来了，
+>   `Tools/check-dtb-modem.js` 断言整套 modem DT（属性解析、tag 地址 == mblock-15 基址、
+>   load flag、三个 carve-out、`mdcldma@10014000` 的 reg/irq/clock），
+>   `patch-bundle-dtb.sh` 在出包前跑它。
+> - **S3/S4 的用户态部分**：`Tools/a3-ccci-mdinit/` 的 `ccci_mdinit`，静态 aarch64，
+>   已用 gcc 12 `-Wall -Wextra -Werror` 编译验证，三种命令行模式在无驱动机器上行为正确。
+>
+> 本文记录从 android10 参考内核
 > （`Winkmoon/android_kernel_xinran_oppo_mt6771` @ `ba49de4a`，Linux 4.14.336）里读出的
 > 全部事实，以及在本仓库的 boot 链路上实测出的缺口。
 
@@ -328,3 +340,66 @@ ip link | grep ccmni             # ccmni0 出现
   - `Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb` — LK 的 DTB（属性来源）
   - `docs/kernel-6.18.md` — 内核输入清单
   - `kernel/6.18/connectivity/` — 厂商栈 vendor 的先例（可照抄目录结构）
+
+
+---
+
+## 11. 进度记录
+
+### 2026-12-14 — P0 完成，最小 daemon 写好（Alpine）
+
+**P0（DTB）**
+
+| 改动 | 文件 |
+|---|---|
+| `CARRY_FROM_CHOSEN = ["ccci,modem_info_v2"]` | `Tools/fdt_merge.js:wireChosenAtags()` |
+| 新增 DT 断言工具 | `Tools/check-dtb-modem.js` |
+| 出包前校验（vendor 基线时致命，其他基线给提示） | `Tools/patch-bundle-dtb.sh` |
+
+实测合并后的 `a3.dtb`：
+
+```
+OK   /chosen/ccci,modem_info_v2: base=0x9d5e0000 size=0xb78 version=3 tags=25 ld_flag=0x1
+OK   tag list sits inside mblock-15-ccci_tag_mem (0x9d5e0000, 65536 bytes)
+OK   /reserved-memory/mblock-16-ccci: 0x8c000000 (256 MB)
+OK   /reserved-memory/mblock-17-md_smem_ncache: 0x88000000 (1 MB)
+OK   /reserved-memory/mblock-18-ccci: 0x86000000 (22 MB)
+OK   /mdcldma@10014000 has reg / interrupts / clocks / clock-names /
+     mediatek,md_id / mediatek,cldma_capability
+OK   /md_ccif0@1020a000, /mdcldmamisc@1021c800 present
+----
+a3.dtb: modem device tree complete
+```
+
+反向验证：未合并的 vendor blob 报 4 个缺失（符合预期）。
+
+**用户态最小 daemon**
+
+`Tools/a3-ccci-mdinit/a3-ccci-mdinit.c`（单文件，约 550 行）：
+
+```
+read  /sys/kernel/ccci/lk_md          → 读不到就明确报 "DTB 丢了 ccci,modem_info_v2"
+open  /dev/ccci_monitor               → 独占，关闭即停 modem，所以全程持有
+ioctl CCCI_IOC_DO_START_MD            → 内核 FSM 给 MD1 上电
+poll  /sys/kernel/ccci/boot           → 等 md1:2 (MD_STATE_READY)，90 秒超时
+open  /dev/ttyC0                      → AT 裸字节流
+PTY   /dev/ttyGS_modem0               → 把 AT 桥到标准 tty
+```
+
+设计要点（都写进了源码注释）：
+
+| 要点 | 原因 |
+|---|---|
+| 进程名必须是 `ccci_mdinit` | `ccci_fsm_ioctl.c:422` 的 `VALID_USER` 门禁，同时用 `PR_SET_NAME` 兜底 |
+| 两侧都设 `cfmakeraw` | pty 默认会回显并改写 CR/LF，直接毁掉 AT 帧 |
+| **不 poll monitor fd** | `dev_char_fops` 没有 `.poll`，poll 会一直报可读而 `read` 永久阻塞，daemon 立刻卡死 |
+| 无驱动时退出 0 | 内核驱动是独立工作，镜像不该因此起不来 |
+
+验证：
+
+- `gcc 12 -static -O2 -Wall -Wextra -Werror` **零警告**，690 KB，`ET_EXEC`，无 `PT_INTERP`（完全静态）
+- `--help` / `--status` / 无参数 三种模式在无 CCCI 驱动的机器上行为符合预期
+- 镜像构建会检查 `e_machine == b700`，防跨编译出 x86_64 二进制
+
+**还没做的**：内核驱动。S1（`cat /sys/kernel/ccci/lk_md` 看到 25 个 tag）需要
+`ccci_util` 先移植进来 —— 见 §3。
