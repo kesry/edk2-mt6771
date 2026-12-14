@@ -687,6 +687,23 @@ function wireDisableDrm(root) {
 // /proc/device-tree/chosen/atag,devinfo (the string is in libvcodecdrv.so) to
 // identify the platform, and Vdec_Drv_H264_open() returns -1 without touching
 // /dev/Vcodec at all when it is absent. Copy every atag,* property across.
+//
+// ccci,modem_info_v2 rides along because it is the same kind of hand-off and it
+// is the *only* thing the modem needs from this node:
+//
+//   LK loads the md1img image into reserved memory and builds a tag list with
+//   the memory layout (MD1 SMEM, phy capture buffer, cache offsets, ...). The
+//   48-byte property in /chosen is a struct _ccci_lk_info_v2 - base address of
+//   the tag list, its size, tag count, and the load flag/errno per MD
+//   (ccci_util_lib_fo.c:75, parsed by lk_info_parsing_v2() at :1149).
+//
+// Without it ccci_util cannot map the tag list, get_md_smem_cachable_offset()
+// and friends return 0, and ccci_mdinit bails out with "detect lk info fail,
+// exit". The value is a fixed carve-out address (mblock-15-ccci_tag_mem, see
+// the reserved-memory merge below) whose *contents* LK rewrites on every boot,
+// which is why copying the pointer statically is correct here.
+const CARRY_FROM_CHOSEN = ["ccci,modem_info_v2"];
+
 function wireChosenAtags(root, lkRoot) {
   const ours = findPath(root, ["chosen"]);
   const theirs = findPath(lkRoot, ["chosen"]);
@@ -694,9 +711,9 @@ function wireChosenAtags(root, lkRoot) {
 
   const copied = [];
   for (const [name, val] of theirs.props) {
-    if (!name.startsWith("atag,")) continue;
+    if (!name.startsWith("atag,") && !CARRY_FROM_CHOSEN.includes(name)) continue;
     setProp(ours, name, val);
-    copied.push(name.slice(5));
+    copied.push(name.startsWith("atag,") ? name.slice(5) : name);
   }
   return copied.length ? copied.join(" ") : "no atag,* properties";
 }

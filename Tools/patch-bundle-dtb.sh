@@ -45,11 +45,16 @@ BOOT=$WORK/boot
 rm -f "$BOOT/a3-custom.dtb" "$BOOT/a3-stock.dtb" "$BOOT/a3-otg.dtb" \
       "$BOOT/a3-host.dtb" "$BOOT/a3-mainline.dtb"
 
+# Which tree the merge starts from decides how hard the modem check below is:
+# the vendor blob carries the modem nodes, a tree compiled from our own DTS does
+# not, and that is a known limitation rather than a build break.
+BASE_IS_VENDOR=0
 if [ -n "$SRC_DTB" ]; then
   cp "$SRC_DTB" "$BOOT/a3.dtb"
   echo "   base tree: $SRC_DTB"
 elif [ -f "$BLOB" ]; then
   cp "$BLOB" "$BOOT/a3.dtb"
+  BASE_IS_VENDOR=1
   echo "   base tree: known-good vendor blob (a3-v186-tgpio.dtb)"
 else
   [ -f "$BOOT/a3.dtb" ] || { echo "no base device tree available" >&2; exit 1; }
@@ -60,6 +65,21 @@ fi
 # supplies, eMMC timing and Wi-Fi NVRAM wiring.
 node "$SELF_ROOT/Tools/fdt_merge.js" "$BOOT/a3.dtb" "$LKDTB" "$BOOT/.merged.dtb"
 mv "$BOOT/.merged.dtb" "$BOOT/a3.dtb"
+
+# The merge carries /chosen/ccci,modem_info_v2 over from LK's tree, and without
+# it the modem driver cannot find the memory layout LK published - ccci_mdinit
+# then stops at "detect lk info fail, exit" with nothing else to go on. Assert it
+# here rather than discovering it on the phone.
+if node "$SELF_ROOT/Tools/check-dtb-modem.js" "$BOOT/a3.dtb"; then
+    :
+elif [ "$BASE_IS_VENDOR" = "1" ]; then
+    echo "a3.dtb is missing what the modem needs (see docs/modem-port.md)" >&2
+    exit 1
+else
+    # A tree compiled from our own DTS has no modem nodes to begin with; say so
+    # and keep going instead of failing an unrelated experiment.
+    echo "   NOTE: this base tree has no modem nodes; the modem will not work" >&2
+fi
 
 echo "   boot/ now contains:"
 ls -l "$BOOT" | sed 's/^/     /'

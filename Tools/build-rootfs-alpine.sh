@@ -254,6 +254,32 @@ rfs_console_openrc "$ROOT"
 rfs_chrony_stepping "$ROOT"
 
 install -D -m 0755 "$SELF_ROOT/Tools/a3-usb-gadget.sh" "$ROOT/usr/local/sbin/a3-usb-gadget"
+
+# ---------------------------------------------------------------------------
+# 3c. modem bring-up daemon
+# ---------------------------------------------------------------------------
+# Cross-compiled here rather than inside the chroot: the Alpine tree has no
+# compiler, and the host toolchain is already a dependency of this script.
+#
+# The binary is called ccci_mdinit on purpose - the kernel only accepts
+# CCCI_IOC_DO_START_MD from a process with that comm (ccci_fsm_ioctl.c:422).
+#
+# Static, so the image needs nothing beyond the kernel to run it. The daemon
+# exits 0 when the kernel has no CCCI driver, which is the current state; the
+# service is not in the default runlevel for that reason.
+if [ -f "$SELF_ROOT/Tools/a3-ccci-mdinit/a3-ccci-mdinit.c" ]; then
+    rfs_require_cmd aarch64-linux-gnu-gcc
+    rfs_log "building ccci_mdinit (static aarch64)"
+    aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
+        -D_GNU_SOURCE \
+        -o "$WORK/ccci_mdinit" \
+        "$SELF_ROOT/Tools/a3-ccci-mdinit/a3-ccci-mdinit.c" \
+        || rfs_die "ccci_mdinit did not compile"
+    install -D -m 0755 "$WORK/ccci_mdinit" "$ROOT/usr/sbin/ccci_mdinit"
+    install -D -m 0755 "$SELF_ROOT/Tools/a3-ccci-mdinit/ccci-mdinit.openrc" \
+        "$ROOT/etc/init.d/ccci-mdinit"
+    rfs_log "ccci_mdinit installed ($(stat -c %s "$ROOT/usr/sbin/ccci_mdinit") bytes)"
+fi
 rfs_gadget_openrc "$ROOT"
 
 # NetworkManager policy (keyfile only, no scan MAC randomisation, usb0 left to
@@ -344,6 +370,19 @@ done
 # full-mac stack with no nl80211), so its absence breaks scanning rather than
 # just the manual fallback.
 rfs_verify "$ROOT" nmcli nmtui chronyc wpa_supplicant udevd udevadm parted resize2fs
+
+# ccci_mdinit must be present and must be an aarch64 ELF: a cross-compile that
+# silently produced an x86_64 binary would be found only on the phone.
+if [ -x "$ROOT/usr/sbin/ccci_mdinit" ]; then
+    _mach=$(od -An -tx1 -j18 -N2 "$ROOT/usr/sbin/ccci_mdinit" | tr -d ' \n')
+    if [ "$_mach" = "b700" ]; then
+        rfs_log "present: /usr/sbin/ccci_mdinit (aarch64 ELF)"
+    else
+        rfs_die "/usr/sbin/ccci_mdinit is not an aarch64 ELF (e_machine bytes: $_mach)"
+    fi
+else
+    rfs_die "/usr/sbin/ccci_mdinit missing"
+fi
 
 # The wifi device plugin is what makes NetworkManager treat wlan0 as a WiFi
 # device at all; a package split that drops it is invisible until someone opens

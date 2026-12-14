@@ -1,0 +1,55 @@
+#!/sbin/openrc-run
+#
+# ccci-mdinit - bring up the MT6771 modem.
+#
+# The heavy lifting is done by LK before the kernel runs: it loads the md1img
+# image and publishes the memory layout. This service only asks the CCCI driver
+# to power MD1 on and then bridges the AT channel to a pty.
+#
+# /usr/sbin/ccci_mdinit is the whole implementation. Its file name is not
+# cosmetic: the kernel only accepts CCCI_IOC_DO_START_MD from a process whose
+# comm is "ccci_mdinit" (ccci_fsm_ioctl.c:422), so renaming the binary breaks
+# modem start-up.
+#
+# It holds /dev/ccci_monitor open for as long as it runs, and closing that
+# descriptor is what stops the modem - so "rc-service ccci-mdinit stop" is the
+# normal way to power MD1 down.
+#
+# When the kernel has no CCCI driver (the current state: the driver is still a
+# separate piece of work, see docs/modem-port.md), the daemon prints one line
+# and exits 0. The service is deliberately not in the default runlevel yet, so
+# this cannot slow a boot down before there is something to start.
+
+description="A3: power on MD1 and bridge the modem AT channel"
+
+command="/usr/sbin/ccci_mdinit"
+command_background="yes"
+pidfile="/run/ccci-mdinit.pid"
+
+# The AT channel is published here once MD1 is ready.
+AT_LINK="/dev/ttyGS_modem0"
+
+depend() {
+    need localmount
+    # The daemon reads /sys/kernel/ccci/*, which the driver creates during
+    # probe, and it needs devfs for /dev/ccci_monitor.
+    after bootmisc devfs
+    # Deliberately NOT "provide net": the modem is one path to the network and
+    # usb0 is another; making sshd wait on a modem bring-up that can legitimately
+    # fail is the same trap the WiFi service documents.
+}
+
+start_pre() {
+    checkpath --directory --mode 0755 /run
+    # Not a failure: the modem driver is separate work and the image boots fine
+    # without it.
+    if [ ! -e /sys/kernel/ccci/version ]; then
+        ewarn "no CCCI driver in this kernel; nothing to start"
+        return 1
+    fi
+    return 0
+}
+
+stop_post() {
+    rm -f "$AT_LINK"
+}
