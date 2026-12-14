@@ -1,0 +1,330 @@
+# 移植 modem：现状、缺口与路线
+
+> 状态（2026-12-14）：**调研完成，未动手移植**。本文记录从 android10 参考内核
+> （`Winkmoon/android_kernel_xinran_oppo_mt6771` @ `ba49de4a`，Linux 4.14.336）里读出的
+> 全部事实，以及在本仓库的 boot 链路上实测出的缺口。
+
+## 0. 一句话结论
+
+**LK 已经把 modem 加载好了，我们只丢了它交给内核的那一个 DT 属性。**
+
+内核驱动（`eccci` 等，约 6.7 万行）要搬，但真正的工作量不在内核，在**用户态**：MTK 的
+RIL 是闭源的，Linux 侧没有对应实现。
+
+---
+
+## 1. LK 侧：modem 已经完整工作了
+
+### 1.1 LK 二进制里有完整实现
+
+`android/lk.bin` 的可打印字符串里有：
+
+```
+md1img                                              ← 分区名
+load modem image                                    ← 加载流程
+[ccci] create modem arguments info DT OK            ← 往 DT 里写 modem_info
+ccci,modem_info_v2                                  ← 交给内核的属性名
+md1_phy_cap / md1_phy_cap_gear                      ← 写入的 tag
+md_smem_cache / md_smem_ncache
+ccci_tag_mem
+platform/common/md/ccci_ld_md_sec.c                 ← 加载器源码路径
+[ccci] modem already loaded in fastboot_init. no need load modem here
+[ccci] recovery mode, no need load modem
+```
+
+也就是说：**读 `md1img` 分区 → 解压/校验 → 搬进预留内存 → 建 tag 表 → 把 tag 表地址写进
+`/chosen/ccci,modem_info_v2`**，这一整套是 LK 做的，和我们无关，而且在我们这条
+`LK → BootShim → EDK2 → rEFInd → Linux` 的链路里 **LK 仍然先跑**，所以它照样做。
+
+### 1.2 LK 交出来的东西（从 `lk-vendor.dtb` 解码）
+
+`/chosen/ccci,modem_info_v2`（48 字节，结构见 `ccci_util_lib_fo.c:75` 的
+`struct _ccci_lk_info_v2`），**按小端**解读：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `lk_info_base_addr` | `0x9d5e0000` | tag 表的物理地址 |
+| `lk_info_size` | `0xb78` (2936) | tag 表占多少字节 |
+| `lk_info_err_no` | `0` | 无错误 |
+| `lk_info_version` | `3` | ≥ 2，走 v2 tag 格式（64 字节名字） |
+| `lk_info_tag_num` | `25` | **25 个 tag** |
+| `lk_info_ld_flag` | `0x1` | **MD1 镜像已成功加载** |
+| `lk_info_ld_md_errno[4]` | `0,0,0,0` | 各 MD 加载均无错 |
+
+> 注意字节序：属性里是 LK 直接 memcpy 的 ARM 原生小端数据。按大端读会得到
+> `size=0x780b0000`、`version=50331648` 这种垃圾值。
+
+### 1.3 LK 预留的内存（4 个 mblock）
+
+从 `lk-vendor.dtb` 的 `/reserved-memory/` 读出：
+
+| 节点 | compatible | 物理地址 | 大小 |
+|---|---|---|---|
+| `mblock-15-ccci_tag_mem` | `mediatek,ccci_tag_mem` | `0x9d5e0000` | 64 KB |
+| `mblock-16-ccci` | `mediatek,ccci` | `0x8c000000` | 256 MB |
+| `mblock-17-md_smem_ncache` | `mediatek,md_smem_ncache` | `0x88000000` | 1 MB |
+| `mblock-18-ccci` | `mediatek,ccci` | `0x86000000` | 22 MB |
+
+`mblock-15` 的地址和 `lk_info_base_addr` **完全一致**，互为印证。
+
+`mblock-16` 是 modem 自己的 256 MB RAM，`mblock-18` 是 MD1 的 SMEM（AP↔MD 共享内存）。
+
+---
+
+## 2. 我们的链路：只缺一个属性
+
+### 2.1 实测 `a3.dtb`（`Tools/fdt_merge.js` 的输出）
+
+用 `fdt_merge.js` 跑一遍 `a3-v186-tgpio.dtb` + `lk-vendor.dtb`，逐节点检查：
+
+| 节点 | 在不在 | 说明 |
+|---|---|---|
+| `/reserved-memory/mblock-15-ccci_tag_mem` | ✅ | `fdt_merge` 会把 LK 的 reserved-memory 全部复制过来 |
+| `/reserved-memory/mblock-16-ccci` | ✅ | 同上 |
+| `/reserved-memory/mblock-17-md_smem_ncache` | ✅ | 同上 |
+| `/reserved-memory/mblock-18-ccci` | ✅ | 同上 |
+| `/mdcldma@10014000` | ✅ | 主 ccci 节点，`reg`（4 个基址）/`interrupts`（4 个）/`clocks`（8 个）/`mediatek,md_id`/`mediatek,cldma_capability` 都在 |
+| `/md_ccif0@1020a000` | ✅ | CCIF 寄存器窗口 |
+| `/mdcldmamisc@1021c800` | ✅ | 驱动 `of_find_compatible_node("mediatek,mdcldmamisc")` 要找它 |
+| `/modem_temp_share@10018000` | ✅ | |
+| **`/chosen/ccci,modem_info_v2`** | ❌ **丢了** | 见 2.2 |
+| `/md_auxadc` | ❌ | 只在开 `CONFIG_MEDIATEK_MT6577_AUXADC` 时需要，可后补 |
+
+### 2.2 为什么丢
+
+`Tools/fdt_merge.js` 的 `wireChosenAtags()`（第 679 行起）**只复制 `atag,` 前缀的属性**：
+
+```js
+for (const [name, val] of theirs.props) {
+  if (!name.startsWith("atag,")) continue;   // ← ccci,modem_info_v2 被这行跳过
+  setProp(ours, name, val);
+}
+```
+
+当初这么写是为了 `atag,devinfo`（VPU 用户态要读），没考虑 modem。
+
+### 2.3 修法
+
+`wireChosenAtags()` 里加一个白名单即可，约 3 行：
+
+```js
+const CARRY = ["ccci,modem_info_v2"];
+for (const [name, val] of theirs.props) {
+  if (!name.startsWith("atag,") && !CARRY.includes(name)) continue;
+  setProp(ours, name, val);
+}
+```
+
+**风险**：这个属性的值是**静态 dump** 的（`0x9d5e0000`），而 tag 表**内容**是 LK 每次启动
+重写的。只要 LK 的 mblock 布局稳定（同一个 LK、同一台设备、配置不变），地址就不变 ——
+这也正是我们 DTB 里其它 reserved-memory 地址的既有假设。若以后 LK 换版本导致布局漂移，
+这个地址会失效，届时需要让固件在启动时读 LK 的 DTB 再覆盖（更大的改动）。
+
+---
+
+## 3. 内核侧：要搬什么
+
+### 3.1 三个目录
+
+| 目录 | 行数 | 文件数 | 作用 |
+|---|---|---|---|
+| `drivers/misc/mediatek/eccci/` | 58,273 | 156 | 主驱动：FSM、HIF（CCIF/CLDMA/DPMAIF）、port（字符/网络/RPC）、EE dump |
+| `drivers/misc/mediatek/ccci_util/` | 6,982 | 16 | 读 LK 的 tag 表、MD 镜像加载工具、SIB、日志 |
+| `drivers/misc/mediatek/ccmni/` | 2,243 | 4 | 网络数据通道（rmnet 的等价物） |
+| **合计** | **~67.5k** | **176** | |
+
+参考配置（`arch/arm64/configs/oppo6771_defconfig`，正是本机同族）：
+
+```
+CONFIG_MTK_PLATFORM="mt6771"
+CONFIG_MTK_MD1_SUPPORT=12          # ulwctg = 4G/3G/2G 全模
+CONFIG_MTK_ECCCI_DRIVER=y
+CONFIG_MTK_ECCCI_C2K=y             # 电信 CDMA
+CONFIG_MTK_COMBO=y                 # 已在我们的 connectivity 栈里
+```
+
+`MTK_ECCCI_DRIVER` 的依赖链：`MTK_CCCI_DEVICES`（`ccci_util/Kconfig` 的 menuconfig，
+`default y`）→ `MTK_ECCCI_DRIVER` → `select MTK_NET_CCMNI`。
+
+### 3.2 平台相关代码只有一份，已经在树里
+
+`eccci/mt6771/` 目录完整存在：
+
+```
+ccci_config.h          MD_GENERATION=6293、MTU、skb pool 大小、EE dump 偏移
+ccci_platform.c/h      ccci_platform_init()：从 DT 拿基址/中断、时钟、pinctrl
+md_sys1_platform.c/h   MD1 专属：电源、复位、时钟、WDT、SRAM 配置
+ccif_hif_platform.h    CCIF SRAM 大小、通道定义
+cldma_reg.h            CLDMA 寄存器
+modem_reg_base.h       各子系统基址
+```
+
+`Makefile` 按 `CONFIG_MTK_PLATFORM` 自动选目录，所以我们只要给 `CONFIG_MTK_PLATFORM="mt6771"`。
+
+### 3.3 4.14 → 6.18 的 API 障碍（实测计数）
+
+| 已废弃/变更的 API | 出现次数 | 处理 |
+|---|---|---|
+| `ioremap_nocache()` | **106** | 5.6 起并入 `ioremap()`；机械替换 |
+| `class_create(THIS_MODULE, name)` | 3 | 6.4 起只接受一个参数；机械替换 |
+| `do_gettimeofday()` | 8 | 已删除；换 `ktime_get_real_ts64()` |
+| `init_timer()` | 6 | 换 `timer_setup()` |
+| `kernel_read()/kernel_write()` | 6 | 5.x 改过签名；逐个看 |
+| `struct file_operations` 的 `.ioctl` | 12 | 换 `.unlocked_ioctl` + `compat_ioctl` |
+| `WEXT`（`wireless_handlers`） | 1（仅 Kconfig `select`） | **代码里没用**，从 Kconfig 删掉即可（WEXT 在 5.19 移除） |
+
+好消息：`get_fs()/set_fs()`、`mmap_sem`、`access_ok()` 老签名、`get_ds()` 都是 **0 处** ——
+这个驱动树没有踩那几个最麻烦的坑。
+
+还有一类非机械的问题：**`mt-plat` 头依赖**。`eccci` 引用了 13 个厂商平台头：
+
+```
+mtk_ccci_common.h (22 次)  sync_write.h (19)  aee.h (8)  upmu_common.h (6)
+mtk_lpae.h (6)  mtk_boot_common.h (3)  mtk_secure_api.h (2)  mtk_battery.h (2)
+env.h (2)  mtk_rtc.h  mtk_otp.h  mtk_meminfo.h  hw_watchpoint.h
+```
+
+其中 `aee.h`（异常引擎）、`mtk_lpae.h`、`mtk_secure_api.h`、`hw_watchpoint.h` 我们在 6.18 树里
+**没有**，需要按 `kernel/6.18/connectivity/` 的做法裁剪或打桩。
+
+---
+
+## 4. 用户态：真正的硬骨头
+
+### 4.1 内核只提供字符设备和网络口
+
+`eccci` 注册的设备（`port_cfg.c` 的 `md1_ccci_ports[]`）：
+
+| 设备 | 作用 |
+|---|---|
+| `/dev/ccci_ctrl` | 主控制口：ioctl（`CCCI_IOC_*`，见 `inc/ccci_core.h:110` 起） |
+| `/dev/ccci_fs` | 文件系统 / 存储相关 |
+| `/dev/ccci_ioctl0..4` | 厂商 ioctl 透传 |
+| `/dev/ccci_rpc`、`/dev/ccci_rpc_k` | RPC 通道 |
+| `/dev/ccci_aud`、`ccci_md_log_ctrl`、`ccci_it`、`ccci_mdl_monitor` 等 | 音频、日志、调试 |
+| `ccmni0..ccmni20` | **网络接口**（数据业务，rmnet 的等价物） |
+
+AT 通道（MD1 的 `ccci_at`）**不在静态表里** —— 它由用户态通过 IPC 机制动态申请
+（`port_ipc.c`）。这正是 RIL 干的活。
+
+### 4.2 Android 侧是谁在干
+
+`mtk-ril`（`/vendor/lib64/libmtk-ril.so` + `mtk-ril` 守护进程）+ `ccci_mdinit`，**全部闭源**。
+它们负责：
+
+- 上电时序：`CCCI_IOC_POWER_ON_MD` → 等 `CCCI_IOC_GET_MD_STATE` 到 ready
+- 建立 AT 通道，跑 3GPP 的 AT 命令（`AT+CFUN`、`AT+COPS`、`AT+CGDCONT`…）
+- 数据业务：在 `ccmni*` 上建 rmnet 链路，走 `AT+CGACT` 之类的激活流程
+- SIM：`CCCI_IOC_SIM_SWITCH`、SIM 类型探测
+- 电量/温度上报：`CCCI_IOC_SEND_BATTERY_INFO`、`ID_GET_TXPOWER`
+
+### 4.3 Linux 侧没有现成实现
+
+这就是整个移植的真正成本：
+
+- **没有**开源的 MTK RIL 可直接用在非 Android 上
+- ModemManager / oFono 期望的是标准接口（QMI / MBIM / AT over tty），而 CCCI 是私有协议，
+  中间需要一个"翻译层"
+- 最小可用目标（能打电话/发短信/上网）都需要实现 AT 通道 + 数据通道 + SIM 管理
+
+**可行的最小路径**（我建议的）：
+
+1. 写一个极小的 C library / daemon：打开 `/dev/ccci_ctrl`，发
+   `CCCI_IOC_POWER_ON_MD`，轮询 `CCCI_IOC_GET_MD_STATE`
+2. 通过 IPC 申请 AT 通道，把它**桥接成一个 PTY**（`/dev/ttyGS_modem` 之类）
+3. 之后 ModemManager 就能把这个 PTY 当普通 AT modem 用 —— **AT 命令是标准的 3GPP**，
+   不需要重写
+4. 数据业务再单独做：`ccmni0` 当成普通网卡，配合 `AT+CGACT` 拿到 IP，用 `ip` 命令配置
+   （或者写个 NetworkManager 插件）
+
+第 2 步的 PTY 桥接是**最有价值的一步**：它把"私有 CCCI"和"标准 AT"隔开，后面的活全是
+标准件。
+
+---
+
+## 5. 分阶段计划
+
+| 阶段 | 内容 | 产出 | 风险 |
+|---|---|---|---|
+| **P0** | `fdt_merge.js` 带上 `ccci,modem_info_v2`；`/md_auxadc` 补上 | `a3.dtb` 里有完整 modem DT | 极低，1 小时 |
+| **P1** | 只搬 `ccci_util`（16 文件 / 7k 行），加一个自测模块读 tag 表并打印 | 证明"LK→DT→内核"这条链路通：能看到 25 个 tag、`md1_phy_cap`、SMEM 地址 | 低。依赖 `mt-plat` 头，需裁剪 |
+| **P2** | 搬 `eccci` 骨架（`fsm/` + `hif/ccif` + `port/` 的 ctrl/char），先不搬 `ccmni` | MD1 能上电、CCIF 能握手、`/dev/ccci_ctrl` 出现 | 中。API 迁移 + 平台头 |
+| **P3** | 搬 `ccmni` | `ccmni0` 网卡出现 | 中 |
+| **P4** | 用户态：CCCI→PTY 桥 + ModemManager | 能收短信 / 打电话 / 上网 | **高**，工作量最大 |
+
+建议按 P0 → P1 先走：P1 就能给出"到底通不通"的硬结论，成本只有几小时。
+
+---
+
+## 6. 验证点（每阶段怎么算成功）
+
+**P0**
+
+```sh
+# 启动后
+ls /proc/device-tree/chosen/ | grep ccci        # 应看到 ccci,modem_info_v2
+hexdump -C /proc/device-tree/chosen/ccci,modem_info_v2
+# 期望前 8 字节：00 00 5e 9d 00 00 00 00   （小端 0x9d5e0000）
+```
+
+**P1**（自测模块打印）
+
+```
+ccci_util: lk_info_base=0x9d5e0000 size=0xb78 tags=25 version=3 ld_flag=1
+ccci_util: md1_phy_cap_size=0x... smem_cache=0x... smem_ncache=0x...
+```
+
+**P2**
+
+```sh
+ls /dev/ccci*                    # ccci_ctrl 等出现
+dmesg | grep -i ccci             # FSM 状态机日志
+cat /proc/ccci/md1_status        # 若能读到 ready，说明 CCIF 握手成功
+```
+
+**P3**
+
+```sh
+ip link | grep ccmni             # ccmni0 出现
+```
+
+---
+
+## 7. 已知不确定点（动手前值得先查）
+
+1. **MD1 镜像是否真的还在 flash 上**
+   `md1img` 分区（`mmcblk0p21`，100 MB）存在，但刷过第三方系统后内容可能被动过。
+   ```sh
+   # 在设备上（有 root）
+   dd if=/dev/mmcblk0p21 bs=1M count=2 2>/dev/null | hexdump -C | head
+   # 看是否像 MTK 的 modem 镜像头
+   ```
+2. **modem 固件版本与 LK 是否匹配**
+   LK 会校验；`lk_info_ld_flag=1` 说明我们手上这次 dump 是成功的。
+3. **SIM 卡槽与 PMIC 的 SIM 电压控制**
+   `CCCI_IOC_SIM_SWITCH` 走 PMIC，需要 `mt6358` 的 SIM LDO 驱动正常工作。
+   我们的 PMIC 是 `mt6358`（`docs/pmic-mt6358.md`），基本可用但 SIM 相关没验证过。
+4. **认证/校准数据**
+   `nvdata`/`nvcfg` 分区里是射频校准数据。`modem_temp_share` 已启用，但校准数据的读取
+   路径（`ccci_fs`）没验证。缺失会导致"能注册网络但无法通话"。
+
+---
+
+## 8. 参考
+
+- 参考内核：`Winkmoon/android_kernel_xinran_oppo_mt6771` @ `android10` / `ba49de4a`（4.14.336）
+  - 本地副本：`verify/a10/ref`（1.5 GB，深度 1 克隆）
+- 关键源码位置
+  - `drivers/misc/mediatek/ccci_util/ccci_util_lib_fo.c:75` — `struct _ccci_lk_info_v2`
+  - `drivers/misc/mediatek/ccci_util/ccci_util_lib_fo.c:291` — `find_ccci_tag_inf()`
+  - `drivers/misc/mediatek/ccci_util/ccci_util_lib_fo.c:1149` — `lk_info_parsing_v2()`
+  - `drivers/misc/mediatek/eccci/mt6771/md_sys1_platform.c:120` — 平台初始化（DT 解析）
+  - `drivers/misc/mediatek/eccci/port/port_cfg.c:56` — 端口表
+  - `drivers/misc/mediatek/eccci/inc/ccci_core.h:110` — ioctl 定义
+  - `arch/arm64/boot/dts/mediatek/mt6771.dts:1271` — `mdcldma@10014000` 节点
+  - `arch/arm64/configs/oppo6771_defconfig` — 本机同族配置
+- 本仓库
+  - `Tools/fdt_merge.js:679` — `wireChosenAtags()`（P0 要改的地方）
+  - `Platform/OPPO/A3Pkg/Blob/lk-vendor.dtb` — LK 的 DTB（属性来源）
+  - `docs/kernel-6.18.md` — 内核输入清单
+  - `kernel/6.18/connectivity/` — 厂商栈 vendor 的先例（可照抄目录结构）
