@@ -28,17 +28,17 @@
  * /proc/a3_ccci for a console that scrolled past it.
  */
 
-#include <linux/byteorder/generic.h>
+#include <linux/types.h>
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#include <linux/types.h>
 
 /* struct _ccci_lk_info_v2, ccci_util_lib_fo.c:75 in the android10 tree */
 struct a3_ccci_lk_info {
@@ -107,8 +107,7 @@ static bool __init read_chosen_property(struct a3_ccci_lk_info *out, int *len_ou
 static bool __init read_dt_tag_mem(u32 *base)
 {
 	struct device_node *rm;
-	const void *prop;
-	int len = 0;
+	struct resource res;
 
 	rm = of_find_node_by_path("/reserved-memory/mblock-15-ccci_tag_mem");
 	if (!rm)
@@ -117,20 +116,16 @@ static bool __init read_dt_tag_mem(u32 *base)
 		pr_warn("a3-ccci: no mblock-15-ccci_tag_mem node to compare against\n");
 		return false;
 	}
-	prop = of_get_property(rm, "reg", &len);
-	if (!prop || len < 16)
-		return false;
 	/*
-	 * reg is a list of (base, size) big-endian cell pairs, two cells each on
-	 * arm64. Convert by hand rather than pulling in another header for one
-	 * property: on a 32-bit address the base is the second cell.
+	 * of_address_to_resource() is the long-standing way to read a "reg"
+	 * without doing #address-cells/#size-cells arithmetic by hand - ramoops
+	 * and friends read reserved-memory ranges the same way. Translation
+	 * through the parent is the identity here: /reserved-memory has no
+	 * ranges property.
 	 */
-	{
-		const __be32 *cells = prop;
-		u64 addr = ((u64)be32_to_cpu(cells[0]) << 32) | be32_to_cpu(cells[1]);
-
-		*base = (u32)addr;
-	}
+	if (of_address_to_resource(rm, 0, &res) != 0)
+		return false;
+	*base = (u32)res.start;
 	return true;
 }
 
@@ -159,21 +154,21 @@ static int __init a3_walk_tags(struct a3_ccci_dump *d, void __iomem *mapped,
 		memcpy_fromio(&tag, (u8 __iomem *)mapped + off, sizeof(tag));
 		tag.name[A3_CCCI_TAG_NAME_LEN - 1] = '\0';
 
-		(void)strscpy(d[i].name, tag.name, sizeof(d[i].name));
-		d[i].data_size = tag.data_size;
+		(void)strscpy(d->tag[i].name, tag.name, sizeof(d->tag[i].name));
+		d->tag[i].data_size = tag.data_size;
 
 		if (tag.data_size >= 4 && tag.data_offset + 4 <= info_size) {
 			memcpy_fromio(&val, (u8 __iomem *)mapped + tag.data_offset, 4);
-			d[i].first_u32 = val;
+			d->tag[i].first_u32 = val;
 		}
 
-		d[i].raw_len = min_t(u32, tag.data_size, A3_CCCI_DUMP_BYTES);
-		if (d[i].raw_len && tag.data_offset + d[i].raw_len <= info_size)
-			memcpy_fromio(d[i].raw,
+		d->tag[i].raw_len = min_t(u32, tag.data_size, A3_CCCI_DUMP_BYTES);
+		if (d->tag[i].raw_len && tag.data_offset + d->tag[i].raw_len <= info_size)
+			memcpy_fromio(d->tag[i].raw,
 				      (u8 __iomem *)mapped + tag.data_offset,
-				      d[i].raw_len);
+				      d->tag[i].raw_len);
 		else
-			d[i].raw_len = 0;   /* nothing copied; do not print zeros */
+			d->tag[i].raw_len = 0;   /* nothing copied; do not print zeros */
 
 		if (tag.next_offset <= off || tag.next_offset >= info_size) {
 			/*
