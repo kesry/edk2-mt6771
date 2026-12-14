@@ -494,7 +494,18 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	if (no_bridge) {
-		logmsg("--no-bridge: leaving %s for someone else", PATH_AT);
+		/*
+		 * Keep running. Closing the monitor descriptor stops the modem, so
+		 * "boot it and exit" would power MD1 down again immediately - and
+		 * leaving it up is exactly what --no-bridge is for: poke at
+		 * the sysfs nodes under /sys/kernel/ccci, open /dev/ttyC0 by hand, watch the
+		 * kernel log.
+		 * SIGTERM still shuts it down.
+		 */
+		logmsg("--no-bridge: md1 stays up, %s left for someone else "
+		       "(SIGTERM to power off)", PATH_AT);
+		while (!g_stop)
+			sleep_ms(POLL_MS);
 		rc = 0;
 		goto out;
 	}
