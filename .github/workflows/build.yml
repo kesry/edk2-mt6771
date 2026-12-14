@@ -807,7 +807,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out-kernel/a3-kernel-boot.tar.gz
-          key: kernel-bundle-6.18.58-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/fdt_merge.js', 'Tools/patch-bundle-dtb.sh') }}
+          # Tools/fdt_merge.js and Tools/patch-bundle-dtb.sh are deliberately NOT in
+          # this key: the device tree step runs afterwards, on whatever this cache
+          # produced (see "Apply device tree post-processing"). build-kernel.sh
+          # documents the same split - "keeping it out of this script means the 35
+          # minute kernel build stays cacheable and only the cheap post-processing
+          # runs when the device tree changes". Having them in the key broke that
+          # promise: a one-line change to fdt_merge.js forced a full rebuild.
+          key: kernel-bundle-6.18.58-${{ hashFiles('kernel/**', 'fnnas/kmod/**', 'Tools/build-kernel.sh') }}
 
       # ccache keeps object files between runs, so a config change or a small
       # patch costs a partial rebuild instead of the full 35 minutes.
