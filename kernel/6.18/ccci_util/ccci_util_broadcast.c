@@ -29,6 +29,7 @@
 #include <linux/time.h>
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
+#include <linux/time32.h>
 #endif
 
 
@@ -59,7 +60,7 @@ struct md_status_event {
 
 #ifdef CONFIG_COMPAT
 struct md_status_compat_event {
-	struct compat_timeval time_stamp;
+	struct old_timeval32 time_stamp;
 	int md_id;
 	int event_type;
 	char reason[32];
