@@ -500,3 +500,50 @@ a3-ccci: 25 of 25 tags read; full dump at /proc/a3_ccci
 
 **下一步（S2）**：把 `ccci_util` + `eccci`（MT6771 子集约 3 万行）从 4.14 搬过来。
 探针届时可以删掉 —— 它的价值已经兑现完了。
+
+
+### 2026-12-15 — S2 第一步：ccci_util 移植完成
+
+`ccci_util`（13 个文件 + 6 个 mt-plat 头 + 2 个补丁文件）已经从 4.14 树搬进来，
+在 6.18 上**编译通过并链接进内核**（CI run 1259，kernel job success）。
+
+**产出物验证**（从 CI 的 kernel-boot 包里查的，不是"CI 绿了就算"）：
+
+```
+System.map:  98 个 ccci 符号
+  get_lk_load_md_info / ccci_common_sysfs_init / ccci_util_broadcast_init
+  ccci_sib_init / ccci_util_fo_init / ccci_util_init
+config:      CONFIG_MTK_A3_CCCI_UTIL=y  CONFIG_MTK_A3_CCCI_PROBE=y
+Image 字符串: ccci,modem_info_v2 / ccci_dump / ccci_log / ccci_sib / ccci_md_sta / LK Load MD
+```
+
+**4.14 → 6.18 的 API 漂移清单**（每一处都是 CI 编译报错逼出来的，按出现顺序）：
+
+| 4.14 写法 | 6.18 写法 | 说明 |
+|---|---|---|
+| `#include <asm/memblock.h>` | 删掉 | arm64 没这个头了；代码也没调用 memblock_* |
+| `proc_create(..., &file_operations)` | `struct proc_ops` | 5.6 起 proc_create 只收 proc_ops（`broad_cast_fops` 是字符设备，保持 file_operations） |
+| `poll()` 返回 `unsigned int` | `__poll_t` | 4.16 起 |
+| `kobj_type.default_attrs` | `default_groups` + `attribute_group` | 5.x 起；这棵树把 incompatible-pointer-types 当错误 |
+| `struct timeval` | `struct __kernel_old_timeval` | 内核头里没有 timeval 了；布局相同（两个 long），ioctl ABI 不变 |
+| `struct compat_timeval` | `struct old_timeval32` | y2038 改造；32 位 compat 路径，两个 s32 |
+| `rtc_time_to_tm()` | `rtc_time64_to_tm()` | |
+| `__inval_dcache_area(addr,size)` | `dcache_inval_poc(start,end)` | arm64 缓存维护改成起止地址 |
+| `class_create(THIS_MODULE, name)` | `class_create(name)` | 6.4 起 |
+| `vmap_reserved_mem(phy,size,prot)` | `ioremap_wc(phy,size)` | 已删除；调用方都用 `iounmap`，所以映射类型必须匹配 |
+| `ioremap_nocache()` | `ioremap()` | 5.4 合并 |
+| `do_gettimeofday()` | `ktime_get_real_ts64()` | 5.5 删除；加了 `ccci_gettimeofday()` 小helper |
+
+**两个平台钩子**（放在 `ccci_platform_stubs.c`，不是改每个调用点）：
+- `get_boot_mode()` → 返回 `NORMAL_BOOT`（这块板没有 META/ADVMETA 模式）
+- `aed_md_exception_api()` → 只打日志（没有 AEE 收集 coredump）
+- 另外 `ccci_debug_enable` 默认值 3（`CCCI_LOG_CRITICAL_UART`），
+  eccci 的 `ccci_core.c` 搬进来后**必须删掉这个定义**，否则重复定义
+
+**踩到的坑**：Makefile 里的 include 路径手写成了 `mediatek/ccci-util`（斜杠），
+而实际目录是 `mediatek-ccci-util`（连字符）—— 头文件直接找不到。改成 `-I$(src)`。
+
+**下一步（S2 第二步）**：搬 `eccci`。MT6771 子集约 3 万行：
+`fsm/` 8k、`hif/`（ccif+cldma，不要 dpmaif）5.8k、`port/` 9.7k、`mt6771/` 2.7k、
+`udc/` 1k、顶层 ~1.5k。搬进来后 `/dev/ccci_monitor`、`/dev/ttyC0` 才会出现，
+`ccci_mdinit` 也才能真正启动 modem。
