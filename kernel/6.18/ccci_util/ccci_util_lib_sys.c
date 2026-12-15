@@ -419,10 +419,24 @@ static struct attribute *ccci_default_attrs[] = {
 	NULL
 };
 
+/*
+ * kobj_type.default_attrs is gone: since 5.x a kobject takes its attributes as
+ * an array of attribute groups, so the same attribute list is wrapped in one
+ * group.
+ */
+static const struct attribute_group ccci_default_group = {
+	.attrs = ccci_default_attrs,
+};
+
+static const struct attribute_group *ccci_default_groups[] = {
+	&ccci_default_group,
+	NULL,
+};
+
 static struct kobj_type ccci_ktype = {
 	.release = ccci_obj_release,
 	.sysfs_ops = &ccci_sysfs_ops,
-	.default_attrs = ccci_default_attrs
+	.default_groups = ccci_default_groups
 };
 
 int ccci_sysfs_add_modem(int md_id, void *kobj, void *ktype,
