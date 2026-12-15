@@ -16,4 +16,5 @@ ccci_util_lib-y += ccci_util_lib_main.o
 ccci_util_lib-y += ccci_util_ld_md_errno.o
 ccci_util_lib-y += ccci_util_broadcast.o
 ccci_util_lib-y += ccci_util_sib.o
+ccci_util_lib-y += ccci_util_dummy.o
 ccci_util_lib-y += ccci_platform_stubs.o
