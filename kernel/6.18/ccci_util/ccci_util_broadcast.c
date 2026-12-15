@@ -37,7 +37,7 @@
  * clock split into seconds and microseconds, which ktime_get_real_ts64() gives
  * as a timespec64.
  */
-static void ccci_gettimeofday(struct timeval *tv)
+static void ccci_gettimeofday(struct __kernel_old_timeval *tv)
 {
 	struct timespec64 ts;
 
@@ -51,7 +51,7 @@ static void ccci_gettimeofday(struct timeval *tv)
 
 /* Broadcast event defination */
 struct md_status_event {
-	struct timeval time_stamp;
+	struct __kernel_old_timeval time_stamp;
 	int md_id;
 	int event_type;
 	char reason[32];
@@ -85,7 +85,7 @@ struct cdev s_bd_char_dev;
 struct last_md_status_event {
 	int has_value;
 	int md_id;
-	struct timeval time_stamp;
+	struct __kernel_old_timeval time_stamp;
 	int event_type;
 	char reason[32];
 };
@@ -120,7 +120,7 @@ struct ccci_util_bc_user_ctlb {
 };
 
 static void inject_event_helper(struct ccci_util_bc_user_ctlb *user_ctlb,
-	int md_id, struct timeval *ev_rtime, int event_type, char reason[])
+	int md_id, struct __kernel_old_timeval *ev_rtime, int event_type, char reason[])
 {
 	int ret = 0;
 
@@ -157,7 +157,7 @@ static void inject_event_helper(struct ccci_util_bc_user_ctlb *user_ctlb,
 }
 
 static void save_last_md_status(int md_id,
-		struct timeval *time_stamp, int event_type, char reason[])
+		struct __kernel_old_timeval *time_stamp, int event_type, char reason[])
 {
 	/* MD_STA_EV_HS1 = 9
 	 * ignore events before MD_STA_EV_HS1
@@ -204,7 +204,7 @@ static void send_last_md_status_to_user(int md_id,
 
 void inject_md_status_event(int md_id, int event_type, char reason[])
 {
-	struct timeval time_stamp;
+	struct __kernel_old_timeval time_stamp;
 	struct ccci_util_bc_user_ctlb *user_ctlb;
 	unsigned int md_mark;
 	int i;

@@ -35,7 +35,7 @@
  * clock split into seconds and microseconds, which ktime_get_real_ts64() gives
  * as a timespec64.
  */
-static void ccci_gettimeofday(struct timeval *tv)
+static void ccci_gettimeofday(struct __kernel_old_timeval *tv)
 {
 	struct timespec64 ts;
 
@@ -1064,8 +1064,8 @@ int ccci_event_log(const char *fmt, ...)
 	unsigned int wr_pose;
 	int can_be_write;
 	struct rtc_time tm;
-	struct timeval tv = { 0 };
-	struct timeval tv_android = { 0 };
+	struct __kernel_old_timeval tv = { 0 };
+	struct __kernel_old_timeval tv_android = { 0 };
 	struct rtc_time tm_android;
 
 	if (ccci_event_buffer.buffer == NULL)
@@ -1086,9 +1086,9 @@ int ccci_event_log(const char *fmt, ...)
 	/* prepare andorid time info */
 	ccci_gettimeofday(&tv);
 	tv_android = tv;
-	rtc_time_to_tm(tv.tv_sec, &tm);
+	rtc_time64_to_tm(tv.tv_sec, &tm);
 	tv_android.tv_sec -= sys_tz.tz_minuteswest * 60;
-	rtc_time_to_tm(tv_android.tv_sec, &tm_android);
+	rtc_time64_to_tm(tv_android.tv_sec, &tm_android);
 
 	write_len = snprintf(temp_log, CCCI_LOG_MAX_WRITE,
 			"%d%02d%02d-%02d:%02d:%02d.%03d [%5lu.%06lu]%c(%x)[%d:%s]",

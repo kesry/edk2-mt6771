@@ -35,7 +35,18 @@ static ssize_t ccci_sib_read(struct file *file, char __user *buf,
 	read_len = size < available ? size : available;
 	if (read_len == 0)
 		return 0;
-	__inval_dcache_area(ccci_sib.base_ap_view_vir + read_pos, read_len);
+	/*
+	 * __inval_dcache_area(addr, size) is gone from arm64; the cache
+	 * maintenance primitives take a start/end range now. Invalidate to the
+	 * point of coherency, which is what the old call did - the AP view of the
+	 * SIB buffer has to be re-read from DRAM, not from whatever the cache
+	 * still holds.
+	 */
+	{
+		unsigned long start = (unsigned long)(ccci_sib.base_ap_view_vir + read_pos);
+
+		dcache_inval_poc(start, start + read_len);
+	}
 	if (copy_to_user(buf,
 			ccci_sib.base_ap_view_vir + read_pos,
 			read_len)) {
