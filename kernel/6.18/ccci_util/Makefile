@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/ccci-util
-ccflags-y += -I$(srctree)/drivers/misc/mediatek/ccci-util/include
+# $(src) rather than $(srctree)/drivers/misc/mediatek-ccci-util: the tree is
+# copied in under that name at build time, and a hand-written path silently
+# pointed at a directory that does not exist (mediatek/ccci-util vs
+# mediatek-ccci-util) - the headers were simply not found.
+ccflags-y += -I$(src)
+ccflags-y += -I$(src)/include
 
 obj-$(CONFIG_MTK_A3_CCCI_UTIL) += ccci_util_lib.o
 ccci_util_lib-y := ccci_util_lib_fo.o
