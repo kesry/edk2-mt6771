@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# ccci_util - the MTK modem support library: it parses the memory map LK
+# published, exposes /sys/kernel/ccci/*, and provides the API the eccci driver
+# builds on. Vendored from the android10 4.14 tree; see docs/modem-port.md.
+
+config MTK_A3_CCCI_UTIL
+	bool "OPPO A3: MTK CCCI utility library"
+	default y
+	help
+	  Parses the modem memory map that LK publishes in
+	  /chosen/ccci,modem_info_v2, and registers the /sys/kernel/ccci attributes
+	  (lk_md, boot, version, ...).
+
+	  On its own it drives nothing - the modem is started by eccci. It is the
+	  foundation that driver needs, and its sysfs nodes are the first visible
+	  sign that the port is alive.
+
+	  Say N to drop it; eccci would then have nothing to link against.

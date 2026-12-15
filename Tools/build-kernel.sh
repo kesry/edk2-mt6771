@@ -191,45 +191,56 @@ if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/connectivity" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Modem memory map probe (step S1 of the modem port, docs/modem-port.md).
+# Modem stack (docs/modem-port.md).
 #
-# LK publishes the tag list it built in /chosen/ccci,modem_info_v2; this module
-# reads it and prints it, which is what makes a missing hand-off visible in one
-# boot instead of inside the eccci driver. Small and self-contained on purpose:
-# the driver itself is ~67k lines from a 4.14 tree and is a separate step.
-#
+# Two trees so far:
+#   ccci_probe  - step S1: reads the memory map LK published and prints it, so a
+#                 missing hand-off is visible in one boot instead of inside the
+#                 driver. ~330 lines, self-contained.
+#   ccci_util   - the MTK modem support library: parses that same memory map,
+#                 registers /sys/kernel/ccci/*, and is what eccci links against.
+#                 Vendored from the android10 4.14 tree.
 #
 # The Kconfig/Makefile hookup is appended here rather than shipped as a patch on
-# purpose: this loop applies patches with "patch -N", and a patch that does not
-# apply is only *skipped* - a hunk that drifts would silently leave the module out
-# of the build. Appending the two lines and then grepping for them cannot fail
-# quietly.
+# purpose: the patch loop above applies with "patch -N", and a patch that does
+# not apply is only *skipped* - a hunk that drifts would silently leave the code
+# out of the build. Appending the two lines and then grepping for them cannot
+# fail quietly.
 # ---------------------------------------------------------------------------
-if [ "$KVER" = "6.18.58" ] && [ -d "$VENDOR/ccci_probe" ]; then
-  echo "== importing the modem map probe from kernel/$KVER/ccci_probe =="
-  mkdir -p "$SRC/drivers/misc/mediatek-ccci-probe"
-  cp -a "$VENDOR/ccci_probe/." "$SRC/drivers/misc/mediatek-ccci-probe/"
+a3_import_vendor_tree() {
+  _src=$1
+  _dst=$2
+  [ -d "$VENDOR/$_src" ] || return 0
+
+  echo "== importing kernel/$KVER/$_src as drivers/misc/$_dst =="
+  mkdir -p "$SRC/drivers/misc/$_dst"
+  cp -a "$VENDOR/$_src/." "$SRC/drivers/misc/$_dst/"
 
   for _mk in Kconfig Makefile; do
     _f="$SRC/drivers/misc/$_mk"
     # "grep && continue" upsets set -e: the list's status is grep's non-zero.
-    if ! grep -q "mediatek-ccci-probe" "$_f" 2>/dev/null; then
+    if ! grep -q "$_dst" "$_f" 2>/dev/null; then
       case "$_mk" in
-      Kconfig)  printf '\nsource "drivers/misc/mediatek-ccci-probe/Kconfig"\n' >> "$_f" ;;
-      Makefile) printf '\nobj-y += mediatek-ccci-probe/\n' >> "$_f" ;;
+      Kconfig)  printf '\nsource "drivers/misc/%s/Kconfig"\n' "$_dst" >> "$_f" ;;
+      Makefile) printf '\nobj-y += %s/\n' "$_dst" >> "$_f" ;;
       esac
     fi
   done
 
   # Report what was done, and fail loudly if it did not stick.
   for _mk in Kconfig Makefile; do
-    if grep -q "mediatek-ccci-probe" "$SRC/drivers/misc/$_mk"; then
+    if grep -q "$_dst" "$SRC/drivers/misc/$_mk"; then
       echo "   hooked into drivers/misc/$_mk"
     else
-      echo "ERROR: could not hook the probe into drivers/misc/$_mk" >&2
+      echo "ERROR: could not hook $_dst into drivers/misc/$_mk" >&2
       exit 1
     fi
   done
+}
+
+if [ "$KVER" = "6.18.58" ]; then
+  a3_import_vendor_tree ccci_probe mediatek-ccci-probe
+  a3_import_vendor_tree ccci_util  mediatek-ccci-util
 fi
 
 # ---------------------------------------------------------------------------
@@ -414,6 +425,9 @@ fi
 if [ -d "$SRC/drivers/misc/mediatek-ccci-probe" ]; then
   "$SRC/scripts/config" --file "$SRC/.config" --enable MTK_A3_CCCI_PROBE
 fi
+if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
+  "$SRC/scripts/config" --file "$SRC/.config" --enable MTK_A3_CCCI_UTIL
+fi
 
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
@@ -432,6 +446,11 @@ if [ -d "$SRC/drivers/misc/mediatek-ccci-probe" ]; then
   grep -E "^CONFIG_MTK_A3_CCCI_PROBE=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_CCCI_PROBE built in" \
     || { echo "ERROR: CONFIG_MTK_A3_CCCI_PROBE did not stick" >&2; exit 1; }
+fi
+if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
+  grep -E "^CONFIG_MTK_A3_CCCI_UTIL=y$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_A3_CCCI_UTIL built in" \
+    || { echo "ERROR: CONFIG_MTK_A3_CCCI_UTIL did not stick" >&2; exit 1; }
 fi
 
 # cfg80211 must end up as a module: as built-in code its late_initcall runs before the root
