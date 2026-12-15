@@ -28,8 +28,9 @@
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+/* asm/memblock.h is gone from arm64; memblock_* lives in linux/memblock.h and
+ * nothing here calls it - the include was left over from 4.14. */
 #include <linux/memblock.h>
-#include <asm/memblock.h>
 
 #ifdef CONFIG_OF
 #include <linux/of.h>
