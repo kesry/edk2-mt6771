@@ -377,18 +377,26 @@ rfs_wifi_connect_install() {
 }
 
 # --- clock -----------------------------------------------------------------
-# chronyd is started by the init system long before the network exists, so its
-# "initstepslew" - the only stepping it does by default - finds no server and the
-# clock keeps whatever the RTC reported. On this phone that is 1970, and every
-# HTTPS request then fails with
+# This phone has no battery-backed RTC, so every boot starts at 1970 and only NTP
+# can correct it. Until the clock is right every HTTPS request fails with
 #
 #   error:0A000086:SSL routines:tls_post_process_server_certificate:
 #   certificate verify failed
 #
-# until somebody runs "chronyc makestep" by hand. "makestep 1.0 3" lets chrony
-# step the clock on any of its first three updates, which is what happens as soon
-# as the network comes up. Debian ships that line, Alpine does not, so it is
-# added here rather than relied on.
+# chrony will not step a clock that far off unless the config allows it, so this
+# makes sure the line is there.
+#
+# CORRECTION: an earlier version of this comment claimed Alpine does not ship it.
+# It does - chrony-common 4.9-r0 (Alpine 3.25) has "makestep 1.0 3" at line 40 of
+# /etc/chrony/chrony.conf - so on the current Alpine image this function only ever
+# logs "already configured". It is kept because the requirement should be stated
+# rather than assumed, and because a tree that ships a config without the line
+# would otherwise regress silently.
+#
+# That also means a clock stuck at 1970 is NOT explained by a missing makestep:
+# check that chronyd can reach a source first ("chronyc sources"), which in turn
+# needs working DNS. Both the apk and the chrony failure on such a boot are the
+# same DNS problem, not two.
 rfs_chrony_stepping() {
     root=$1
     conf="$root/etc/chrony/chrony.conf"

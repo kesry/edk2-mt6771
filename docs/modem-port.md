@@ -461,3 +461,42 @@ cat /proc/a3_ccci
 
 看到 `25 of 25 tags read` 就说明 **LK → DT → 内核** 整条链路是通的，
 S1 完成，可以进 S2（搬 eccci）。
+
+
+### 2026-12-15 — S1 在真机上通过
+
+```
+a3-alpine:~# dmesg | grep a3-ccci
+a3-ccci: LK info: base=0x9d5e0000 size=0xb78 version=3 tags=25 errno=0 ld_flag=0x1 (property 48 bytes)
+a3-ccci: tag 0  opt_md1_support  size=4  u32[0]=0x0000000c
+...
+a3-ccci: 25 of 25 tags read; full dump at /proc/a3_ccci
+```
+
+**LK → DT → 内核整条链路通了。** 25 个 tag 全部沿 `next_offset` 走完，没有提前断链，
+说明对 tag 格式（76 字节记录、链式偏移）的理解是对的。
+
+**数据与 DTB 的交叉验证**（三处独立吻合，不是"能读出来"而已）：
+
+| tag | 解出来 | 与 DTB 的对应 |
+|---|---|---|
+| `ccb_info` | addr=0x86000000, size=0x01600000 (22 MiB) | `mblock-18-ccci` 0x86000000 / 22M ✓ |
+| `smem_layout` | base=0x88000000, ap_md1_smem_size=0x100000 (1 MiB) | `mblock-17-md_smem_ncache` 0x88000000 / 1M ✓ |
+| `hdr_tbl_inf` | base=0x8c000000, size=0x08000000 (128 MiB), md_id=0, errno=0, md_type=12 | `mblock-16-ccci` 0x8c000000 / 256M（MD1 占前 128M）✓ |
+
+其余值得记的：
+
+| tag | 值 | 含义 |
+|---|---|---|
+| `opt_md1_support` | 12 | Kconfig 里 12 = `ulwctg`（MD1 能力模式） |
+| `opt_ps1_rat` | 0x3f | 全部 RAT 都开 |
+| `md1img` | 0x02696e40 (40,463,424) | md1img 镜像文件大小，~38.6 MiB |
+| `md1_chk` | 512 字节，开头 `43 45 48 43 4b 5f ...` | 头 4 字节按 u32 读是 0x43454843 = "CHEC" 被按小端存了；字符串是 `CHECK_HEADER`（LK 按大端 u32 写、内存里小端） |
+| `retrieve0..4` | (addr, size) 对 | 5 段 `u64 array[2]`；`free_in_kernel=1` 表示 AP 可以回收 |
+| `md_mpu_num` / `md_mpu_inf` | 11 / 264 字节 | 11 条 MPU 配置 × 24 字节，正好 264 ✓ |
+
+`retrieve` 的 MD 视角偏移（`addr - 0x8c000000`）：
+0x04ed0000 / 0x026a0000 / 0x027a0000 / 0x04e90000 / 0x08000000。
+
+**下一步（S2）**：把 `ccci_util` + `eccci`（MT6771 子集约 3 万行）从 4.14 搬过来。
+探针届时可以删掉 —— 它的价值已经兑现完了。
