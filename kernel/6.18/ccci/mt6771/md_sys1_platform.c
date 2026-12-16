@@ -45,6 +45,7 @@
 
 #include "ccci_core.h"
 #include "ccci_platform.h"
+#include "ccci_platform_stubs.h"
 
 #include "md_sys1_platform.h"
 #include "cldma_reg.h"
