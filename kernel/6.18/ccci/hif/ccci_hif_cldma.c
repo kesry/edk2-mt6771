@@ -463,6 +463,20 @@ void md_cd_traffic_monitor_func(unsigned long data)
 }
 #endif
 
+#if TRAFFIC_MONITOR_INTERVAL
+/*
+ * The timer callback takes a struct timer_list * since 4.15. The body below is
+ * still shared with direct callers that pass the ctrl pointer as unsigned long,
+ * so this is a thin wrapper rather than a change to its signature.
+ */
+static void md_cd_traffic_monitor_timer(struct timer_list *t)
+{
+	struct md_cd_ctrl *md_ctrl = from_timer(md_ctrl, t, traffic_monitor);
+
+	md_cd_traffic_monitor_func((unsigned long)md_ctrl);
+}
+#endif
+
 static void cldma_dump_packet_history(struct md_cd_ctrl *md_ctrl)
 {
 	int i;
@@ -515,15 +529,6 @@ static int cldma_queue_broadcast_state(struct md_cd_ctrl *md_ctrl,
 }
 
 #ifdef ENABLE_CLDMA_TIMER
-#if TRAFFIC_MONITOR_INTERVAL
-static void md_cd_traffic_monitor_timer(struct timer_list *t)
-{
-	struct md_cd_ctrl *md_ctrl = from_timer(md_ctrl, t, traffic_monitor);
-
-	md_cd_traffic_monitor_func((unsigned long)md_ctrl);
-}
-#endif
-
 static void cldma_timeout_timer_func(unsigned long data)
 {
 	struct md_cd_queue *queue = (struct md_cd_queue *)data;

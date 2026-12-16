@@ -146,7 +146,9 @@ struct ccmni_instance {
 	unsigned long      rx_met_bytes;
 	unsigned long      tx_met_bytes;
 #endif
-	struct timespec    flush_time;
+	/* struct timespec is gone in 6.18; timespec64 is the same shape with a
+	 * 64-bit tv_sec. Nothing in the ported ccci code reads this field. */
+	struct timespec64  flush_time;
 	void               *priv_data;
 
 	/* For queue packet before ready */
