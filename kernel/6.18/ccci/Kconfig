@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# ECCCI - the MT6771 modem driver: the FSM that powers MD1 on, the CCIF/CLDMA
+# HIFs, the port layer (/dev/ttyC0 for AT, /dev/ccci_monitor for state), and the
+# UDC/RPC/IPC helpers. Vendored from the android10 4.14 tree; see
+# docs/modem-port.md.
+
+config MTK_A3_ECCCI
+	bool "OPPO A3: MT6771 ECCCI modem driver"
+	depends on MTK_A3_CCCI_UTIL
+	default y
+	help
+	  Brings up MD1 and exposes the CCCI ports. With this and ccci_util the
+	  modem can be started from userspace through /dev/ccci_monitor
+	  (CCCI_IOC_DO_START_MD) and its AT channel appears as /dev/ttyC0.
+
+	  The modem image itself is loaded by LK before the kernel runs; this
+	  driver only powers MD1 on and speaks the CCCI protocol.
+
+	  Say N to build the kernel without modem support.

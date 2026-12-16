@@ -218,18 +218,26 @@ a3_import_vendor_tree() {
 
   for _mk in Kconfig Makefile; do
     _f="$SRC/drivers/misc/$_mk"
+    # The pattern has to be specific: "mediatek-ccci" is a prefix of
+    # "mediatek-ccci-probe", so a bare grep would see the probe's line and skip
+    # appending this tree's.
+    case "$_mk" in
+    Kconfig)  _pat="drivers/misc/$_dst/Kconfig"; _line="source \"drivers/misc/$_dst/Kconfig\"" ;;
+    Makefile) _pat="+= $_dst/";                  _line="obj-y += $_dst/" ;;
+    esac
     # "grep && continue" upsets set -e: the list's status is grep's non-zero.
-    if ! grep -q "$_dst" "$_f" 2>/dev/null; then
-      case "$_mk" in
-      Kconfig)  printf '\nsource "drivers/misc/%s/Kconfig"\n' "$_dst" >> "$_f" ;;
-      Makefile) printf '\nobj-y += %s/\n' "$_dst" >> "$_f" ;;
-      esac
+    if ! grep -qF "$_pat" "$_f" 2>/dev/null; then
+      printf '\n%s\n' "$_line" >> "$_f"
     fi
   done
 
   # Report what was done, and fail loudly if it did not stick.
   for _mk in Kconfig Makefile; do
-    if grep -q "$_dst" "$SRC/drivers/misc/$_mk"; then
+    case "$_mk" in
+    Kconfig)  _pat="drivers/misc/$_dst/Kconfig" ;;
+    Makefile) _pat="+= $_dst/" ;;
+    esac
+    if grep -qF "$_pat" "$SRC/drivers/misc/$_mk"; then
       echo "   hooked into drivers/misc/$_mk"
     else
       echo "ERROR: could not hook $_dst into drivers/misc/$_mk" >&2
@@ -241,6 +249,7 @@ a3_import_vendor_tree() {
 if [ "$KVER" = "6.18.58" ]; then
   a3_import_vendor_tree ccci_probe mediatek-ccci-probe
   a3_import_vendor_tree ccci_util  mediatek-ccci-util
+  a3_import_vendor_tree ccci       mediatek-ccci
 fi
 
 # ---------------------------------------------------------------------------
@@ -428,6 +437,9 @@ fi
 if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
   "$SRC/scripts/config" --file "$SRC/.config" --enable MTK_A3_CCCI_UTIL
 fi
+if [ -d "$SRC/drivers/misc/mediatek-ccci" ]; then
+  "$SRC/scripts/config" --file "$SRC/.config" --enable MTK_A3_ECCCI
+fi
 
 # A firmware name list contains spaces, so it has to be one argument - which is why this is a
 # separate invocation rather than another line in the option list above.
@@ -451,6 +463,11 @@ if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
   grep -E "^CONFIG_MTK_A3_CCCI_UTIL=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_CCCI_UTIL built in" \
     || { echo "ERROR: CONFIG_MTK_A3_CCCI_UTIL did not stick" >&2; exit 1; }
+fi
+if [ -d "$SRC/drivers/misc/mediatek-ccci" ]; then
+  grep -E "^CONFIG_MTK_A3_ECCCI=y$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_A3_ECCCI built in" \
+    || { echo "ERROR: CONFIG_MTK_A3_ECCCI did not stick" >&2; exit 1; }
 fi
 
 # cfg80211 must end up as a module: as built-in code its late_initcall runs before the root

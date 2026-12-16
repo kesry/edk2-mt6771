@@ -24,16 +24,6 @@ enum boot_mode_t get_boot_mode(void)
 }
 
 /*
- * ccci_debug_enable is defined by eccci's ccci_core.c on the vendor tree, with
- * CCCI_LOG_LEVEL as its default - CCCI_LOG_CRITICAL_UART (3) for mt6771.
- * eccci is not vendored yet, but ccci_util's /sys/kernel/ccci/debug attribute
- * reads and writes this variable, so the default has to come from somewhere.
- * When ccci_core.c lands this definition must be removed, or the two will
- * collide at link time.
- */
-unsigned int ccci_debug_enable = 3; /* CCCI_LOG_CRITICAL_UART */
-
-/*
  * AEE is the vendor exception engine that captures a modem coredump when the MD
  * crashes. Nothing here collects it, so the call becomes a log line: the caller
  * does not branch on the result, and the modem's own state machine already
