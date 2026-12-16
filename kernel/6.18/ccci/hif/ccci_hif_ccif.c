@@ -894,7 +894,7 @@ void md_ccif_reset_queue(unsigned char hif_id, unsigned char for_start)
 		mod_timer(&md_ctrl->traffic_monitor,
 			jiffies + CCIF_TRAFFIC_MONITOR_INTERVAL * HZ);
 	} else {
-		del_timer(&md_ctrl->traffic_monitor);
+		timer_delete(&md_ctrl->traffic_monitor);
 	}
 
 	CCCI_NORMAL_LOG(md_ctrl->md_id, TAG, "%s\n", __func__);

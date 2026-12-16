@@ -1037,7 +1037,7 @@ static int port_udc_recv_skb(struct port_t *port, struct sk_buff *skb)
 			port->rx_pkg_cnt++;
 			spin_unlock_irqrestore(&port->rx_skb_list_hp.lock,
 				flags);
-			__pm_wakeup_event(&port->rx_wakelock,
+			__pm_wakeup_event(port->rx_wakelock,
 				jiffies_to_msecs(HZ/2));
 			spin_lock_irqsave(&port->rx_wq.lock, flags);
 			wake_up_all_locked(&port->rx_wq);
@@ -1067,7 +1067,7 @@ static int port_udc_recv_skb(struct port_t *port, struct sk_buff *skb)
 			__skb_queue_tail(&port->rx_skb_list, skb);
 			port->rx_pkg_cnt++;
 			spin_unlock_irqrestore(&port->rx_skb_list.lock, flags);
-			__pm_wakeup_event(&port->rx_wakelock,
+			__pm_wakeup_event(port->rx_wakelock,
 				jiffies_to_msecs(HZ/2));
 			spin_lock_irqsave(&port->rx_wq.lock, flags);
 			wake_up_all_locked(&port->rx_wq);

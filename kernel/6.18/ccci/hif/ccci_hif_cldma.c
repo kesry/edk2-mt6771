@@ -1783,7 +1783,7 @@ static void cldma_irq_work_cb(struct md_cd_ctrl *md_ctrl)
 					md_ctrl->txq[i].timeout_end
 					= local_clock();
 					ret =
-					del_timer(
+					timer_delete(
 					&md_ctrl->txq[i].timeout_timer);
 					CCCI_DEBUG_LOG(md_ctrl->md_id, TAG,
 						"qno%d del_timer %d ptr=0x%p\n",
@@ -2035,7 +2035,7 @@ void cldma_stop(unsigned char hif_id)
 	/* stop timer */
 #ifdef ENABLE_CLDMA_TIMER
 	for (qno = 0; qno < CLDMA_TXQ_NUM; qno++)
-		del_timer(&md_ctrl->txq[qno].timeout_timer);
+		timer_delete(&md_ctrl->txq[qno].timeout_timer);
 #endif
 	spin_unlock_irqrestore(&md_ctrl->cldma_timeout_lock,
 		flags);

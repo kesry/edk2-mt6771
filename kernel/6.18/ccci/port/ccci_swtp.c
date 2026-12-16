@@ -208,11 +208,13 @@ static int swtp_gpio_proc_open(struct inode *inode, struct file *file)
 	return single_open(file, swtp_gpio_show, NULL);
 }
 
-static const struct file_operations swtp_gpio_fops = {
-	.open	= swtp_gpio_proc_open,
-	.read	= seq_read,
-	.llseek	= seq_lseek,
-	.release = single_release,
+/* proc_create() takes struct proc_ops since 5.6; seq_read/seq_lseek/
+	 * single_release all have the signatures proc_ops expects. */
+static const struct proc_ops swtp_gpio_fops = {
+	.proc_open	= swtp_gpio_proc_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
 };
 
 static void swtp_gpio_create_proc(void)
