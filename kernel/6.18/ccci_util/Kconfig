@@ -17,3 +17,24 @@ config MTK_A3_CCCI_UTIL
 	  sign that the port is alive.
 
 	  Say N to drop it; eccci would then have nothing to link against.
+
+# The vendor tree takes this from its platform defconfig
+# (arch/arm64/configs/oppo6771_defconfig has CONFIG_MTK_MD1_SUPPORT=12), and
+# ccci_util uses it as the built-in default for the opt_md1_support feature
+# option. That default matters here because the stock LK on this phone does not
+# publish "opt_using_lk_val", which is the tag that would otherwise tell the
+# driver to take the option values from LK: without it every option falls back
+# to the kernel default, and a default of 0 means "no modem at all" - MD1 is
+# then left out of s_g_md_usage_case and no device is created.
+#
+# 12 is what this board's LK reports as opt_md1_support, so the default and the
+# hardware agree.
+config MTK_MD1_SUPPORT
+	int "modem 1 boot up capability"
+	range 0 21
+	default 12
+	depends on MTK_A3_CCCI_UTIL
+	help
+	  Modem 1 mode: 0=invalid, 1=2g, 2=3g, 3=wg, 4=tg, 5=lwg, 6=ltg,
+	  7=sglte, 8=ultg, 9=ulwg, 10=ulwtg, 11=ulwcg, 12=ulwctg, ...
+	  12 (ulwctg) is the stock OPPO A3 configuration.

@@ -20,6 +20,7 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/mm.h>
+#include <linux/io.h> /* memremap/memunmap */
 #include <linux/kfifo.h>
 
 #include <linux/firmware.h>
@@ -1027,22 +1028,55 @@ static int md3_check_hdr_info_size;
 static int md1_raw_img_size;
 static int md3_raw_img_size;
 
+/* Which of the two mapping kinds ccci_map_phy_addr() returned last. */
+static bool s_g_phy_map_is_ram;
+
 void __iomem *ccci_map_phy_addr(phys_addr_t phy_addr, unsigned int size)
 {
 	void __iomem *map_addr = NULL;
 
 	phy_addr &= PAGE_MASK;
 	/*
-	 * vmap_reserved_mem() was removed from the kernel, and every caller here
-	 * releases the mapping with iounmap(), so this has to be an ioremap-class
-	 * mapping. ioremap_wc keeps the write-combined attribute both of the old
-	 * branches asked for, and works whether or not the range is still in the
-	 * linear map.
+	 * vmap_reserved_mem() is gone, and the replacement is not a straight
+	 * rename: arm64's __ioremap_prot() refuses to map RAM outright
+	 * ("Don't allow RAM to be mapped", arch/arm64/mm/ioremap.c), and
+	 * memremap() with anything other than MEMREMAP_WB refuses it too. The
+	 * modem tag list and the SIB buffer are ordinary reserved RAM, so those
+	 * have to come back through the direct map, which is what
+	 * memremap(..., MEMREMAP_WB) gives.
+	 *
+	 * The vendor code made the same split - it used vmap_reserved_mem() for
+	 * the pfn_valid case and ioremap_wc() otherwise - and the write-combined
+	 * attribute it wanted there is not available for RAM through any API the
+	 * kernel still has. Plain cached access is correct for this data anyway:
+	 * LK wrote it, the CPU reads it.
+	 *
+	 * The two kinds need different unmaps, hence s_g_phy_map_is_ram.
 	 */
-	map_addr = ioremap_wc(phy_addr, size);
-	CCCI_UTIL_INF_MSG("ioremap_wc: (%lx %p %d)\n",
-		(unsigned long)phy_addr, map_addr, size);
+	if (!pfn_valid(__phys_to_pfn(phy_addr))) {
+		s_g_phy_map_is_ram = false;
+		map_addr = ioremap_wc(phy_addr, size);
+		CCCI_UTIL_INF_MSG("ioremap_wc: (%lx %p %d)\n",
+			(unsigned long)phy_addr, map_addr, size);
+	} else {
+		s_g_phy_map_is_ram = true;
+		map_addr = memremap(phy_addr, size, MEMREMAP_WB);
+		CCCI_UTIL_INF_MSG("memremap_wb: (%lx %p %d)\n",
+			(unsigned long)phy_addr, map_addr, size);
+	}
 	return map_addr;
+}
+
+/* Release a mapping from ccci_map_phy_addr(); memunmap and iounmap are not
+ * interchangeable, so the kind is remembered above. */
+static void ccci_unmap_phy_addr(void __iomem *map_addr)
+{
+	if (!map_addr)
+		return;
+	if (s_g_phy_map_is_ram)
+		memunmap(map_addr);
+	else
+		iounmap(map_addr);
 }
 
 static void md_chk_hdr_info_parse(void)
@@ -1061,10 +1095,21 @@ static void md_chk_hdr_info_parse(void)
 			goto _check_md3;
 		}
 		ret = find_ccci_tag_inf("md1_chk", md1_check_hdr_info, 1024);
-		if ((ret != sizeof(struct md_check_header_v5))
-				&& (ret != sizeof(struct md_check_header_v6))
-			&& (ret != sizeof(struct md_check_header))) {
-			CCCI_UTIL_ERR_MSG("get md1 chk header info fail\n");
+		/*
+		 * The vendor compared the record against the three header layouts it
+		 * knew, exactly. That rejects this phone: its LK publishes a 512-byte
+		 * md1_chk, while the largest layout in this header
+		 * (struct md_check_header_v5) is 344 bytes and struct md_check_header
+		 * is 188, so the exact match can never hold here - and failing it is
+		 * expensive: it clears the MD1 ready bit, and
+		 * verify_md_enable_setting() then disables the modem entirely.
+		 *
+		 * Nothing downstream needs the layout: get_raw_check_hdr() copies the
+		 * recorded bytes out for whoever asks. So the check becomes "the record
+		 * exists and is at least as large as the smallest header we know".
+		 */
+		if (ret < (int)sizeof(struct md_check_header)) {
+			CCCI_UTIL_ERR_MSG("get md1 chk header info fail (ret %d)\n", ret);
 			s_g_lk_load_img_status |= LK_LOAD_MD_ERR_LK_INFO_FAIL;
 			s_g_md_env_rdy_flag &= ~(1<<MD_SYS1);
 			goto _check_md3;
@@ -1373,15 +1418,11 @@ _common_process:
 	if (s_g_lk_inf_base && s_g_lk_info_tag_version < 3) {
 		/* clear memory to zero that used by tag info. */
 		memset_io(s_g_lk_inf_base, 0, s_g_tag_inf_size);
-		iounmap(s_g_lk_inf_base);
+		ccci_unmap_phy_addr(s_g_lk_inf_base);
 	} else if (s_g_lk_info_tag_version >= 3) {
-		/*
-		 * Both branches are ioremap-class mappings now - ccci_map_phy_addr()
-		 * no longer uses vmap_reserved_mem() - so both unmap with iounmap().
-		 * The tag area is still handed back to the kernel when it is ordinary
-		 * reserved RAM, exactly as before.
-		 */
-		iounmap(s_g_lk_inf_base);
+		/* The tag area is still handed back to the kernel when it is
+		 * ordinary reserved RAM, exactly as before. */
+		ccci_unmap_phy_addr(s_g_lk_inf_base);
 		if (pfn_valid(__phys_to_pfn(s_g_tag_phy_addr))) {
 			ret = free_reserved_memory(s_g_tag_phy_addr,
 				s_g_tag_phy_addr + MAX_LK_INFO_SIZE);

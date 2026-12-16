@@ -464,6 +464,15 @@ if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
     && echo "   CONFIG_MTK_A3_CCCI_UTIL built in" \
     || { echo "ERROR: CONFIG_MTK_A3_CCCI_UTIL did not stick" >&2; exit 1; }
 fi
+# MD1 capability mode. ccci_util uses it as the built-in default for the
+# opt_md1_support feature option, and a 0 here silently disables the modem: the
+# stock LK on this board does not publish "opt_using_lk_val", so the driver never
+# takes the option values from LK and every option falls back to this default.
+if [ -d "$SRC/drivers/misc/mediatek-ccci-util" ]; then
+  grep -E "^CONFIG_MTK_MD1_SUPPORT=12$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_MD1_SUPPORT=12 (ulwctg)" \
+    || { echo "ERROR: CONFIG_MTK_MD1_SUPPORT is not 12 - the modem would be disabled" >&2; exit 1; }
+fi
 if [ -d "$SRC/drivers/misc/mediatek-ccci" ]; then
   grep -E "^CONFIG_MTK_A3_ECCCI=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_ECCCI built in" \
