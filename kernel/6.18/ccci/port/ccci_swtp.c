@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
 #include <linux/irq.h>
 #include <linux/interrupt.h>
 #include <linux/of.h>
@@ -32,6 +33,7 @@
 
 //#ifdef OPLUS_FEATURE_SWTP
 #include <linux/proc_fs.h>
+#include <linux/seq_file.h> /* seq_printf/single_open for the proc file */
 static unsigned int swtp_status_value = SWTP_EINT_PIN_PLUG_OUT;
 //#endif  /*OPLUS_FEATURE_SWTP*/
 
@@ -283,7 +285,9 @@ int swtp_init(int md_id)
 			swtp_data[md_id].gpiopin[i] =
 				of_get_named_gpio(node, "deb-gpios", 0);
 #endif
-			gpio_set_debounce(swtp_data[md_id].gpiopin[i],
+			/* gpio_set_debounce() is gone; the descriptor API is what
+			 * replaced it. gpio_to_desc() converts the legacy number. */
+			gpiod_set_debounce(gpio_to_desc(swtp_data[md_id].gpiopin[i]),
 				swtp_data[md_id].setdebounce[i]);
 			swtp_data[md_id].eint_type[i] = ints1[1];
 			swtp_data[md_id].irq[i] = irq_of_parse_and_map(node, 0);
