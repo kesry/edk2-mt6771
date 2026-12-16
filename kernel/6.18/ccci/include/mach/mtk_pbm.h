@@ -19,5 +19,8 @@ enum pbm_kicker {
 };
 
 extern void kicker_pbm_by_md(enum pbm_kicker kicker, bool status);
+/* Tells PBM which power section the modem sits in. Called once from
+ * modem_sys1.c unless DISABLE_PBM_FEATURE is set. */
+extern void init_md_section_level(enum pbm_kicker kicker);
 
 #endif

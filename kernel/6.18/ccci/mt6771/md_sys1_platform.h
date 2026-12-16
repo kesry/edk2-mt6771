@@ -200,7 +200,7 @@ struct cldma_hw_info {
 	unsigned long cldma_irq_flags;
 };
 
-int ccci_modem_remove(struct platform_device *dev);
+void ccci_modem_remove(struct platform_device *dev);
 void ccci_modem_shutdown(struct platform_device *dev);
 int ccci_modem_suspend(struct platform_device *dev, pm_message_t state);
 int ccci_modem_resume(struct platform_device *dev);
@@ -232,8 +232,8 @@ void md_cd_dump_pccif_reg(struct ccci_modem *md);
 int md_cd_vcore_config(unsigned int md_id, unsigned int hold_req);
 
 /* ADD_SYS_CORE */
-int ccci_modem_syssuspend(void);
-void ccci_modem_sysresume(void);
+int ccci_modem_syssuspend(void *data);
+void ccci_modem_sysresume(void *data);
 void md_cd_check_md_DCM(struct md_cd_ctrl *md_ctrl);
 
 extern unsigned long infra_ao_base;

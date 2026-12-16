@@ -57,6 +57,12 @@ void kicker_pbm_by_md(enum pbm_kicker kicker, bool status)
 {
 }
 
+/* Pairs with kicker_pbm_by_md(): PBM would record which section the modem draws
+ * from. Same story - no PBM driver, nothing to record. */
+void init_md_section_level(enum pbm_kicker kicker)
+{
+}
+
 /*
  * The PMIC has no modem-specific voltage rails configured on this port; the
  * vendor implementation writes a table of PMIC registers here. Left as a no-op

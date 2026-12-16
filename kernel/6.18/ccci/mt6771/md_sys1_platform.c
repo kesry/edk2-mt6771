@@ -1327,9 +1327,10 @@ void cldma_dump_register(struct md_cd_ctrl *md_ctrl)
 		CLDMA_AP_L2RIMSR0 - CLDMA_AP_L2RIMR0 + 4);
 }
 
-int ccci_modem_remove(struct platform_device *dev)
+/* platform_driver.remove returns void since 6.11; there was nothing to
+ * report here anyway. */
+void ccci_modem_remove(struct platform_device *dev)
 {
-	return 0;
 }
 
 void ccci_modem_shutdown(struct platform_device *dev)
@@ -1519,13 +1520,13 @@ void ccci_modem_restore_reg(struct ccci_modem *md)
 	}
 }
 
-int ccci_modem_syssuspend(void)
+int ccci_modem_syssuspend(void *data)
 {
 	CCCI_DEBUG_LOG(0, TAG, "%s\n", __func__);
 	return 0;
 }
 
-void ccci_modem_sysresume(void)
+void ccci_modem_sysresume(void *data)
 {
 	struct ccci_modem *md;
 
