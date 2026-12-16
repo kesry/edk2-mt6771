@@ -1396,6 +1396,15 @@ static struct syscore_ops ccci_modem_sysops = {
 	.resume = ccci_modem_sysresume,
 };
 
+/*
+ * 6.18.58 replaced register_syscore_ops(struct syscore_ops *) with
+ * register_syscore(struct syscore *): the list node and the ops pointer moved
+ * into a separate struct, so the callback table is wrapped in one.
+ */
+static struct syscore ccci_modem_syscore = {
+	.ops = &ccci_modem_sysops,
+};
+
 #define DMA_BIT_MASK(n) (((n) == 64) ? ~0ULL : ((1ULL<<(n))-1))
 static u64 cldma_dmamask = DMA_BIT_MASK(36);
 static int ccci_modem_probe(struct platform_device *plat_dev)
@@ -1482,7 +1491,7 @@ static int ccci_modem_probe(struct platform_device *plat_dev)
 	ccci_hif_init(md->index, md->hif_flag);
 
 	/* register SYS CORE suspend resume call back */
-	register_syscore_ops(&ccci_modem_sysops);
+	register_syscore(&ccci_modem_syscore);
 
 	/* add sysfs entries */
 	md_cd_sysfs_init(md);
