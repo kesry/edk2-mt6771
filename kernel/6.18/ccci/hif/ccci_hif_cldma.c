@@ -471,7 +471,7 @@ void md_cd_traffic_monitor_func(unsigned long data)
  */
 static void md_cd_traffic_monitor_timer(struct timer_list *t)
 {
-	struct md_cd_ctrl *md_ctrl = from_timer(md_ctrl, t, traffic_monitor);
+	struct md_cd_ctrl *md_ctrl = timer_container_of(md_ctrl, t, traffic_monitor);
 
 	md_cd_traffic_monitor_func((unsigned long)md_ctrl);
 }
