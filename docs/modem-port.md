@@ -547,3 +547,77 @@ Image 字符串: ccci,modem_info_v2 / ccci_dump / ccci_log / ccci_sib / ccci_md_
 `fsm/` 8k、`hif/`（ccif+cldma，不要 dpmaif）5.8k、`port/` 9.7k、`mt6771/` 2.7k、
 `udc/` 1k、顶层 ~1.5k。搬进来后 `/dev/ccci_monitor`、`/dev/ttyC0` 才会出现，
 `ccci_mdinit` 也才能真正启动 modem。
+
+
+### 2026-12-16 — S2 完成：eccci 移植进内核
+
+`eccci`（MT6771 子集，34 个 .c，约 3.6 万行）已经编译并链接进 6.18 内核
+（CI run 1274，kernel job success）。
+
+**产出物验证**：
+
+```
+System.map:  257 个 ccci 符号
+  ccci_modem_probe / ccci_fsm_init / fsm_sys_init / ccci_port_init
+config:      CONFIG_MTK_A3_CCCI_PROBE=y  CONFIG_MTK_A3_CCCI_UTIL=y  CONFIG_MTK_A3_ECCCI=y
+Image 字符串: ccci_monitor / ttyC0 / ccci_ctrl / ccci2_monitor / driver_modem
+             / ccci_mdinit / CCCI_IOC
+```
+
+**搬进来的**：顶层 4 个（ccci_core/ccci_bm/ccci_modem/modem_sys1）、`fsm/` 11 个、
+`hif/`（cldma + ccif + ringbuf）、`port/` 12 个、`udc/`、`mt6771/`。
+
+**没搬的**：dpmaif（mt6873+ 的数据通路，MD_GENERATION 6293 用 CLDMA+CCIF，
+ccci_hif.c 的运行时分支里仍会引用，所以在 stubs 里给了空实现）；
+modem_sys3.c / C2K；ccci_auxadc.c；mixdev；net_speed_monitor.c（要 DVFSRC/QoS 平台头）。
+
+**API 漂移（除 ccci_util 已经踩过的那些）**：
+
+| 4.14 写法 | 6.18 写法 |
+|---|---|
+| `return atomic_set(...)` | `atomic_set(...); return 0;`（5.x 起返回 void） |
+| `del_timer()` | `timer_delete()` |
+| `from_timer()` | `timer_container_of()` |
+| `hrtimer_init(t, clk, mode); t->function = fn;` | `hrtimer_setup(t, fn, clk, mode);` |
+| `wakeup_source_init(&x, name)` | `wakeup_source_register(NULL, name)` + 字段改指针（共 4 处） |
+| `vma->vm_flags \|= VM_IO` | `vm_flags_set(vma, VM_IO)`（6.3 起只读） |
+| `gpio_set_debounce(gpio, ms)` | `gpiod_set_debounce(gpio_to_desc(gpio), ms)` |
+| `platform_driver.remove` 返回 int | 返回 void（6.11 起） |
+| `struct timespec`（ccmni.h） | `struct timespec64` |
+
+**6.18.58 和 v6.18 tag 不一样的地方**（stable 回移了，差点踩坑）：
+
+```c
+// v6.18 tag
+struct syscore_ops { int (*suspend)(void); void (*resume)(void); ... };
+extern void register_syscore_ops(struct syscore_ops *);
+
+// v6.18.58（实际用的）
+struct syscore_ops { int (*suspend)(void *data); void (*resume)(void *data); ... };
+struct syscore { struct list_head node; const struct syscore_ops *ops; void *data; };
+extern void register_syscore(struct syscore *);
+```
+
+**教训**：查内核 API 签名要查 **gregkh/linux 的 stable tag**（`v6.18.58`），
+不是 `torvalds/linux` 的 `v6.18` tag —— 两者在 stable 回移后会不一样。
+
+**平台 BSP 的替身**：`ccci/include/` 下 12 个最小 stub 头（mt-plat/env.h、
+mt-plat/mtk_battery.h、mach/mtk_pbm.h、mtk_clkbuf_ctl.h、mtk_vcorefs_manager.h、
+mtk_spm_sleep.h、soc/oppo/mmkey_log.h、memory/mediatek/emi.h、ccmni.h ...），
+对应实现在 `ccci/ccci_platform_stubs.c`，每个都写了 vendor 那边原本做什么、
+为什么这里可以是 no-op。
+
+**关掉的特性**：`FEATURE_SCP_CCCI_SUPPORT`（需要 SCP IPI 驱动，modem 启动不依赖它）。
+
+**真机验证（下一步）**：
+
+```sh
+ls /sys/kernel/ccci/          # lk_md boot version ... 应该都在
+ls -l /dev/ccci_monitor /dev/ttyC0
+cat /sys/kernel/ccci/boot     # md1:0（还没启动）
+ccci_mdinit --status
+ccci_mdinit                   # 启动 MD1 并把 AT 桥到 /dev/ttyGS_modem0
+```
+
+注意 OpenRC 服务 `ccci-mdinit` 目前**不在默认运行级别**（之前驱动没在时加的），
+要手动 `rc-service ccci-mdinit start`。
