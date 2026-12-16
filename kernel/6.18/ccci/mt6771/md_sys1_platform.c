@@ -223,6 +223,27 @@ int md_cd_get_modem_hw_info(struct platform_device *dev_ptr,
 		CCCI_ERROR_LOG(dev_cfg->index, TAG,
 			"gpio pinctrl is not ready yet, use workaround.\n");
 #endif
+		/*
+		 * The DT clock lookup is OFF by default, and that is a safety
+		 * measure, not laziness: this SoC has no clock driver in mainline,
+		 * so the only provider that can answer is clk-mt6765 for
+		 * infracfg_ao - with its own index space. /mdcldma@10014000 carries
+		 * the vendor's ids (<&infracfg_ao 55> and friends), and
+		 * of_clk_hw_onecell_get() hands back a NULL hw for them because
+		 * mainline does not model the CCIF/CLDMA gates at all. The clock
+		 * core dereferences that NULL unconditionally, so a single
+		 * devm_clk_get() here takes the whole machine down at probe time.
+		 *
+		 * Leaving clk_ref NULL is harmless: clk_prepare_enable() and
+		 * clk_disable_unprepare() both no-op on NULL
+		 * (include/linux/clk.h). The gates these clocks name are already on
+		 * - LK enabled them to load md1img and clk_ignore_unused keeps them
+		 * that way - so the driver never needs to touch them.
+		 *
+		 * Turn CONFIG_MTK_A3_CCCI_DT_CLOCKS on if a mainline clock driver
+		 * ever models the mt6771 CCIF/CLDMA gates.
+		 */
+#ifdef CONFIG_MTK_A3_CCCI_DT_CLOCKS
 		for (idx = 0; idx < ARRAY_SIZE(clk_table); idx++) {
 			clk_table[idx].clk_ref = devm_clk_get(
 				&dev_ptr->dev, clk_table[idx].clk_name);
@@ -234,6 +255,7 @@ int md_cd_get_modem_hw_info(struct platform_device *dev_ptr,
 				clk_table[idx].clk_ref = NULL;
 			}
 		}
+#endif
 		node = of_find_compatible_node(NULL, NULL, "mediatek,apmixed");
 		if (!node) {
 			CCCI_ERROR_LOG(-1, TAG,

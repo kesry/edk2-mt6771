@@ -18,3 +18,21 @@ config MTK_A3_ECCCI
 	  driver only powers MD1 on and speaks the CCCI protocol.
 
 	  Say N to build the kernel without modem support.
+
+config MTK_A3_CCCI_DT_CLOCKS
+	bool "look up the modem's device-tree clocks"
+	default n
+	depends on MTK_A3_ECCCI
+	help
+	  Ask the clock framework for the eight clocks /mdcldma@10014000 names
+	  (scp-sys-md1-main, infra-cldma-bclk, infra-ccif*-ap/md).
+
+	  Keep this off. The vendor device tree spells them with vendor clock
+	  ids, and the only provider mainline has on this SoC is clk-mt6765 for
+	  infracfg_ao, which numbers its clocks differently and does not model
+	  the CCIF/CLDMA gates at all. The lookup returns a NULL clk_hw and the
+	  clock core dereferences it - the machine panics as soon as the modem
+	  driver probes.
+
+	  The driver does not need them: clk_prepare_enable(NULL) is a no-op,
+	  and LK plus clk_ignore_unused already leave those gates on.

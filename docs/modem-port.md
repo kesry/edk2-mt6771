@@ -621,3 +621,40 @@ ccci_mdinit                   # 启动 MD1 并把 AT 桥到 /dev/ttyGS_modem0
 
 注意 OpenRC 服务 `ccci-mdinit` 目前**不在默认运行级别**（之前驱动没在时加的），
 要手动 `rc-service ccci-mdinit start`。
+
+### 2026-12-16 深夜 — S2 真机验证通过
+
+刷 run 1277 的 alpine rootfs 后：
+
+```
+[    0.873] [ccci0/util]get smem dfd size fail ...      <- 这些是本次没搬的 SIB/dump 区块，正常
+[    1.521] [ccci1/mcd]md1 get infra-cldma-bclk failed   <- 时钟取不到，预期（见下）
+[    1.976] a3-ccci: LK info: base=0x9d5e0000 size=0xb78 version=3 tags=25 errno=0 ld_flag=0x1
+
+/sys/kernel/ccci/lk_md = LK Load MD:[Enabled](0x00000001)
+                         LK load MD success!
+/dev/ccci_monitor  234,0
+/dev/ttyC0         511,3
+/sys/kernel/ccci/boot = md1:0
+ccci_mdinit --status: monitor present / AT channel present
+```
+
+驱动 probe 成功，MD1 已进入 ccci 的电源管理（尚未启动）。
+
+**为什么 mudem 的 8 个时钟取不到**：这块 SoC 主线没有 mt6771 时钟驱动，
+`/mdcldma@10014000` 里的 `clocks` 是厂商编号（`<&infracfg_ao 55>` 等），而
+`infracfg_ao` 被 clk-mt6765 绑定、索引体系不同，`of_clk_hw_onecell_get()` 会返回
+NULL 的 clk_hw，时钟核心无条件解引用 → probe 时 panic。
+
+两层处理：
+1. `fdt_merge.js` 生成 DTB 时删掉该节点的 `clocks`/`clock-names`，
+   `check-dtb-modem.js` 断言它们必须缺失；
+2. `md_cd_get_modem_hw_info()` 的 DT 时钟查找由 `CONFIG_MTK_A3_CCCI_DT_CLOCKS`
+   控制，默认关闭——这样即使有人刷到旧 DTB 也不会崩。
+
+`clk_prepare_enable(NULL)` / `clk_disable_unprepare(NULL)` 在
+`include/linux/clk.h` 里都有 NULL 保护，所以拿不到时钟时这些调用是空操作。
+这些门控本来就开着（LK 加载 md1img 时开的，命令行有 `clk_ignore_unused`）。
+
+**教训**：painc 时先确认刷的是不是那一版包。这次前两轮"还是老问题"是因为刷了
+上一版镜像，不是修复没生效。
