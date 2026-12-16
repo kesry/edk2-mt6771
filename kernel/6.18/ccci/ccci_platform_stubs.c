@@ -26,6 +26,7 @@
 #include <linux/types.h>
 
 #include <mt-plat/env.h>
+#include <mt-plat/mtk_boot_common.h>
 #include <mach/mtk_pbm.h>
 #include <mtk_clkbuf_ctl.h>
 #include <mtk_vcorefs_manager.h>
@@ -36,6 +37,22 @@
 #include "ccci_hif.h"
 #include "hif/ccci_hif_dpmaif.h"
 #include "port_net.h"
+
+/*
+ * META and advanced-META are the vendor factory and test boot modes. This board
+ * boots only through rEFInd, so both are false - the same answer the ccci_util
+ * stubs give from get_boot_mode() (NORMAL_BOOT). ccci uses these two to decide
+ * whether to skip modem start-up; false keeps the normal boot path.
+ */
+bool is_meta_mode(void)
+{
+	return false;
+}
+
+bool is_advanced_meta_mode(void)
+{
+	return false;
+}
 
 /*
  * The vendor tree writes small boot-time strings into a "meta" environment that
