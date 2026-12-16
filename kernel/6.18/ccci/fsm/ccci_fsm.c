@@ -590,7 +590,25 @@ static int fsm_main_thread(void *data)
 	unsigned long flags;
 
 	while (1) {
-		wait_event(ctl->command_wq,
+		/*
+		 * wait_event_idle, not wait_event.
+		 *
+		 * This thread is idle whenever nobody is driving the modem, which on
+		 * this port is the normal state right after probe - the FSM comes up
+		 * and waits for a command that only ever arrives when something starts
+		 * MD1. Plain wait_event() parks the task in TASK_UNINTERRUPTIBLE, and
+		 * this kernel is deliberately configured with
+		 * CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=45 and
+		 * CONFIG_BOOTPARAM_HUNG_TASK_PANIC=y (kernel/6.18/config.fragment), so
+		 * an idle FSM thread is indistinguishable from a real hang: khungtaskd
+		 * reports "task ccci_fsm1 blocked for more than 45 seconds" and panics
+		 * the machine 45 s after boot, with no command ever having been issued.
+		 *
+		 * TASK_IDLE is what mainline uses for an idle kernel thread
+		 * (wait_event_idle() and friends), and khungtaskd skips TASK_IDLE by
+		 * design, so the thread no longer counts as a hang while it waits.
+		 */
+		wait_event_idle(ctl->command_wq,
 			!list_empty(&ctl->command_queue));
 		spin_lock_irqsave(&ctl->command_lock, flags);
 		cmd = list_first_entry(&ctl->command_queue,
