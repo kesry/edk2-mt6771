@@ -34,7 +34,7 @@
 #include "ccci_config.h"
 #include "ccci_core.h"
 #include "ccci_hif.h"
-#include "ccci_hif_dpmaif.h"
+#include "hif/ccci_hif_dpmaif.h"
 #include "port_net.h"
 
 /*
