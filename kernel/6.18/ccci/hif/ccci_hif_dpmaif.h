@@ -12,7 +12,19 @@
 
 #include <linux/skbuff.h>
 
-struct hif_dpmaif_ctrl;
+/*
+ * ccci_hif_resume()/ccci_hif_suspend() reach through this to ops->resume/suspend.
+ * The real struct is hundreds of lines of ring/queue state for a data path this
+ * board does not use; only the shape those two calls need is declared.
+ */
+struct hif_dpmaif_ops {
+	int (*resume)(unsigned char hif_id);
+	int (*suspend)(unsigned char hif_id);
+};
+
+struct hif_dpmaif_ctrl {
+	struct hif_dpmaif_ops *ops;
+};
 
 int ccci_dpmaif_hif_init(unsigned char hif_id, unsigned char md_id);
 int ccci_dpmaif_hif_dump_status(unsigned char hif_id,

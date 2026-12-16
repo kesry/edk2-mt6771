@@ -11,6 +11,7 @@
  * See http://www.gnu.org/licenses/gpl-2.0.html for more details.
  */
 
+#include <linux/sched/clock.h>
 #include "ccci_fsm_internal.h"
 #include "modem_sys.h"
 #if defined(CONFIG_MTK_AEE_FEATURE)

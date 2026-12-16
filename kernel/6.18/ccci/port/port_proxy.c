@@ -11,6 +11,7 @@
  * See http://www.gnu.org/licenses/gpl-2.0.html for more details.
  */
 
+#include <linux/sched/clock.h>
 #include "ccci_compat.h"
 #include <linux/kthread.h>
 #include <linux/cdev.h>

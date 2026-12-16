@@ -10,6 +10,7 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  * See http://www.gnu.org/licenses/gpl-2.0.html for more details.
  */
+#include <linux/vmalloc.h>
 #include "udc.h"
 
 struct udc_func_info udc_func_table;

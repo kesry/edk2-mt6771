@@ -11,6 +11,7 @@
  * See http://www.gnu.org/licenses/gpl-2.0.html for more details.
  */
 
+#include <linux/sched/clock.h>
 #include <linux/types.h>
 #include <linux/ktime.h>
 

@@ -245,9 +245,11 @@ static inline int ccci_ccif_hif_set_wakeup_src(unsigned char hif_id, int value)
 		if (ccif_rx_ch & AP_MD_CCB_WAKEUP)
 			mtk_ccci_ccb_info_peek();
 #endif
-		return atomic_set(&md_ctrl->wakeup_src, value);
-	} else
-		return -1;
+		/* atomic_set() returns void since 5.x. */
+		atomic_set(&md_ctrl->wakeup_src, value);
+		return 0;
+	}
+	return -1;
 }
 
 void *ccif_hif_fill_rt_header(unsigned char hif_id, int packet_size,
