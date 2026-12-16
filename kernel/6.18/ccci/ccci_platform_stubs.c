@@ -118,8 +118,9 @@ void mt_irq_dump_status(int irq)
  * memory open, which is what the vendor does too when
  * CONFIG_MTK_SECURITY_SW_SUPPORT is off.
  */
-void ccci_init_security(void)
+int ccci_init_security(void)
 {
+	return 0;
 }
 
 /*
