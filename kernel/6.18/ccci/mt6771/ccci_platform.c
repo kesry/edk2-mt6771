@@ -150,16 +150,24 @@ void ccci_reset_ccif_hw(unsigned char md_id,
 		 *this reset bit will clear
 		 *CCIF's busy/wch/irq, but not SRAM
 		 */
-		/*set reset bit*/
-		reg_value = ccci_read32(infra_ao_base, 0x150);
-		reg_value &= ~(1 << reset_bit);
-		reg_value |= (1 << reset_bit);
-		ccci_write32(infra_ao_base, 0x150, reg_value);
-		/*clear reset bit*/
-		reg_value = ccci_read32(infra_ao_base, 0x154);
-		reg_value &= ~(1 << reset_bit);
-		reg_value |= (1 << reset_bit);
-		ccci_write32(infra_ao_base, 0x154, reg_value);
+		/*
+		 * ccci_platform_init() is allowed to fail (its caller ignores the
+		 * return value), and when it does infra_ao_base is 0 - reading
+		 * 0x150 through it would fault. The SRAM clear below must run
+		 * either way, so only the infracfg poke is conditional.
+		 */
+		if (infra_ao_base) {
+			/*set reset bit*/
+			reg_value = ccci_read32(infra_ao_base, 0x150);
+			reg_value &= ~(1 << reset_bit);
+			reg_value |= (1 << reset_bit);
+			ccci_write32(infra_ao_base, 0x150, reg_value);
+			/*clear reset bit*/
+			reg_value = ccci_read32(infra_ao_base, 0x154);
+			reg_value &= ~(1 << reset_bit);
+			reg_value |= (1 << reset_bit);
+			ccci_write32(infra_ao_base, 0x154, reg_value);
+		}
 	}
 
 	/* clear SRAM */
@@ -189,7 +197,22 @@ int ccci_platform_init(struct ccci_modem *md)
 {
 	struct device_node *node;
 	/* Get infra cfg ao base */
+	/*
+	 * The vendor tree matched on "mediatek,infracfg_ao"; the node in this DTB
+	 * carries mainline's compatible, "mediatek,mt6765-infracfg", so the vendor
+	 * lookup returns NULL - and the error path dereferenced it (node->full_name),
+	 * as did ccci_reset_ccif_hw() later through infra_ao_base == 0. Try both and
+	 * refuse to continue with a node we do not have.
+	 */
 	node = of_find_compatible_node(NULL, NULL, "mediatek,infracfg_ao");
+	if (!node)
+		node = of_find_compatible_node(NULL, NULL,
+						"mediatek,mt6765-infracfg");
+	if (!node) {
+		CCCI_ERROR_LOG(md->index, TAG,
+			"%s: no infracfg_ao node in the device tree\n", __func__);
+		return -1;
+	}
 	infra_ao_base = (unsigned long)of_iomap(node, 0);
 	if (!infra_ao_base) {
 		CCCI_ERROR_LOG(md->index, TAG,

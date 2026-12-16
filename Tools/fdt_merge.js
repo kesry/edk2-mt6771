@@ -704,6 +704,43 @@ function wireDisableDrm(root) {
 // which is why copying the pointer statically is correct here.
 const CARRY_FROM_CHOSEN = ["ccci,modem_info_v2"];
 
+// ---------------------------------------------------------------------------
+// Drop the modem node's vendor clock references.
+//
+// /mdcldma@10014000 comes from the vendor DTS with eight clocks:
+//
+//   clock-names: scp-sys-md1-main, infra-cldma-bclk, infra-ccif-ap,
+//                infra-ccif-md, infra-ccif1-ap, infra-ccif1-md, infra-ccif2-ap,
+//                infra-ccif2-md
+//   clocks:      <&scpsys 1>, <&infracfg_ao 55>, <&infracfg_ao 46>, ...
+//
+// Those numbers are the vendor's clock ids, and infracfg_ao carries compatible
+// "mediatek,mt6765-infracfg", so mainline binds it with clk-mt6765 and publishes a
+// completely different index space - wireWifiDmaClock() above already translates
+// one of them (vendor index -> 49, CLK_IFR_CQ_DMA).
+//
+// Nothing translates these. ccci_util asks for the clocks by name through
+// devm_clk_get(), which walks of_clk_get() into the provider's
+// of_clk_hw_onecell_get() and returns hws[55] and friends. Mainline does not model
+// the CCIF/CLDMA gates at all, so those slots are NULL - and the clock core
+// dereferences the result unconditionally. The machine panics with
+// of_clk_hw_onecell_get() on the stack the moment the modem driver probes.
+//
+// The driver is happy without them: md_cd_get_modem_hw_info() leaves clk_ref NULL
+// when devm_clk_get() fails, and clk_prepare_enable(NULL) is a no-op. The CCIF and
+// CLDMA gates are already on - LK turned them on to load md1img, and the command
+// line carries clk_ignore_unused so nothing gates them back off. "No clock this
+// kernel can name" is therefore the honest description of this hardware, and that
+// is what the DT should say.
+function dropModemVendorClocks(root) {
+  const md = findExact(root, "mdcldma@10014000");
+  if (!md) return "no mdcldma@10014000 node";
+  const had = md.props.filter(([n]) => n === "clocks" || n === "clock-names").length;
+  if (!had) return "already absent";
+  md.props = md.props.filter(([n]) => n !== "clocks" && n !== "clock-names");
+  return "dropped " + had + " vendor clock propert" + (had === 1 ? "y" : "ies");
+}
+
 function wireChosenAtags(root, lkRoot) {
   const ours = findPath(root, ["chosen"]);
   const theirs = findPath(lkRoot, ["chosen"]);
@@ -1060,6 +1097,8 @@ function main() {
   const sd = wireMsdc1Sd(ours.root);
   const drm = wireDisableDrm(ours.root);
   const atags = wireChosenAtags(ours.root, lk.root);
+  /* must be gone before the driver probes, see the comment on the function */
+  const mdclocks = dropModemVendorClocks(ours.root);
   /* these must run before serialisation, or the properties never reach the DTB */
   wireScpsysPowerDomains(ours.root);
   wireVdecInterrupts(ours.root);
@@ -1069,6 +1108,7 @@ function main() {
   console.log(`merged ${added} region(s), skipped ${skipped} duplicate(s); reserved-memory now has ${total} children`);
   console.log(`wifi nvram    : ${wifinvram}`);
   console.log(`wifi dma clk : ${wifidma}`);
+  console.log(`modem clocks : ${mdclocks}`);
   console.log(`wifi hif      : ${wifihif}`);
   console.log(`pmic model    : ${pmicmodel}`);
   console.log(`consys wiring: ${wired}`);

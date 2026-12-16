@@ -153,10 +153,20 @@ const md = nodes["/mdcldma@10014000"];
 if (!md) {
   fail("/mdcldma@10014000 missing - the CCCI driver has nothing to bind to");
 } else {
-  for (const p of ["reg", "interrupts", "clocks", "clock-names",
+  for (const p of ["reg", "interrupts",
                    "mediatek,md_id", "mediatek,cldma_capability"]) {
     if (md[p]) ok(`/mdcldma@10014000 has ${p}`);
     else fail(`/mdcldma@10014000 is missing ${p}`);
+  }
+  /*
+   * clocks/clock-names must be ABSENT. They carry vendor clock ids (38, 39, 46,
+   * 49, 55, 93, 94 on infracfg_ao) while mainline's clk-mt6765 publishes its own
+   * numbering, so devm_clk_get() lands on a NULL hw slot and the clock core
+   * dereferences it - a panic in the modem probe. fdt_merge.js removes them.
+   */
+  for (const p of ["clocks", "clock-names"]) {
+    if (md[p]) fail(`/mdcldma@10014000 still has ${p} - devm_clk_get() would panic`);
+    else ok(`/mdcldma@10014000 has no ${p} (vendor ids, dropped on purpose)`);
   }
 }
 

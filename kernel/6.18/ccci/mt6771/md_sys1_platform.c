@@ -235,6 +235,12 @@ int md_cd_get_modem_hw_info(struct platform_device *dev_ptr,
 			}
 		}
 		node = of_find_compatible_node(NULL, NULL, "mediatek,apmixed");
+		if (!node) {
+			CCCI_ERROR_LOG(-1, TAG,
+				"%s: no apmixed node in the device tree\n",
+				__func__);
+			return -1;
+		}
 		hw_info->ap_mixed_base = (unsigned long)of_iomap(node, 0);
 		if (!hw_info->ap_mixed_base) {
 			CCCI_ERROR_LOG(-1, TAG,
