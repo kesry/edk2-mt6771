@@ -113,17 +113,6 @@ void mt_irq_dump_status(int irq)
 }
 
 /*
- * Modem security init (MASP / TEE). The vendor tree programs the MD's memory
- * access permissions through the secure monitor; this port leaves the modem
- * memory open, which is what the vendor does too when
- * CONFIG_MTK_SECURITY_SW_SUPPORT is off.
- */
-int ccci_init_security(void)
-{
-	return 0;
-}
-
-/*
  * DPMAIF is the mt6873+ data path. mt6771 selects CLDMA for data and CCIF for
  * control (MD_GENERATION 6293), so ccci_hif.c's runtime dispatch never reaches
  * these. They exist so the dispatch links.
