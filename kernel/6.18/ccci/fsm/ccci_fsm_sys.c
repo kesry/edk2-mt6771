@@ -109,10 +109,23 @@ static struct attribute *ccci_default_attrs[] = {
 	NULL
 };
 
+/*
+ * kobj_type.default_attrs is gone: since 5.x a kobject takes its attributes as
+ * an array of attribute groups, so the same list is wrapped in one group.
+ */
+static const struct attribute_group fsm_ktype_group = {
+	.attrs = ccci_default_attrs,
+};
+
+static const struct attribute_group *fsm_ktype_groups[] = {
+	&fsm_ktype_group,
+	NULL,
+};
+
 static struct kobj_type fsm_ktype = {
 	.release = fsm_obj_release,
 	.sysfs_ops = &fsm_sysfs_ops,
-	.default_attrs = ccci_default_attrs
+	.default_groups = fsm_ktype_groups
 };
 
 int fsm_sys_init(void)
