@@ -26,6 +26,13 @@ command="/usr/sbin/ccci_mdinit"
 command_background="yes"
 pidfile="/run/ccci-mdinit.pid"
 
+# Keep the daemon's own output. With command_background it would otherwise go to
+# /dev/null, and the only trace of a failure is OpenRC reporting "crashed" - the
+# message that says why (a failed write on the AT channel, a poll error, ...) is
+# exactly the one worth having.
+output_log="/var/log/ccci-mdinit.log"
+error_log="/var/log/ccci-mdinit.log"
+
 # The AT channel is published here once MD1 is ready.
 AT_LINK="/dev/ttyGS_modem0"
 
