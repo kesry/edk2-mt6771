@@ -338,6 +338,26 @@ static int pump(int at_fd, int master_fd)
 			if (n <= 0) {
 				if (n < 0 && (errno == EINTR || errno == EAGAIN))
 					continue;
+				/*
+				 * Reading a pty master with no slave open returns EIO,
+				 * and that is the normal idle state here: the bridge is
+				 * up before anyone opens /dev/ttyGS_modem0, and a client
+				 * that closes it puts us straight back in it.
+				 *
+				 * It must not tear the bridge down. Exiting closes the
+				 * monitor fd, and that powers the modem off again
+				 * (ccci_fsm_monitor.c dev_char_close -> force_md_stop),
+				 * so the modem would be up for as long as it takes
+				 * nobody to connect. Wait for the next client instead.
+				 *
+				 * The sleep matters: with the slave closed, poll()
+				 * reports POLLHUP on the master continuously, so without
+				 * it this would spin.
+				 */
+				if (i != i_at && n < 0 && errno == EIO) {
+					sleep_ms(100);
+					continue;
+				}
 				logmsg("read on %s: %s", name[i],
 				       n == 0 ? "closed" : strerror(errno));
 				return -1;
@@ -354,6 +374,14 @@ static int pump(int at_fd, int master_fd)
 						sleep_ms(5);
 						continue;
 					}
+					/*
+					 * Same story on the way back: writing to the pty
+					 * with no slave open is EIO. Nobody is there to
+					 * read the modem's answer, so drop this chunk and
+					 * stay up for the next client.
+					 */
+					if (to == master_fd && errno == EIO)
+						break;
 					logmsg("write to %s: %s",
 					       i == i_at ? "pty" : "AT channel",
 					       strerror(errno));
