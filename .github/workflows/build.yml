@@ -1062,7 +1062,13 @@ jobs:
           # bundle), and the upload steps are skipped on a cache hit. Without a
           # new key the next run would restore the images from cache and upload
           # nothing, leaving the old bundled artifacts as the only download.
-          key: rootfs-v2-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh') }}
+          # v3: the key was missing inputs the images are built from, so a change
+          # to them restored a stale image. Tools/a3-ccci-mdinit/** is the one that
+          # bit: run 1280 changed only the daemon source, the kernel bundle hash was
+          # unchanged, the cache hit, and the shipped ccci_mdinit was byte for byte
+          # the pre-fix one. Everything the three rootfs scripts copy in or compile
+          # is listed here now.
+          key: rootfs-v3-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh', 'Tools/a3-ccci-mdinit/**', 'Tools/a3-fix-vol1.sh', 'Tools/a3-wifi-connect.sh', 'Tools/patch-mediasrv.sh') }}
 
       - name: Build rootfs (${{ matrix.flavor }})
         if: steps.rcache.outputs.cache-hit != 'true'
