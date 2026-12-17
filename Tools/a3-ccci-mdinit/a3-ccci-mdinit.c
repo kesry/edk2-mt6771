@@ -10,7 +10,7 @@
  *                                          ccci,modem_info_v2)
  *   2. open  /dev/ccci_monitor             exclusive; closing it stops the modem
  *   3. ioctl CCCI_IOC_DO_START_MD          kernel FSM powers MD1 on
- *   4. poll  /sys/kernel/ccci/boot         until "md1:2" (MD_STATE_READY)
+ *   4. poll  /sys/kernel/ccci/boot         until "md1:4" (MD_STATE_READY)
  *   5. open  /dev/ttyC0                    the AT channel, raw bytes
  *   6. bridge it to a PTY                  /dev/ttyGS_modem0
  *
@@ -67,11 +67,23 @@
 #define CCCI_IOC_MAGIC 'C'
 #define CCCI_IOC_DO_START_MD  _IO(CCCI_IOC_MAGIC, 13)
 
-/* enum MD_STATE_FOR_USER, mtk_ccci_common.h:331 */
-#define MD_STATE_INVALID   0
-#define MD_STATE_BOOTING   1
-#define MD_STATE_READY     2
-#define MD_STATE_EXCEPTION 3
+/*
+ * /sys/kernel/ccci/boot prints ccci_fsm_get_md_state(), i.e. the raw
+ * enum MD_STATE from mtk_ccci_common.h:449 - NOT enum MD_STATE_FOR_USER, which
+ * is a different numbering used by the CCCI_IOC_GET_MD_STATE ioctl (there READY
+ * is 2). Reading the sysfs value with the FOR_USER numbers makes
+ * BOOT_WAITING_FOR_HS1 look like READY: the modem was declared ready while it
+ * was still waiting for the handshake, and the AT write then failed with
+ * -ENODEV because port_dev_write() rejects writes in exactly those two states.
+ */
+#define MD_STATE_INVALID               0
+#define MD_STATE_GATED                 1
+#define MD_STATE_BOOT_WAITING_FOR_HS1  2
+#define MD_STATE_BOOT_WAITING_FOR_HS2  3
+#define MD_STATE_READY                 4
+#define MD_STATE_EXCEPTION             5
+#define MD_STATE_RESET                 6
+#define MD_STATE_WAITING_TO_STOP       7
 
 /* ------------------------------------------------------------------ paths */
 #define PATH_VERSION "/sys/kernel/ccci/version"
@@ -155,11 +167,15 @@ static int parse_md1_state(const char *buf)
 static const char *state_name(int s)
 {
 	switch (s) {
-	case MD_STATE_INVALID:   return "invalid";
-	case MD_STATE_BOOTING:   return "booting";
-	case MD_STATE_READY:     return "ready";
-	case MD_STATE_EXCEPTION: return "exception";
-	default:                 return "unknown";
+	case MD_STATE_INVALID:              return "invalid";
+	case MD_STATE_GATED:                return "gated";
+	case MD_STATE_BOOT_WAITING_FOR_HS1: return "boot, waiting for HS1";
+	case MD_STATE_BOOT_WAITING_FOR_HS2: return "boot, waiting for HS2";
+	case MD_STATE_READY:                return "ready";
+	case MD_STATE_EXCEPTION:            return "exception";
+	case MD_STATE_RESET:                return "reset";
+	case MD_STATE_WAITING_TO_STOP:      return "waiting to stop";
+	default:                            return "unknown";
 	}
 }
 
@@ -490,7 +506,15 @@ int main(int argc, char **argv)
 	}
 	logmsg("boot state before: %s", buf);
 
-	if (parse_md1_state(buf) != MD_STATE_READY) {
+	/*
+	 * BOOT_WAITING_FOR_HS1/HS2 means the FSM is already inside its start
+	 * routine waiting for the modem's handshake. Sending DO_START_MD again
+	 * would only queue a second start behind it.
+	 */
+	if (parse_md1_state(buf) == MD_STATE_BOOT_WAITING_FOR_HS1
+	    || parse_md1_state(buf) == MD_STATE_BOOT_WAITING_FOR_HS2) {
+		logmsg("md1 is already booting; waiting for it");
+	} else if (parse_md1_state(buf) != MD_STATE_READY) {
 		if (dry_run) {
 			logmsg("dry run: would send CCCI_IOC_DO_START_MD");
 		} else {
