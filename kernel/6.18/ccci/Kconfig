@@ -21,18 +21,20 @@ config MTK_A3_ECCCI
 
 config MTK_A3_CCCI_DT_CLOCKS
 	bool "look up the modem's device-tree clocks"
-	default n
+	default y
 	depends on MTK_A3_ECCCI
 	help
-	  Ask the clock framework for the eight clocks /mdcldma@10014000 names
-	  (scp-sys-md1-main, infra-cldma-bclk, infra-ccif*-ap/md).
+	  Ask the clock framework for the clocks /mdcldma@10014000 names.
 
-	  Keep this off. The vendor device tree spells them with vendor clock
-	  ids, and the only provider mainline has on this SoC is clk-mt6765 for
-	  infracfg_ao, which numbers its clocks differently and does not model
-	  the CCIF/CLDMA gates at all. The lookup returns a NULL clk_hw and the
-	  clock core dereferences it - the machine panics as soon as the modem
-	  driver probes.
+	  The device tree is post-processed to name exactly one of them:
+	  "scp-sys-md1-main" = SCP_SYS_MD1, the MD1 MTCMOS power gate, which
+	  a3-scpsys implements as clock id 1 and ccci enables in
+	  md_cd_power_on() through clk_table[0]. The seven vendor clocks the
+	  stock DTS lists (infra-cldma-bclk, infra-ccif*-ap/md) are dropped:
+	  their ids belong to the vendor's clk-mt6771-pg and mainline has no
+	  such driver, so a lookup would return a NULL clk_hw that the clock
+	  core dereferences.
 
-	  The driver does not need them: clk_prepare_enable(NULL) is a no-op,
-	  and LK plus clk_ignore_unused already leave those gates on.
+	  Turn this off only if you also stop the driver from enabling MD1 -
+	  with the domain unpowered every modem register reads 0 and
+	  md1_pll_init() waits for the PLL version register forever.

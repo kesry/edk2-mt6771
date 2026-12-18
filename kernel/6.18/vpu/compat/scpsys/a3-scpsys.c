@@ -59,6 +59,10 @@
 #define SPM_VDE_PWR_CON		0x0300
 #define SPM_VEN_PWR_CON		0x0304
 #define SPM_DIS_PWR_CON		0x030C
+/* MD1 - clk-mt6771-pg.c:171-182 */
+#define SPM_MD1_PWR_CON		0x0320
+#define SPM_MD_SRAM_ISO_CON	0x0394
+#define SPM_MD_EXTRA_PWR_CON	0x0398
 
 /* INFRA_AO registers, offset into DT reg[0] (0x10001000) - clk-mt6771-pg.c:198-208 */
 #define INFRA_TOPAXI_PROTECTEN		0x0220
@@ -82,11 +86,16 @@
 				 BIT(4) | BIT(5) | BIT(6) | BIT(7))
 #define VEN_PROT_STEP2_0_MASK	BIT(1)
 #define VDE_PROT_STEP2_0_MASK	BIT(7)
+/* clk-mt6771-pg.c:261-268 */
+#define MD1_PROT_STEP1_0_MASK	BIT(7)
+#define MD1_PROT_STEP2_0_MASK	(BIT(3) | BIT(4))
+#define MD1_PROT_STEP2_1_MASK	BIT(6)
 
 /* power status masks - clk-mt6771-pg.c:376, 387, 396 */
 #define DIS_PWR_STA_MASK	BIT(3)
 #define VEN_PWR_STA_MASK	BIT(21)
 #define VDE_PWR_STA_MASK	BIT(31)
+#define MD1_PWR_STA_MASK	BIT(0)	/* clk-mt6771-pg.c:373 */
 
 /* SRAM power-down bits - clk-mt6771-pg.c:422-424, 444-449, 482-484 */
 #define DIS_SRAM_PDN		BIT(8)
@@ -101,6 +110,7 @@
 #define VDE_SRAM_PDN		BIT(8)
 #define VDE_SRAM_PDN_ACK	BIT(12)
 #define VDE_SRAM_PDN_ACK_BIT0	BIT(12)
+#define MD1_SRAM_PDN		BIT(8)	/* clk-mt6771-pg.c:413 */
 
 /* Upper bound for one wait. The vendor loops forever; this does not. */
 #define A3_PG_WAIT_US		100
@@ -372,6 +382,94 @@ static int a3_mtcmos_dis(struct a3_scpsys *s, int state)
 	return 0;
 }
 
+/* ------------------------------------------------------------------ MD1 ---
+ * Copied from spm_mtcmos_ctrl_md1(), clk-mt6771-pg.c:704.
+ *
+ * This one is not for the video hardware: it is what the CCCI driver turns on.
+ * Its clk_table[0] is "scp-sys-md1-main" (SCP_SYS_MD1), and
+ * clk_prepare_enable() on that clock is the MD1 MTCMOS power-on in
+ * md_cd_power_on(). With the domain off every MD1 register reads back 0, and
+ * md1_pll_init() waits for a non-zero PLL version register in a loop with no
+ * timeout - so the FSM thread never returns to its HS1 wait, the modem never
+ * handshakes, and nothing is logged. That is exactly the state the port was
+ * stuck in.
+ */
+static int a3_mtcmos_md1(struct a3_scpsys *s, int state)
+{
+	u32 v;
+
+	if (state == STA_POWER_DOWN) {
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_SET,
+			  MD1_PROT_STEP1_0_MASK);
+		WAIT_SET(s->infra, INFRA_TOPAXI_PROTECTEN_STA1,
+			 MD1_PROT_STEP1_0_MASK);
+
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_SET,
+			  MD1_PROT_STEP2_0_MASK);
+		WAIT_SET(s->infra, INFRA_TOPAXI_PROTECTEN_STA1,
+			 MD1_PROT_STEP2_0_MASK);
+
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_1_SET,
+			  MD1_PROT_STEP2_1_MASK);
+		WAIT_SET(s->infra, INFRA_TOPAXI_PROTECTEN_STA1_1,
+			 MD1_PROT_STEP2_1_MASK);
+
+		reg_write(s->spm, SPM_MD_EXTRA_PWR_CON,
+			  reg_read(s->spm, SPM_MD_EXTRA_PWR_CON) | BIT(0));
+
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | PWR_CLK_DIS;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | PWR_ISO;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		reg_write(s->spm, SPM_MD_SRAM_ISO_CON,
+			  reg_read(s->spm, SPM_MD_SRAM_ISO_CON) & ~BIT(0));
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | MD1_SRAM_PDN;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~PWR_ON;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~PWR_ON_2ND;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+
+		WAIT_CLR(s->spm, SPM_PWR_STATUS, MD1_PWR_STA_MASK);
+		WAIT_CLR(s->spm, SPM_PWR_STATUS_2ND, MD1_PWR_STA_MASK);
+	} else {
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~PWR_RST_B;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | PWR_ON;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | PWR_ON_2ND;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+
+		WAIT_SET(s->spm, SPM_PWR_STATUS, MD1_PWR_STA_MASK);
+		WAIT_SET(s->spm, SPM_PWR_STATUS_2ND, MD1_PWR_STA_MASK);
+
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~MD1_SRAM_PDN;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+
+		reg_write(s->spm, SPM_MD_SRAM_ISO_CON,
+			  reg_read(s->spm, SPM_MD_SRAM_ISO_CON) | BIT(0));
+
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~PWR_ISO;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) & ~PWR_CLK_DIS;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+		v = reg_read(s->spm, SPM_MD1_PWR_CON) | PWR_RST_B;
+		reg_write(s->spm, SPM_MD1_PWR_CON, v);
+
+		reg_write(s->spm, SPM_MD_EXTRA_PWR_CON,
+			  reg_read(s->spm, SPM_MD_EXTRA_PWR_CON) & ~BIT(0));
+
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_CLR,
+			  MD1_PROT_STEP2_0_MASK);
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_1_CLR,
+			  MD1_PROT_STEP2_1_MASK);
+		reg_write(s->infra, INFRA_TOPAXI_PROTECTEN_CLR,
+			  MD1_PROT_STEP1_0_MASK);
+	}
+	return 0;
+}
+
 /* -------------------------------------------------------------- clk ops --- */
 
 static int a3_pg_enable(struct clk_hw *hw)
@@ -440,12 +538,14 @@ struct a3_pg_desc {
 };
 
 /*
- * Only the three subsystems VDEC/VENC need. The vendor table
+ * DIS/VEN/VDE are what the video codecs need; MD1 is what the modem driver
+ * needs (its clk_table[0], "scp-sys-md1-main"). The vendor table
  * (clk-mt6771-pg.c:3897) also has VPU_TOP and the two VPU cores, plus MFG, ISP,
- * CAM, AUDIO, MD1 and CONN; they are left out on purpose - see the file header.
+ * CAM, AUDIO and CONN; those are left out on purpose - see the file header.
  */
 static const struct a3_pg_desc a3_pg_descs[] = {
 	{ SCP_SYS_DIS, "pg_dis", NULL, a3_mtcmos_dis },
+	{ SCP_SYS_MD1, "pg_md1", NULL, a3_mtcmos_md1 },
 	/*
 	 * VEN and VDE must NOT list pg_dis as their parent. If they did, enabling the
 	 * codec clock would walk the CCF parent chain and enable pg_dis, which runs
@@ -684,8 +784,8 @@ static int a3_scpsys_probe(struct platform_device *pdev)
 		return ret;
 
 	dev_info(&pdev->dev,
-		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d)\n",
-		 SCP_SYS_DIS, SCP_SYS_VEN, SCP_SYS_VDE);
+		 "MT6771 MTCMOS gates as clocks: DIS(id %d) VEN(%d) VDE(%d) MD1(%d)\n",
+		 SCP_SYS_DIS, SCP_SYS_VEN, SCP_SYS_VDE, SCP_SYS_MD1);
 
 	if (power_on_at_probe && !allow_boot_writes) {
 		dev_info(&pdev->dev, "power_on_at_probe ignored, set allow_boot_writes=1 to permit\n");

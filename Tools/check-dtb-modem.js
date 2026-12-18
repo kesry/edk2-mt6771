@@ -159,15 +159,31 @@ if (!md) {
     else fail(`/mdcldma@10014000 is missing ${p}`);
   }
   /*
-   * clocks/clock-names must be ABSENT. They carry vendor clock ids (38, 39, 46,
-   * 49, 55, 93, 94 on infracfg_ao) while mainline's clk-mt6765 publishes its own
-   * numbering, so devm_clk_get() lands on a NULL hw slot and the clock core
-   * dereferences it - a panic in the modem probe. fdt_merge.js removes them.
+   * Exactly one clock, and it must be ours: <&scpsys 1> = SCP_SYS_MD1, the MD1
+   * MTCMOS power gate that a3-scpsys implements. The vendor ids (38, 39, 46, 49,
+   * 55, 93, 94 on infracfg_ao) must be gone - mainline's clk-mt6765 numbers its
+   * clocks differently and does not model the CCIF/CLDMA gates, so
+   * devm_clk_get() lands on a NULL hw slot and the clock core dereferences it.
    */
-  for (const p of ["clocks", "clock-names"]) {
-    if (md[p]) fail(`/mdcldma@10014000 still has ${p} - devm_clk_get() would panic`);
-    else ok(`/mdcldma@10014000 has no ${p} (vendor ids, dropped on purpose)`);
+  const scpsys = nodes["/scpsys@10001000"];
+  const sph = scpsys && scpsys.phandle ? scpsys.phandle.readUInt32BE(0) : null;
+  if (!md.clocks) {
+    fail("/mdcldma@10014000 has no clocks - MD1 would never be powered");
+  } else if (md.clocks.length !== 8) {
+    fail(`/mdcldma@10014000 clocks is ${md.clocks.length} bytes, expected one entry (8)`);
+  } else {
+    const ph = md.clocks.readUInt32BE(0);
+    const id = md.clocks.readUInt32BE(4);
+    if (sph !== null && ph === sph && id === 1)
+      ok("/mdcldma@10014000 clocks = <&scpsys 1> (SCP_SYS_MD1)");
+    else
+      fail(`/mdcldma@10014000 clocks = <phandle 0x${ph.toString(16)} ${id}>, expected <&scpsys 1>`);
   }
+  const cn = md["clock-names"];
+  if (cn && cn.toString("latin1").replace(/\0/g, "") === "scp-sys-md1-main")
+    ok("/mdcldma@10014000 clock-names = scp-sys-md1-main");
+  else
+    fail("/mdcldma@10014000 clock-names must be exactly scp-sys-md1-main");
 }
 
 for (const p of ["/md_ccif0@1020a000", "/mdcldmamisc@1021c800"]) {
