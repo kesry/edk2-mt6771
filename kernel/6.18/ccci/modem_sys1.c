@@ -1429,7 +1429,9 @@ static int ccci_modem_probe(struct platform_device *plat_dev)
 			"%s:get hw info fail(%d)\n", __func__, ret);
 		kfree(md_hw);
 		md_hw = NULL;
-		return -1;
+		/* -EPROBE_DEFER has to reach the driver core, or the probe is
+		 * never retried once the clock provider has registered. */
+		return ret == -EPROBE_DEFER ? -EPROBE_DEFER : -1;
 	}
 
 	/* Allocate md ctrl memory and do initialize */

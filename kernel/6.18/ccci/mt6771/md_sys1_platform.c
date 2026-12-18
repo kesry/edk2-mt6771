@@ -248,6 +248,23 @@ int md_cd_get_modem_hw_info(struct platform_device *dev_ptr,
 			clk_table[idx].clk_ref = devm_clk_get(
 				&dev_ptr->dev, clk_table[idx].clk_name);
 			if (IS_ERR(clk_table[idx].clk_ref)) {
+				/*
+				 * The provider may not be there yet - a3-scpsys is the
+				 * one that registers "scp-sys-md1-main" - so pass the
+				 * deferral up instead of writing the clock off. Dropping
+				 * it means MD1 is never powered, and the failure is
+				 * silent: md1_pll_init() just waits for the PLL version
+				 * register forever.
+				 */
+				if (PTR_ERR(clk_table[idx].clk_ref)
+						== -EPROBE_DEFER) {
+					CCCI_ERROR_LOG(dev_cfg->index, TAG,
+						"md%d %s not ready, defer\n",
+						dev_cfg->index + 1,
+						clk_table[idx].clk_name);
+					clk_table[idx].clk_ref = NULL;
+					return -EPROBE_DEFER;
+				}
 				CCCI_ERROR_LOG(dev_cfg->index, TAG,
 					"md%d get %s failed\n",
 					dev_cfg->index + 1,

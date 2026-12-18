@@ -418,13 +418,16 @@ fi
 
 # Hardware codec stacks: the directory is descended into unconditionally when the
 # parent symbol is on, so the parent has to agree with whether we imported the
-# sources at all. Both drivers stay modules (see the import block above).
+# sources at all. The codec drivers stay modules - but scpsys is built in: the
+# modem driver asks it for the MD1 power gate clock ("scp-sys-md1-main"), and
+# there is no modprobe in this image's boot path, so as a module the provider
+# would simply never be there.
 if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
   "$SRC/scripts/config" --file "$SRC/.config" \
       --enable MTK_A3_HWCODEC_VENDOR \
       --module MTK_A3_VPU \
       --module MTK_A3_VIDEOCODEC \
-      --module MTK_A3_SCPSYS \
+      --enable MTK_A3_SCPSYS \
       --module MTK_A3_GCON \
       --module MTK_A3_SMI \
       --module MTK_A3_APMIXED
@@ -491,11 +494,16 @@ if [ "$A3_HWCODEC" != "0" ] && [ -d "$SRC/drivers/misc/mediatek-a3codec" ]; then
   grep -E "^CONFIG_MTK_A3_HWCODEC_VENDOR=y$" "$SRC/.config" >/dev/null \
     && echo "   CONFIG_MTK_A3_HWCODEC_VENDOR enabled" \
     || { echo "ERROR: CONFIG_MTK_A3_HWCODEC_VENDOR did not stick" >&2; exit 1; }
-  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC MTK_A3_SCPSYS MTK_A3_GCON MTK_A3_SMI MTK_A3_APMIXED; do
+  for sym in MTK_A3_VPU MTK_A3_VIDEOCODEC MTK_A3_GCON MTK_A3_SMI MTK_A3_APMIXED; do
     grep -E "^CONFIG_${sym}=m$" "$SRC/.config" >/dev/null \
       && echo "   CONFIG_${sym}=m" \
       || { echo "ERROR: CONFIG_${sym} is not =m after olddefconfig" >&2; exit 1; }
   done
+  # scpsys is the one that has to be built in: the modem driver gets the MD1
+  # power gate clock from it at probe time.
+  grep -E "^CONFIG_MTK_A3_SCPSYS=y$" "$SRC/.config" >/dev/null \
+    && echo "   CONFIG_MTK_A3_SCPSYS built in" \
+    || { echo "ERROR: CONFIG_MTK_A3_SCPSYS is not =y - the MD1 power gate would never register" >&2; exit 1; }
 fi
 # objcopy computes the image base from the lowest section address, and an empty
 # but allocatable .plt ends up at address 0, which makes every real section look
