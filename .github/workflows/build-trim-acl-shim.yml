@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'fnnas/kmod/**'
+      - 'kernel/6.18/config-mainline-*'
       - '.github/workflows/build-trim-acl-shim.yml'
   workflow_dispatch:
 
@@ -60,9 +61,9 @@ jobs:
           fi
           SRC="$PWD/work/linux-$KVER"
           CROSS=aarch64-linux-gnu-
-          make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" defconfig
-          # vermagic 必须与实机 /boot/config-6.18.58 一致：
-          #   6.18.58 SMP preempt mod_unload aarch64
+          # 必须直接使用实机运行内核的完整 .config：不同 CONFIG_* 会改变 struct super_block
+          # 等结构体成员偏移（仅 arm64 defconfig 编译会导致 sb->s_xattr 读错位）。
+          cp kernel/6.18/config-mainline-$KVER "$SRC/.config"
           "$SRC/scripts/config" --file "$SRC/.config" \
             -e SMP -e PREEMPT -e MOD_UNLOAD \
             -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -d PREEMPT_DYNAMIC \
@@ -71,6 +72,9 @@ jobs:
             -e FS_POSIX_ACL -e EXT4_FS_POSIX_ACL -e TMPFS_POSIX_ACL
           : > "$SRC/.scmversion"
           make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig
+          # 确认与实机 vermagic 配置项一致（尤其 MODVERSIONS 不能开启）
+          grep -q '^CONFIG_PREEMPT=y' "$SRC/.config"
+          grep -q '^# CONFIG_MODVERSIONS is not set' "$SRC/.config"
           make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" -j"$(nproc)" modules_prepare scripts
 
       - name: Build trim_acl_shim.ko and package zip
