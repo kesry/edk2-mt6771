@@ -80,8 +80,10 @@ jobs:
           CROSS=aarch64-linux-gnu-
           rm -rf work/kmod-src
           cp -a fnnas/kmod work/kmod-src
+          # 外部模块单独编译没有全量内核 Module.symvers；modpost 的 undefined 指内核导出符号，
+          # 在目标机 insmod 时解析，因此开启 KBUILD_MODPOST_WARN=1 让 modpost 生成 .ko。
           make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" \
-            M="$PWD/work/kmod-src" modules
+            M="$PWD/work/kmod-src" KBUILD_MODPOST_WARN=1 modules
 
           KO="work/kmod-src/trim_acl_shim.ko"
           VM=$(modinfo -F vermagic "$KO")
