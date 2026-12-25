@@ -55,6 +55,7 @@
 #include <linux/miscdevice.h>
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
+#include <linux/posix_acl_xattr.h>
 
 #define XATTR_TRIM_ACL   "system.trim_acl"
 #define XATTR_BACKEND    "user.trim_acl"
@@ -205,10 +206,11 @@ static void trim_sync_posix_acl(struct mnt_idmap *idmap,
 				const void *value, size_t size)
 {
 	struct trim_acl_work *w;
+	struct posix_acl *acl;
 	u8 *abuf, *dbuf;
 	size_t alen, dlen;
 	u32 count = 0, i;
-	int racc, rdef;
+	int racc = -EINVAL, rdef = -EINVAL;
 
 	if (!value || size < 4)
 		return;
@@ -254,8 +256,18 @@ static void trim_sync_posix_acl(struct mnt_idmap *idmap,
 	alen = trim_build_pacl(abuf, inode->i_mode, false,
 			       w->users, w->nusers, w->groups, w->ngroups,
 			       w->other_perm);
-	racc = __vfs_setxattr(idmap, dentry, inode, XATTR_PACL_ACCESS,
-			      abuf, alen, 0);
+	/*
+	 * __vfs_setxattr 明确拒绝 is_posix_acl_xattr；vfs_set_acl 又会重复 inode_lock
+	 * 与外层 setxattr 死锁。这里按内核 do_set_acl 的做法解析后用 set_posix_acl，
+	 * 由 ext4 set_acl 直接更新缓存 ACL 与 mode，安全无重入死锁。
+	 */
+	acl = posix_acl_from_xattr(current_user_ns(), abuf, alen);
+	if (IS_ERR(acl)) {
+		racc = PTR_ERR(acl);
+	} else {
+		racc = set_posix_acl(idmap, dentry, ACL_TYPE_ACCESS, acl);
+		posix_acl_release(acl);
+	}
 	if (racc)
 		pr_warn_ratelimited("trim_acl_shim: set posix_acl_access failed: %d\n",
 				    racc);
@@ -264,8 +276,13 @@ static void trim_sync_posix_acl(struct mnt_idmap *idmap,
 		dlen = trim_build_pacl(dbuf, inode->i_mode, true,
 				       w->dusers, w->ndusers, w->dgroups, w->ndgroups,
 				       w->other_perm);
-		rdef = __vfs_setxattr(idmap, dentry, inode, XATTR_PACL_DEFAULT,
-				      dbuf, dlen, 0);
+		acl = posix_acl_from_xattr(current_user_ns(), dbuf, dlen);
+		if (IS_ERR(acl)) {
+			rdef = PTR_ERR(acl);
+		} else {
+			rdef = set_posix_acl(idmap, dentry, ACL_TYPE_DEFAULT, acl);
+			posix_acl_release(acl);
+		}
 		if (rdef)
 			pr_warn_ratelimited("trim_acl_shim: set posix_acl_default failed: %d\n",
 					    rdef);
