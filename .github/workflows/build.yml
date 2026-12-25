@@ -11,7 +11,8 @@ on:
       - 'Common/**'
       - 'Tools/**'
       - 'kernel/**'
-      - 'fnnas/**'
+      # fnnas/kmod/** 由专用快速 workflow build-trim-acl-shim.yml 单独出包，
+      # 避免只改树外模块就触发 35 分钟的全量内核与 rootfs 构建。
       - 'docs/**'
       - 'Patches/**'
       - 'build.sh'

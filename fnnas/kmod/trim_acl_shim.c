@@ -21,6 +21,15 @@
  *    rename/mkdir/lsetxattr 完成的。所以这里提供一个「能打开、可读写、
  *    read 返回 0（EOF）」的最小 misc 设备，足以让服务正常启动。
  *
+ * 3) TrimACL -> 原生 POSIX ACL 桥
+ *    上面的 xattr handler 只把 system.trim_acl 存进 user.trim_acl，主线内核
+ *    并不按它做 VFS 权限判定。结果是应用中心里 "run-as": "package" 的应用
+ *    （如 yun139、drawio）以应用 uid 运行时，无法穿越 mode 000 的 @appshare
+ *    或 mode 0750 的应用共享目录，安装初始化脚本报 EACCES。
+ *    这里在 trim_set() 写入 system.trim_acl 的同时，把其中的用户/组条目解析
+ *    出来转换成标准 system.posix_acl_access / system.posix_acl_default，
+ *    交给 ext4 原生 POSIX ACL 机制执行（CONFIG_EXT4_FS_POSIX_ACL=y）。
+ *
  * 编译
  * ----
  *   make -C /opt/oppoa3/kernel-src O=/opt/oppoa3/qdiag ARCH=arm64 M=$PWD modules
@@ -45,10 +54,41 @@
 #include <linux/string.h>
 #include <linux/miscdevice.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 
 #define XATTR_TRIM_ACL   "system.trim_acl"
 #define XATTR_BACKEND    "user.trim_acl"
 #define TRASHBIN_NAME    "trim-trashbin"
+
+#define XATTR_PACL_ACCESS   "system.posix_acl_access"
+#define XATTR_PACL_DEFAULT  "system.posix_acl_default"
+
+/* Linux UAPI posix_acl_xattr 常量 */
+#define PACL_VERSION        2u
+#define PACL_USER_OBJ       0x01
+#define PACL_USER           0x02
+#define PACL_GROUP_OBJ      0x04
+#define PACL_GROUP          0x08
+#define PACL_MASK           0x10
+#define PACL_OTHER          0x20
+#define PACL_UNDEF_ID       0xffffffffu
+
+#define TRIM_MAX_ACES       128
+#define PACL_BUF_SIZE       (4 + (TRIM_MAX_ACES + 8) * 8)
+
+struct trim_ace {
+	u32 id;
+	u16 perm;
+};
+
+struct trim_acl_work {
+	struct trim_ace users[TRIM_MAX_ACES];
+	struct trim_ace groups[TRIM_MAX_ACES];
+	struct trim_ace dusers[TRIM_MAX_ACES];
+	struct trim_ace dgroups[TRIM_MAX_ACES];
+	int nusers, ngroups, ndusers, ndgroups;
+	u16 other_perm;
+};
 
 static char *mounts = "/vol1";
 module_param(mounts, charp, 0644);
@@ -84,6 +124,159 @@ static int trim_get(const struct xattr_handler *handler,
 	return ret;
 }
 
+/*
+ * 原始 system.trim_acl 二进制布局（实测飞牛 1.x libtrimacl.so）：
+ *   u32 count
+ *   随后每项 20 字节：
+ *     +0  u16 tag_raw   (tag_raw >> 2 == tag_type: 1=user, 2=group, 8=other；
+ *                        低 2 位中 1=access, 2=default)
+ *     +4  u32 permset   (低 3 位即 POSIX 权限：r=4, w=2, x=1)
+ *     +8  u32 inherit   (非 0 表示可继承给子项；bit0/2 子目录、bit1 文件)
+ *     +12 u32 qualifier (uid 或 gid)
+ *     +16 u32 level
+ */
+static int trim_ace_cmp_insert(struct trim_ace *arr, int *n, u32 id, u16 perm)
+{
+	int i, pos;
+
+	for (i = 0; i < *n; i++) {
+		if (arr[i].id == id) {
+			arr[i].perm |= perm;
+			return 0;
+		}
+		if (arr[i].id > id)
+			break;
+	}
+	if (*n >= TRIM_MAX_ACES)
+		return -ENOSPC;
+
+	pos = i;
+	for (i = *n; i > pos; i--)
+		arr[i] = arr[i - 1];
+	arr[pos].id = id;
+	arr[pos].perm = perm;
+	(*n)++;
+	return 0;
+}
+
+/* 生成 Linux posix_acl_xattr 二进制格式（严格按 POSIX 规范排序） */
+static size_t trim_build_pacl(u8 *buf, umode_t mode, bool is_default,
+			      const struct trim_ace *users, int nusers,
+			      const struct trim_ace *groups, int ngroups,
+			      u16 other_perm)
+{
+	u16 uperm = is_default ? 7 : (u16)((mode >> 6) & 7);
+	u16 gperm = (u16)((mode >> 3) & 7);
+	u16 mask = gperm;
+	size_t off = 0;
+	int i;
+
+	for (i = 0; i < nusers; i++)
+		mask |= users[i].perm;
+	for (i = 0; i < ngroups; i++)
+		mask |= groups[i].perm;
+
+	put_unaligned_le32(PACL_VERSION, buf);
+	off = 4;
+
+#define PACL_EMIT(t, p, id) do {				\
+	put_unaligned_le16((t), buf + off);			\
+	put_unaligned_le16((p), buf + off + 2);			\
+	put_unaligned_le32((id), buf + off + 4);		\
+	off += 8;						\
+} while (0)
+
+	PACL_EMIT(PACL_USER_OBJ, uperm, PACL_UNDEF_ID);
+	for (i = 0; i < nusers; i++)
+		PACL_EMIT(PACL_USER, users[i].perm, users[i].id);
+	PACL_EMIT(PACL_GROUP_OBJ, gperm, PACL_UNDEF_ID);
+	for (i = 0; i < ngroups; i++)
+		PACL_EMIT(PACL_GROUP, groups[i].perm, groups[i].id);
+	if (nusers + ngroups > 0)
+		PACL_EMIT(PACL_MASK, mask, PACL_UNDEF_ID);
+	PACL_EMIT(PACL_OTHER, other_perm, PACL_UNDEF_ID);
+
+#undef PACL_EMIT
+	return off;
+}
+
+static void trim_sync_posix_acl(struct mnt_idmap *idmap,
+				struct dentry *dentry, struct inode *inode,
+				const void *value, size_t size)
+{
+	struct trim_acl_work *w;
+	u8 *abuf, *dbuf;
+	size_t alen, dlen;
+	u32 count = 0, i;
+	int racc, rdef;
+
+	if (!value || size < 4)
+		return;
+
+	count = get_unaligned_le32(value);
+	if (count > 65535 || (size_t)count * 20 + 4 > size) {
+		pr_warn_ratelimited("trim_acl_shim: bad trim_acl blob size=%zu count=%u\n",
+				    size, count);
+		return;
+	}
+	if (count > TRIM_MAX_ACES * 4)
+		return;
+
+	w = kzalloc(sizeof(*w), GFP_KERNEL);
+	abuf = kmalloc(PACL_BUF_SIZE, GFP_KERNEL);
+	dbuf = kmalloc(PACL_BUF_SIZE, GFP_KERNEL);
+	if (!w || !abuf || !dbuf)
+		goto out;
+
+	w->other_perm = (u16)(inode->i_mode & 7);
+
+	for (i = 0; i < count; i++) {
+		const u8 *e = (const u8 *)value + 4 + i * 20;
+		u16 tag_raw = get_unaligned_le16(e);
+		u32 kind = tag_raw >> 2;
+		u16 perm = (u16)(get_unaligned_le32(e + 4) & 7);
+		u32 inherit = get_unaligned_le32(e + 8);
+		u32 qual = get_unaligned_le32(e + 12);
+
+		if (kind == 1 && qual < 0xffff) {
+			trim_ace_cmp_insert(w->users, &w->nusers, qual, perm);
+			if (inherit)
+				trim_ace_cmp_insert(w->dusers, &w->ndusers, qual, perm);
+		} else if (kind == 2 && qual < 0xffff) {
+			trim_ace_cmp_insert(w->groups, &w->ngroups, qual, perm);
+			if (inherit)
+				trim_ace_cmp_insert(w->dgroups, &w->ndgroups, qual, perm);
+		} else if (kind == 8) {
+			w->other_perm = perm;
+		}
+	}
+
+	alen = trim_build_pacl(abuf, inode->i_mode, false,
+			       w->users, w->nusers, w->groups, w->ngroups,
+			       w->other_perm);
+	racc = __vfs_setxattr(idmap, dentry, inode, XATTR_PACL_ACCESS,
+			      abuf, alen, 0);
+	if (racc)
+		pr_warn_ratelimited("trim_acl_shim: set posix_acl_access failed: %d\n",
+				    racc);
+
+	if (S_ISDIR(inode->i_mode)) {
+		dlen = trim_build_pacl(dbuf, inode->i_mode, true,
+				       w->dusers, w->ndusers, w->dgroups, w->ndgroups,
+				       w->other_perm);
+		rdef = __vfs_setxattr(idmap, dentry, inode, XATTR_PACL_DEFAULT,
+				      dbuf, dlen, 0);
+		if (rdef)
+			pr_warn_ratelimited("trim_acl_shim: set posix_acl_default failed: %d\n",
+					    rdef);
+	}
+
+out:
+	kfree(w);
+	kfree(abuf);
+	kfree(dbuf);
+}
+
 static int trim_set(const struct xattr_handler *handler,
 		    struct mnt_idmap *idmap,
 		    struct dentry *dentry, struct inode *inode,
@@ -96,6 +289,8 @@ static int trim_set(const struct xattr_handler *handler,
 			     value, size, flags);
 	pr_debug("trim_acl_shim: set(%s) size=%zu -> %d\n",
 		 dentry->d_name.name, size, ret);
+	if (ret == 0)
+		trim_sync_posix_acl(idmap, dentry, inode, value, size);
 	return ret;
 }
 
@@ -326,5 +521,5 @@ module_init(trim_acl_shim_init);
 module_exit(trim_acl_shim_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("fnOS trimacl: system.trim_acl xattr + /dev/trim-trashbin");
+MODULE_DESCRIPTION("fnOS trimacl shim: system.trim_acl xattr + POSIX ACL bridge + /dev/trim-trashbin");
 MODULE_AUTHOR("a3-port");

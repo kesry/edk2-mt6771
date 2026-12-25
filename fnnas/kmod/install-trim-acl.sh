@@ -1,7 +1,7 @@
 #!/bin/bash
-# install-trim-acl.sh — 一键安装 trim_acl_shim.ko（飞牛私有 ACL/xattr + /dev/trim-trashbin）
+# install-trim-acl.sh — 一键安装 trim_acl_shim.ko（飞牛私有 ACL/xattr + POSIX ACL 桥 + /dev/trim-trashbin）
 #
-# 通常在设备上运行，配合 CI 产出的 trim-acl-shim.zip（内含本脚本 + .ko）：
+# 通常在设备上运行，配合 CI 产出的 trim-acl-shim.zip（内含 .ko 与本目录脚本）：
 #   unzip -o trim-acl-shim.zip -d /tmp/trim-acl
 #   bash /tmp/trim-acl/install-trim-acl.sh
 #
@@ -12,6 +12,8 @@ set -eu
 KO="${1:-$(dirname "$0")/trim_acl_shim.ko}"
 DEST=/opt/fnnas/trim_acl_shim.ko
 UNIT=/etc/systemd/system/a3-trimacl-shim.service
+SYNC_SRC="$(dirname "$0")/sync-trimacl-posix.sh"
+SYNC_DEST=/usr/local/sbin/a3-trimacl-posix-sync
 
 say() { echo "[trim-acl] $*"; }
 die() { echo "[trim-acl] FATAL: $*" >&2; exit 1; }
@@ -22,23 +24,34 @@ die() { echo "[trim-acl] FATAL: $*" >&2; exit 1; }
 say "内核: $(uname -r)"
 say "模块 vermagic: $(modinfo "$KO" 2>/dev/null | grep vermagic | awk '{print $2}' || echo '?')"
 
-# 1. 安装 ko
+# 1. 安装 ko（保留旧模块备份便于回滚）
 mkdir -p /opt/fnnas
+if [ -f "$DEST" ]; then
+  cp -a "$DEST" "$DEST.bak.$(date +%Y%m%d%H%M%S)" || true
+fi
 install -m 0644 "$KO" "$DEST"
 say "已安装 $DEST"
 
-# 2. systemd unit（含 trim.key 自愈）
+if [ -f "$SYNC_SRC" ]; then
+  install -m 0755 "$SYNC_SRC" "$SYNC_DEST"
+  say "已安装 $SYNC_DEST"
+fi
+
+# 2. systemd unit（含 trim.key 自愈与 POSIX ACL 同步）
 cat > "$UNIT" <<'UNIT'
 [Unit]
 Description=A3 trim_acl_shim + trim.key self-heal (fnOS on mainline kernel)
 After=local-fs.target
 Before=trim_main.service
+ConditionPathExists=/
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/usr/local/sbin/a3-trim-keygen
+ExecStartPre=-/sbin/rmmod trim_acl_shim
 ExecStart=/sbin/insmod /opt/fnnas/trim_acl_shim.ko mounts=/vol1
+ExecStartPost=-/usr/local/sbin/a3-trimacl-posix-sync
 ExecStop=/sbin/rmmod trim_acl_shim
 Restart=on-failure
 RestartSec=5
@@ -90,13 +103,24 @@ else
   exit 1
 fi
 [ -e /dev/trim-trashbin ] && say "  /dev/trim-trashbin 已创建"
-python3 - <<'PY' 2>/dev/null || true
-import os
-p='/vol1/1000/music'
-if os.path.isdir(p):
-    os.setxattr(p,'system.trim_acl',bytes(84))
-    n=len(os.getxattr(p,'system.trim_acl'))
-    os.removexattr(p,'system.trim_acl')
-    print('[trim-acl]  system.trim_acl 读写 OK (%d bytes)' % n)
+
+# 用独立临时目录验证 TrimACL -> POSIX ACL 桥，测试完随目录删除，不碰用户目录
+python3 - <<'PY' || die "TrimACL -> POSIX ACL 桥验证失败"
+import os, shutil, struct, tempfile
+p = tempfile.mkdtemp(prefix=".trimacl-test-", dir="/vol1")
+try:
+    os.chmod(p, 0o700)
+    # header count=1 + 1 条 20B 记录: tag_raw=0x05(user), type=1, perm=7, inherit=7, qual=65534, level=0
+    blob = struct.pack("<IHHIIII", 1, 5, 1, 7, 7, 65534, 0)
+    os.setxattr(p, "system.trim_acl", blob)
+    got = os.getxattr(p, "system.trim_acl")
+    assert got == blob, "system.trim_acl 回读不一致"
+    pacl = os.getxattr(p, "system.posix_acl_access")
+    assert struct.unpack("<I", pacl[:4])[0] == 2 and b"\x02\x00\x07\x00\xfe\xff\x00\x00" in pacl, \
+        f"posix_acl_access 未包含 uid 65534: {pacl.hex()}"
+    print(f"[trim-acl] ✅ TrimACL -> POSIX ACL 桥验证 OK ({pacl.hex()})")
+finally:
+    shutil.rmtree(p, ignore_errors=True)
 PY
-say "完成。应用中心可重新给影视/音乐授权文件夹。"
+
+say "完成。应用中心 run-as=package 应用安装与共享目录访问已由原生 POSIX ACL 承载。"
