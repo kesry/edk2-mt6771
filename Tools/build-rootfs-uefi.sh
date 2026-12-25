@@ -132,6 +132,24 @@ rm -f "$ROOT/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" 2>/
 # in all three cases instead of only the one the old boot-time unit covered.
 # ---------------------------------------------------------------------------
 SHIMUNIT="$ROOT/etc/systemd/system/a3-trimacl-shim.service"
+if [ ! -f "$SHIMUNIT" ] && [ -f "$ROOT/opt/fnnas/trim_acl_shim.ko" ]; then
+  cat > "$SHIMUNIT" <<'SHIMUNIT_EOF'
+[Unit]
+Description=A3 trim_acl_shim (fnOS mainline kernel TrimACL shim)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/insmod /opt/fnnas/trim_acl_shim.ko mounts=/vol1
+ExecStop=/sbin/rmmod trim_acl_shim
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+SHIMUNIT_EOF
+fi
+
 if [ -f "$SHIMUNIT" ]; then
   sed -i 's/^Restart=.*/Restart=no/' "$SHIMUNIT"
   grep -q 'ConditionPathIsMountPoint' "$SHIMUNIT" || \
@@ -153,6 +171,20 @@ SHIMPATH
   ln -sf /etc/systemd/system/a3-trimacl-shim.path \
     "$ROOT/etc/systemd/system/multi-user.target.wants/a3-trimacl-shim.path"
   echo "== a3-trimacl-shim: applied when /vol1 appears, no restart loop =="
+fi
+
+# TrimACL -> POSIX ACL 桥与公共父目录权限同步（与 fnnas/kmod/install-trim-acl.sh 一致）：
+# 模块只在写入 system.trim_acl 时转换新 ACL；存量 ACL 与 appcenter-downloads(0755)、
+# @appshare(0711) 由开机同步脚本每次模块加载后补齐。
+if [ -f "$SELF_ROOT/fnnas/kmod/sync-trimacl-posix.sh" ]; then
+  install -m 0755 "$SELF_ROOT/fnnas/kmod/sync-trimacl-posix.sh" \
+    "$ROOT/usr/local/sbin/a3-trimacl-posix-sync"
+  mkdir -p "$ROOT/etc/systemd/system/a3-trimacl-shim.service.d"
+  cat > "$ROOT/etc/systemd/system/a3-trimacl-shim.service.d/posix-acl-bridge.conf" <<'SHIMACL'
+[Service]
+ExecStartPost=-/usr/local/sbin/a3-trimacl-posix-sync
+SHIMACL
+  echo "== a3-trimacl-shim: TrimACL->POSIX ACL sync hook and parent-dir ACL rules installed =="
 fi
 
 # ---------------------------------------------------------------------------
