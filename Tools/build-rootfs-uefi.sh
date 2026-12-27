@@ -188,6 +188,36 @@ SHIMACL
 fi
 
 # ---------------------------------------------------------------------------
+# 2c2. libnperm / libtrimacl 私有伪 dirfd 兼容 hook（出厂预置）
+#
+# 飞牛 libnperm 用 faccessat(-21586, struct_ptr, ...) 做用户权限判定。
+# 主线内核不识别该伪 dirfd，未注入 hook 的应用（如百度网盘）会得到 EBADF，
+# 导致下载/上传目录权限检查一律报“没有写权限”；而按目标 uid 切换凭据的新版
+# hook 让用户态权限判定与官方内核一致。出厂镜像直接编译安装到 /opt/fnnas，
+# 并通过 /etc/ld.so.preload 对所有动态链接服务与应用进程生效。
+# ---------------------------------------------------------------------------
+HOOK_SRC="$SELF_ROOT/fnnas/hook/fnacl_faccessat_hook.c"
+if [ -f "$HOOK_SRC" ]; then
+  mkdir -p "$ROOT/opt/fnnas"
+  aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall \
+    -o "$ROOT/opt/fnnas/fnacl_faccessat_hook.so" \
+    "$HOOK_SRC" -ldl -lpthread
+  chmod 0755 "$ROOT/opt/fnnas/fnacl_faccessat_hook.so"
+  chown 0:0 "$ROOT/opt/fnnas/fnacl_faccessat_hook.so"
+  readelf -h "$ROOT/opt/fnnas/fnacl_faccessat_hook.so" | grep -q AArch64
+
+  # 写入 /etc/ld.so.preload（保留已有条目，避免重复追加）
+  touch "$ROOT/etc/ld.so.preload"
+  if ! grep -qxF "/opt/fnnas/fnacl_faccessat_hook.so" "$ROOT/etc/ld.so.preload"; then
+    printf '/opt/fnnas/fnacl_faccessat_hook.so\n' >> "$ROOT/etc/ld.so.preload"
+  fi
+  chmod 0644 "$ROOT/etc/ld.so.preload"
+  chown 0:0 "$ROOT/etc/ld.so.preload"
+  echo "== fnacl_faccessat_hook.so built into image and registered in /etc/ld.so.preload =="
+  cat "$ROOT/etc/ld.so.preload"
+fi
+
+# ---------------------------------------------------------------------------
 # 2d. make sure every login user actually has a home directory
 #
 # trimfs.tgz carries /etc/passwd entries such as kesry (uid 1000, home
