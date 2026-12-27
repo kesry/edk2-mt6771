@@ -37,6 +37,25 @@ if [ -f "$SYNC_SRC" ]; then
   say "已安装 $SYNC_DEST"
 fi
 
+# 1b. 用户态伪 dirfd 权限 hook（libnperm/libtrimacl faccessat 兼容）
+HOOK_SO_SRC="$(dirname "$0")/fnacl_faccessat_hook.so"
+HOOK_SO_DEST=/opt/fnnas/fnacl_faccessat_hook.so
+if [ -f "$HOOK_SO_SRC" ]; then
+  if [ -f "$HOOK_SO_DEST" ]; then
+    cp -a "$HOOK_SO_DEST" "$HOOK_SO_DEST.bak.$(date +%Y%m%d%H%M%S)" || true
+  fi
+  install -m 0755 "$HOOK_SO_SRC" "$HOOK_SO_DEST"
+  say "已安装 $HOOK_SO_DEST"
+
+  # 写入 /etc/ld.so.preload，让所有使用 libnperm 的第三方应用（如百度网盘）也自动加载
+  touch /etc/ld.so.preload
+  if ! grep -qxF "$HOOK_SO_DEST" /etc/ld.so.preload; then
+    cp -a /etc/ld.so.preload /etc/ld.so.preload.bak.$(date +%Y%m%d%H%M%S) || true
+    echo "$HOOK_SO_DEST" >> /etc/ld.so.preload
+  fi
+  say "已确保 /etc/ld.so.preload 包含 $HOOK_SO_DEST"
+fi
+
 # 2. systemd unit（含 trim.key 自愈与 POSIX ACL 同步）
 cat > "$UNIT" <<'UNIT'
 [Unit]

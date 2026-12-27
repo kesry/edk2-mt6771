@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'fnnas/kmod/**'
+      - 'fnnas/hook/**'
       - 'kernel/6.18/config-mainline-*'
       - '.github/workflows/build-trim-acl-shim.yml'
   workflow_dispatch:
@@ -97,13 +98,20 @@ jobs:
             *) echo "::error::unexpected vermagic: $VM"; exit 1 ;;
           esac
 
+          # 交叉编译用户态伪 dirfd 权限 hook（libnperm/libtrimacl faccessat 兼容）
+          aarch64-linux-gnu-gcc -shared -fPIC -O2 -Wall \
+            -o work/fnacl_faccessat_hook.so \
+            fnnas/hook/fnacl_faccessat_hook.c -ldl -lpthread
+          readelf -h work/fnacl_faccessat_hook.so | grep -q AArch64
+
           mkdir -p work/stage
           cp "$KO" work/stage/trim_acl_shim.ko
+          cp work/fnacl_faccessat_hook.so work/stage/fnacl_faccessat_hook.so
           cp work/kmod-src/install-trim-acl.sh work/stage/install-trim-acl.sh
           cp work/kmod-src/sync-trimacl-posix.sh work/stage/sync-trimacl-posix.sh
           chmod 755 work/stage/install-trim-acl.sh work/stage/sync-trimacl-posix.sh
 
-          python3 -c 'import zipfile; z=zipfile.ZipFile("trim-acl-shim.zip","w",zipfile.ZIP_DEFLATED); [z.write("work/stage/"+f, f) for f in ["trim_acl_shim.ko","install-trim-acl.sh","sync-trimacl-posix.sh"]]; z.close()'
+          python3 -c 'import zipfile; z=zipfile.ZipFile("trim-acl-shim.zip","w",zipfile.ZIP_DEFLATED); [z.write("work/stage/"+f, f) for f in ["trim_acl_shim.ko","fnacl_faccessat_hook.so","install-trim-acl.sh","sync-trimacl-posix.sh"]]; z.close()'
           ls -lh trim-acl-shim.zip
 
       - name: Upload trim-acl-shim.zip
